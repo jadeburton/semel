@@ -402,8 +402,8 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
             }
             """)
 
-        XCTAssertTrue(result.contains("'Alpha.o': compilerAlpha().object"), "missing Alpha, got:\n\(result)")
-        XCTAssertTrue(result.contains("'Beta.o': compilerBeta().object"),   "missing Beta, got:\n\(result)")
+        XCTAssertTrue(result.contains("'Alpha': compilerAlpha().objects"), "missing Alpha, got:\n\(result)")
+        XCTAssertTrue(result.contains("'Beta': compilerBeta().objects"),   "missing Beta, got:\n\(result)")
         XCTAssertFalse(result.contains("SysLib.o"), "a system library has no object file, got:\n\(result)")
     }
 
@@ -428,8 +428,8 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
         XCTAssertTrue(result.contains("func modules_Multi_Kit() =\n    TreeMerger(input: [\n        'swift': TreeBuilder(input: ["), "got:\n\(result)")
         XCTAssertTrue(result.contains("'Alpha.swiftmodule': compilerAlpha().swiftmodule"), "got:\n\(result)")
         XCTAssertTrue(result.contains("'Beta.swiftmodule': compilerBeta().swiftmodule"), "got:\n\(result)")
-        XCTAssertTrue(result.contains("func objects_Multi_Kit() =\n    TreeBuilder(input: ["), "got:\n\(result)")
-        XCTAssertTrue(result.contains("'Beta.o': compilerBeta().object"), "got:\n\(result)")
+        XCTAssertTrue(result.contains("func objects_Multi_Kit() =\n    TreeMerger(input: [\n        'objects': TreeBuilder(input: []).files,\n"), "got:\n\(result)")
+        XCTAssertTrue(result.contains("'Beta': TreeMerger(under: 'Beta', input: ['objects': compilerBeta().objects]).files"), "got:\n\(result)")
         XCTAssertEqual(FormulaIdentifier.modulesFunc(forProduct: "Multi-Kit"), "modules_Multi_Kit")
     }
 
@@ -780,8 +780,8 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
         let result = try rootFormula()
 
         XCTAssertTrue(result.contains("product 'semel' ="), "got:\n\(result)")
-        XCTAssertTrue(result.contains("'semel.o': compilersemel().object"), "got:\n\(result)")
-        XCTAssertTrue(result.contains("'SemelCLI.o': compilerSemelCLI().object"), "got:\n\(result)")
+        XCTAssertTrue(result.contains("'semel': compilersemel().objects"), "got:\n\(result)")
+        XCTAssertTrue(result.contains("'SemelCLI': compilerSemelCLI().objects"), "got:\n\(result)")
     }
 
     /// The executable's folder also holds SemelCLI's sources and the XCTest target,
@@ -1328,7 +1328,7 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
         let linker = try productBlock("Updater", in: formula)
         XCTAssertTrue(linker.contains("frameworksRunpath: '@loader_path'"), linker)
         XCTAssertTrue(linker.contains("frameworkTrees: ['Updater': frameworks_Updater().files]"), linker)
-        XCTAssertTrue(linker.contains("objectTrees: [\n            'Sparkle': sliceSparkle().libraries\n        ]"), linker)
+        XCTAssertTrue(linker.contains("objectTrees: [\n            'Updater': compilerUpdater().objects,\n            'Sparkle': sliceSparkle().libraries\n        ]"), linker)
     }
 
     /// A binary target no product reaches is not needed: the formula is made, and nothing
@@ -1858,9 +1858,9 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
         XCTAssertTrue(executable.contains("SwiftLinker("), "got:\n\(executable)")
         XCTAssertTrue(executable.contains("linkage: 'executable'"), "got:\n\(executable)")
         XCTAssertTrue(executable.contains("outputName: 'StringifyMacros'"), "got:\n\(executable)")
-        for object in ["'StringifyMacros.o': compilerStringifyMacros().object", "'SwiftSyntax.o': compilerSwiftSyntax().object",
-                       "'SwiftSyntaxMacros.o': compilerSwiftSyntaxMacros().object",
-                       "'SwiftCompilerPlugin.o': compilerSwiftCompilerPlugin().object",
+        for object in ["'StringifyMacros': compilerStringifyMacros().objects", "'SwiftSyntax': compilerSwiftSyntax().objects",
+                       "'SwiftSyntaxMacros': compilerSwiftSyntaxMacros().objects",
+                       "'SwiftCompilerPlugin': compilerSwiftCompilerPlugin().objects",
                        "{f: 'input:/repo/swift-syntax/Sources/_SwiftSyntaxCShims/**/*.c'} \"%%f%%.o\": ClangCompiler("] {
             XCTAssertTrue(executable.contains(object), "\(object) is linked into the macro, got:\n\(executable)")
         }
@@ -1902,8 +1902,8 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
         let result = try macroFormula()
 
         let product = try productBlock("App", in: result)
-        XCTAssertTrue(product.contains("'App.o': compilerApp().object"), "got:\n\(product)")
-        XCTAssertTrue(product.contains("'Stringify.o': compilerStringify().object"), "got:\n\(product)")
+        XCTAssertTrue(product.contains("'App': compilerApp().objects"), "got:\n\(product)")
+        XCTAssertTrue(product.contains("'Stringify': compilerStringify().objects"), "got:\n\(product)")
         for absent in ["StringifyMacros.o", "SwiftSyntax", "ClangCompiler("] {
             XCTAssertFalse(product.contains(absent), "\(absent) is the macro's, got:\n\(product)")
         }
@@ -2366,7 +2366,7 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
         XCTAssertTrue(product.contains("{f: 'input:/pkg/src/**/*.c'} \"%%f%%.o\": ClangCompiler("), "got:\n\(product)")
         XCTAssertTrue(product.contains("preprocessCLib(path: f)"), "got:\n\(product)")
         XCTAssertTrue(product.contains("ConfigFilter(prefix: 'clang.compiler'"), "got:\n\(product)")
-        XCTAssertTrue(product.contains("'App.o': compilerApp().object"), "the Swift objects still link, got:\n\(product)")
+        XCTAssertTrue(product.contains("'App': compilerApp().objects"), "the Swift objects still link, got:\n\(product)")
     }
 
     /// `prepare` writes a config block for each namespace the converter declares and no
@@ -2587,7 +2587,7 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
         XCTAssertTrue(try funcDefinition("compilerCore", in: result).contains("objectiveCHeaderName: 'Core-Swift.h'"), result)
         XCTAssertFalse(try funcDefinition("compilerApp", in: result).contains("objectiveCHeaderName"), result)
         let product = try productBlock("App", in: result)
-        XCTAssertTrue(product.contains("'Core.o': compilerCore().object"), product)
+        XCTAssertTrue(product.contains("'Core': compilerCore().objects"), product)
         let interface = "TreeBuilder(input: ['Core-Swift.h': compilerCore().objectiveCHeader, "
                       + "'module.modulemap': ModuleMapWriter(moduleName: 'Core', umbrellaHeader: 'Core-Swift.h').output]).files"
         let preprocessor = try XCTUnwrap(result.components(separatedBy: "\n\n").first { $0.hasPrefix("func preprocessCLib(path)") })

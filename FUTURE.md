@@ -4103,6 +4103,19 @@ Open:
     one its profile grants. Not yet installed on a phone. `ProvisioningProfilesTests`,
     `CodeSignerTests`, `XcodeFormulaEmitterTests`, `PrepareSigningTests`.
 11. **The tests.** `SparkyTests` (unit and snapshot tests) is not built.
+12. ~~**An edit rebuilt slower than Xcode.**~~ Partly done (2026-12-01). Measured on Sparky
+    (simulator, warm, 10-core Mac): a one-line comment in one app file took 80 s with
+    Semel and 24 s with `xcodebuild`; a code line 99 s against 72; a code line in
+    SparkyKit 119 s against 105. Each Swift target was one single-threaded
+    `-whole-module-optimization` compile: 95,644 lines in the app's module. Now
+    `swift.compiler.compilationMode=batch`, a project's config setting, compiles the
+    files with `batchJobs` frontends (8; 16 was no faster here), one object each. The
+    compiler publishes its objects as a tree, `objects`, which every linker takes on
+    `objectTrees`, each target's under its own name in a product's objects. Batch: 48 s,
+    61 s and 65 s for the three edits, so faster than `xcodebuild` on code edits. Open:
+    a comment-only edit still compiles every file of the module, where Xcode compiles
+    the one; that needs the compiler's dependency state carried from one build to the
+    next. And whether batch should be the default for a Debug build.
 
 **B-78** `open` — **More Swift packages.**
 

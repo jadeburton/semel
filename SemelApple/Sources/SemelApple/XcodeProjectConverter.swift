@@ -94,7 +94,8 @@ public struct XcodeProjectConverter: Node {
     /// 26: a device build (`iphoneos`) is one tree signed with the machine's certificate,
     /// each bundle embedding the provisioning profile prepare placed for it, with the
     /// entitlements naming the app and the team (B-172).
-    public static let implementationVersion = 26
+    /// 27: a target's Swift objects are linked as its compiler's tree (B-172).
+    public static let implementationVersion = 27
 
     // MARK: Ports
 

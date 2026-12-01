@@ -505,7 +505,7 @@ final class XcodeFormulaEmitterTests: XCTestCase {
         XCTAssertTrue(formula.contains("linkage: 'executable'"), formula)
         XCTAssertTrue(formula.contains("outputName: 'Ice Cubes'"), formula)
         XCTAssertTrue(formula.contains("arguments: '-framework,QuickLook'"), formula)
-        XCTAssertTrue(formula.contains("input: ['Ice_Cubes.o': compiler_IceCubesApp().object]"), formula)
+        XCTAssertTrue(formula.contains("objectTrees: [\n        'Ice_Cubes objects': compiler_IceCubesApp().objects,\n"), formula)
         XCTAssertTrue(formula.contains("'Timeline': objects_Timeline().files"), formula)
     }
 
@@ -551,8 +551,7 @@ final class XcodeFormulaEmitterTests: XCTestCase {
         XCTAssertTrue(formula.contains("        input: [path: StaticFile(path: path)],\n        headerFolders: [\n"
                                        + "            'input:/repo/IceCubesApp': Folder(path: 'input:/repo/IceCubesApp').manifest\n        ]"),
                       formula)
-        XCTAssertTrue(formula.contains("input: [\n            'Ice_Cubes.o': compiler_IceCubesApp().object,\n"
-                                       + "            'input:/repo/IceCubesApp/Legacy/Cruncher.mm.o': ClangCompiler("), formula)
+        XCTAssertTrue(formula.contains("input: [\n            'input:/repo/IceCubesApp/Legacy/Cruncher.mm.o': ClangCompiler("), formula)
         XCTAssertTrue(formula.contains("'input:/repo/IceCubesApp/Legacy/Greeter.m.o': ClangCompiler(configuration: ['config': "
                                        + "ConfigMerger(base: ['settings': ConfigFilter(prefix: 'clang.compiler', "), formula)
         XCTAssertTrue(formula.contains("SettingsLiteral(cStandard: 'gnu11', modules: 'true', objectiveCARC: 'true', "

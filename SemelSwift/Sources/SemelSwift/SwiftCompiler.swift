@@ -64,6 +64,15 @@ struct SwiftCompilerConfiguration {
     /// Xcode compiles a framework target's Swift beside its Objective-C — SPMySQL's
     /// `SAProxyReconnectCoordinator` names `SPMySQLConnectionProxy` (B-77 item 4).
     let importsUnderlyingModule: Bool
+    /// `compilationMode`: `wholeModule`, the default, one `-whole-module-optimization`
+    /// compile on one core writing one object; or `batch`, the module's files compiled by
+    /// `batchJobs` frontends at once, one object each, as Xcode compiles a Debug build. A
+    /// project's choice in its config: the objects are the same code either way. On a
+    /// 10-core Mac a one-line edit to Sparky's app rebuilt in 48 s where it took 80 (B-172).
+    let isBatch: Bool
+    /// `batchJobs`: how many frontends a batch compile runs at once; 8 when not stated. A
+    /// number on the command line, so a fixed one, not this machine's cores.
+    let batchJobs: Int
 
     init(properties: [String: String]) throws {
         var required = RequiredSettings(properties: properties, namespace: Self.settingNamespace)
@@ -92,6 +101,18 @@ struct SwiftCompilerConfiguration {
         resourceBundleName = properties["resourceBundleName"].flatMap { $0.isEmpty ? nil : $0 }
         objectiveCHeaderName = properties["objectiveCHeaderName"].flatMap { $0.isEmpty ? nil : $0 }
         importsUnderlyingModule = properties["importsUnderlyingModule"] == "true"
+        switch properties["compilationMode"] ?? "wholeModule" {
+        case "wholeModule": isBatch = false
+        case "batch":       isBatch = true
+        case let other:
+            throw ErrorCondition.settingNotAccepted(key: "\(Self.settingNamespace).compilationMode", value: other,
+                                                    accepted: ["wholeModule", "batch"])
+        }
+        guard let jobs = Int(properties["batchJobs"] ?? "8"), jobs > 0 else {
+            throw ErrorCondition.settingNotAccepted(key: "\(Self.settingNamespace).batchJobs", value: properties["batchJobs"] ?? "",
+                                                    accepted: ["a positive number"])
+        }
+        batchJobs = jobs
     }
 
     /// The source SwiftPM generates for a target with resources, as this build lays the
@@ -264,7 +285,9 @@ struct SwiftCompiler: Node {
     /// 11: the implicit module cache is a folder of the sandbox, `-module-cache-path`, where
     /// swiftc kept it in the user's cache folder (B-157). The bytes it writes are the same;
     /// the command line is not.
-    public static let implementationVersion = 11
+    /// 12: the objects are also published as a tree, `objects`; `compilationMode=batch`
+    /// compiles the module's files in parallel, one object each (B-172).
+    public static let implementationVersion = 12
 
     /// The implicit module cache, a folder of the sandbox, as clang's is
     /// (`ClangLanguageFeatures.moduleCachePath`): the Clang modules and the SDK's modules a
@@ -345,6 +368,14 @@ struct SwiftCompiler: Node {
     /// The sandbox folder the macro executables are placed in.
     static let macrosFolder          = "macros"
     static let outputObject          = "object"
+    /// The module's objects as a tree: the one object of a whole-module compile under its
+    /// name, or one per source file of a batch compile. What the converters wire to a
+    /// linker's `objectTrees`; `object` is the whole-module compile's alone, and the empty
+    /// file in a batch compile.
+    static let outputObjects         = "objects"
+    /// Where a batch compile writes its objects, and the map that tells swiftc so.
+    static let objectsFolder         = "objects"
+    static let outputFileMapName     = "output-file-map.json"
     static let outputModule          = "swiftmodule"
     /// The Objective-C interface `objectiveCHeaderName` asks for — what Xcode writes as
     /// `<Module>-Swift.h` for a target's Objective-C to import (B-77 item 4) — and the empty
@@ -377,7 +408,7 @@ struct SwiftCompiler: Node {
             .dynamic(inputFolderTrees),
             .dynamic(inputModuleMapFiles),
         ],
-        outputPorts: [outputObject, outputModule, outputObjectiveCHeader, infoLog]
+        outputPorts: [outputObject, outputObjects, outputModule, outputObjectiveCHeader, infoLog]
     )
 
     // The SDK a build declares reaches this node the ordinary way: `swift.compiler.sdkVersion`
@@ -557,9 +588,12 @@ struct SwiftCompiler: Node {
         /// Set by a compile that succeeded; otherwise the interface is in the state the
         /// module is — waiting, or failed with it.
         var objectiveCHeader: NodeValue?
+        /// Set by a compile that succeeded; otherwise the objects are in the object's state.
+        var objects: NodeValue?
 
         func asProcessOutput() -> ProcessOutput {
             .init(outputValues: [SwiftCompiler.outputObject: outputObject,
+                                 SwiftCompiler.outputObjects: objects ?? outputObject,
                                  SwiftCompiler.outputModule: outputModule,
                                  SwiftCompiler.outputObjectiveCHeader: objectiveCHeader ?? outputModule,
                                  SwiftCompiler.infoLog:      infoLog],
@@ -714,12 +748,26 @@ struct SwiftCompiler: Node {
             arguments.append("-parse-as-library")
         }
 
+        // A whole-module compile writes one object; a batch compile one per source, where
+        // the map says, from `batchJobs` frontends at once.
+        let isBatch = inputs.configuration.isBatch
+        var outputFileMap: [FileNameAndContent] = []
         arguments.append("-c")
-        arguments.append("-whole-module-optimization")
+        if isBatch {
+            arguments.append("-enable-batch-mode")
+            arguments.append("-j");                          arguments.append(String(inputs.configuration.batchJobs))
+            arguments.append("-output-file-map");            arguments.append(Self.outputFileMapName)
+            outputFileMap = [FileNameAndContent(filePath: Self.outputFileMapName,
+                                                hash: try Self.outputFileMap(sources: inputs.sourceFiles.map(\.filePath)).intern())]
+        } else {
+            arguments.append("-whole-module-optimization")
+        }
         if let optimisation = try swiftOptimisationFlag(inputs.configuration.optimisationLevel) {
             arguments.append(optimisation)
         }
-        arguments.append("-o");                              arguments.append(objectOutput)
+        if !isBatch {
+            arguments.append("-o");                          arguments.append(objectOutput)
+        }
         arguments.append("-emit-module")
         arguments.append("-emit-module-path");               arguments.append(moduleOutput)
         if let objectiveCHeaderName = inputs.configuration.objectiveCHeaderName {
@@ -812,11 +860,16 @@ struct SwiftCompiler: Node {
             inputFiles: inputs.sourceFiles + inputs.moduleFiles + inputs.moduleTreeFiles + inputs.frameworkTreeFiles
                       + inputs.moduleMapFiles + inputs.objectiveCHeaderFiles + (inputs.bridgingHeader.map { [$0] } ?? [])
                       + inputs.includeTreeFiles.filter { included in !inputs.moduleMapFiles.contains { $0.filePath == included.filePath } }
-                      + inputs.macroExecutables.map(\.file),
-            expectedOutputFileNames: [objectOutput, moduleOutput] + (inputs.configuration.objectiveCHeaderName.map { [$0] } ?? []))
+                      + inputs.macroExecutables.map(\.file) + outputFileMap,
+            expectedOutputFileNames: (isBatch ? [] : [objectOutput]) + [moduleOutput]
+                                   + (inputs.configuration.objectiveCHeaderName.map { [$0] } ?? []),
+            expectedOutputFolders: isBatch ? [Self.objectsFolder] : [])
 
         // Stored by the runner; an output the tool did not write is the empty object.
-        let objectHash = result.outputFiles[objectOutput] ?? ""
+        let objectHash = isBatch ? try "".intern() : (result.outputFiles[objectOutput] ?? "")
+        let objectEntries = isBatch
+            ? (result.outputTrees[Self.objectsFolder] ?? [])
+            : [TreeManifestEntry(path: objectOutput, hash: objectHash, mode: FileMetadata.defaultMode)]
         let moduleHash = result.outputFiles[moduleOutput] ?? ""
         var objectiveCHeader: NodeValue = .value(try "".intern())
         if let headerName = inputs.configuration.objectiveCHeaderName, let hash = result.outputFiles[headerName] {
@@ -841,7 +894,21 @@ struct SwiftCompiler: Node {
                      inputSourceFilesSpecs: inputSourceFilesSpecs,
                      inputFolderTreesSpecs: inputFolderTreesSpecs,
                      inputModuleMapFilesSpecs: inputModuleMapFilesSpecs,
-                     objectiveCHeader: objectiveCHeader)
+                     objectiveCHeader: objectiveCHeader,
+                     objects: .value(try TreeManifest(entries: objectEntries.sorted { $0.path < $1.path }).toJSON().intern()))
+    }
+
+    /// swiftc's output file map for a batch compile: each source's object under
+    /// `objects/`, at the source's own path with `.o` after it, so two sources of one name
+    /// in two folders write two objects. JSON with its keys sorted, so the map, an input,
+    /// is the same bytes for the same sources.
+    static func outputFileMap(sources: [String]) throws -> String {
+        var map: [String: [String: String]] = [:]
+        for source in sources {
+            map[source] = ["object": "\(objectsFolder)/\(source).o"]
+        }
+        let data = try JSONSerialization.data(withJSONObject: map, options: [.sortedKeys, .withoutEscapingSlashes])
+        return String(decoding: data, as: UTF8.self)
     }
 
     private func process(inputs: SwiftCompilerInputs) throws -> SwiftCompilerOutputs {

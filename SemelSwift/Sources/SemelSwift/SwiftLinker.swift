@@ -95,7 +95,9 @@ struct SwiftLinker: Node {
     /// where it was a sentence (B-145).
     /// 7: an `entitlements` port, linked into the executable as `__TEXT,__entitlements`
     /// (B-172).
-    public static let implementationVersion = 7
+    /// 8: `input` may be unwired, a link whose objects are all trees on `objectTrees`: a
+    /// Swift target's objects arrive as a tree (B-172).
+    public static let implementationVersion = 8
 
     // MARK: Ports
 
@@ -150,7 +152,7 @@ struct SwiftLinker: Node {
     public static let descriptor = NodeDescriptor(
         inputPorts: [
             .required(configuration),
-            .required(input, .many),
+            .optional(input, .many),
             .optional(libraryFolders, .many),
             .optional(objectTrees, .many),
             .optional(linkRequirements, .many),

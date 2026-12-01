@@ -112,7 +112,7 @@ final class ConfigFileTests: SemelSwiftTestCase {
         XCTAssertTrue(result.contains("moduleName: 'swift_base'"), "got:\n\(result)")
         XCTAssertTrue(result.contains("'swift_base': compilerswift_base().swiftmodule"),
                       "the module wire is named for the module, got:\n\(result)")
-        XCTAssertTrue(result.contains("'my-tool.o': compilermy_tool().object"),
+        XCTAssertTrue(result.contains("'my-tool': compilermy_tool().objects"),
                       "the object wire keeps the target's name, got:\n\(result)")
         XCTAssertTrue(result.contains("outputName: 'my-tool'"), "the product keeps its name, got:\n\(result)")
     }

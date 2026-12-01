@@ -313,6 +313,60 @@ final class SwiftCompilerTests: SemelSwiftTestCase {
 
     // MARK: - Extra sources
 
+    // MARK: - Compilation mode (B-172)
+
+    private func compileTwoFiles(configuration: [String]) throws -> ProcessOutput {
+        var input = try makeInput(folder: try manifest("input:/app/Sources", [file("A.swift"), file("B.swift")]),
+                                  extraConfiguration: configuration).inputValues
+        input[SwiftCompiler.inputSourceFiles] = ["input:/app/Sources/A.swift": .value(try "// a".intern()),
+                                                 "input:/app/Sources/B.swift": .value(try "// b".intern())]
+        return try makeTool().process(input: ProcessInput(inputValues: input))
+    }
+
+    private func objects(_ output: ProcessOutput) throws -> TreeManifest {
+        try TypeRegistry.decodeAndCast(encodedJSON: try XCTUnwrap(output.outputValues[SwiftCompiler.outputObjects]).expectValue()
+            .resolveAsString())
+    }
+
+    /// A whole-module compile writes the module's one object, on `object` and as the one
+    /// entry of `objects`.
+    func test_aWholeModuleCompileWritesOneObjectAndPublishesItAsATree() throws {
+        executor.producedFiles["GRDB.o"] = Array("object".utf8)
+
+        let output = try compileTwoFiles(configuration: [])
+
+        XCTAssertTrue(executor.lastArguments.contains("-whole-module-optimization"), "\(executor.lastArguments)")
+        XCTAssertEqual(try objects(output).entries.map(\.path), ["GRDB.o"])
+        XCTAssertEqual(try XCTUnwrap(output.outputValues[SwiftCompiler.outputObject]).expectValue(), try "object".intern())
+    }
+
+    /// A batch compile runs `batchJobs` frontends over the files, one object each where the
+    /// output file map says, and publishes them as a tree.
+    func test_aBatchCompileWritesAnObjectPerFileWhereTheMapSays() throws {
+        executor.producedTrees["objects"] = ["input:/app/Sources/A.swift.o": Array("a".utf8),
+                                             "input:/app/Sources/B.swift.o": Array("b".utf8)]
+
+        let output = try compileTwoFiles(configuration: ["compilationMode=batch", "batchJobs=4"])
+
+        let arguments = executor.lastArguments
+        XCTAssertFalse(arguments.contains("-whole-module-optimization"), "\(arguments)")
+        XCTAssertFalse(arguments.contains("-o"), "\(arguments)")
+        let batch = try XCTUnwrap(arguments.firstIndex(of: "-enable-batch-mode"))
+        XCTAssertEqual(Array(arguments[batch...(batch + 4)]), ["-enable-batch-mode", "-j", "4", "-output-file-map", "output-file-map.json"])
+        XCTAssertEqual(executor.invocations.last?.expectedOutputFolders, ["objects"])
+        XCTAssertEqual(try objects(output).entries.map(\.path), ["input:/app/Sources/A.swift.o", "input:/app/Sources/B.swift.o"])
+        XCTAssertEqual(try SwiftCompiler.outputFileMap(sources: ["input:/app/Sources/B.swift", "input:/app/Sources/A.swift"]),
+                       #"{"input:/app/Sources/A.swift":{"object":"objects/input:/app/Sources/A.swift.o"},"#
+                       + #""input:/app/Sources/B.swift":{"object":"objects/input:/app/Sources/B.swift.o"}}"#)
+    }
+
+    func test_aCompilationModeOtherThanTheTwoIsRefused() {
+        XCTAssertThrowsError(try compileTwoFiles(configuration: ["compilationMode=incremental"])) { error in
+            XCTAssertEqual(error as? ErrorCondition, .settingNotAccepted(key: "swift.compiler.compilationMode", value: "incremental",
+                                                                         accepted: ["wholeModule", "batch"]))
+        }
+    }
+
     /// A file a target takes from another target's folder is named one by one on the
     /// compiler and compiled beside the folder's own, under `extra/`.
     /// `objectiveCHeaderName` (B-77 item 4): the compiler writes the module's Objective-C

@@ -178,7 +178,9 @@ struct SwiftFormulaConverter: Node {
     /// 31: it demands a `semel.rust` beside every package, and a binary target one declares
     /// a crate is built by `CargoLibrary` in the slice selector's place, its UniFFI bindings
     /// by `UniffiBindgen` and compiled into the target that holds them (B-172).
-    public static let implementationVersion = 31
+    /// 32: a Swift target's objects are linked as its compiler's tree, on `objectTrees`, and
+    /// a product's objects tree holds each target's (B-172).
+    public static let implementationVersion = 32
 
     /// The config namespaces a formula this converter emits selects from. `prepare`
     /// writes a block for each of these and no other, because a block nothing reads is
@@ -2283,13 +2285,15 @@ struct SwiftFormulaConverter: Node {
                 packageFolder: buildRoot(defaultingTo: rootPackageFolder),
                 literals: linkerLiterals)
 
-            // One object-file wire per compiled Swift target (all transitive deps
-            // included), and one object per source file of every C target reached: the
-            // for-each expands over the target folder's manifest, which ProjectBuilder
-            // wires for exactly that.
-            var objectWires = allTargets.map { t in
-                "        '\(t.name).o': \(compilerFuncName(for: t.name))().object"
+            // One object per source file of every C target reached: the for-each expands
+            // over the target folder's manifest, which ProjectBuilder wires for exactly
+            // that. And the tree of objects of every compiled Swift target, all transitive
+            // deps included: one object from a whole-module compile, one per file from a
+            // batch one (B-172).
+            let swiftObjectTrees = allTargets.map { t in
+                "'\(t.name)': \(compilerFuncName(for: t.name))().objects"
             }
+            var objectWires: [String] = []
             for target in clangTargets {
                 objectWires += clangObjectEntries(target: target, packageFolder: rootPackageFolder, lookupAll: allTargetsNamed)
             }
@@ -2309,11 +2313,10 @@ struct SwiftFormulaConverter: Node {
                 }
             }
 
-            var linkerArgs =
-                "        configuration: ['config': \(linkerConfig)],\n" +
-                "        input: [\n" +
-                objectWires.joined(separator: ",\n") + "\n" +
-                "        ]"
+            var linkerArgs = "        configuration: ['config': \(linkerConfig)]"
+            if !objectWires.isEmpty {
+                linkerArgs += ",\n        input: [\n" + objectWires.joined(separator: ",\n") + "\n        ]"
+            }
             if !systemLibraryFolderWires.isEmpty {
                 linkerArgs += ",\n        libraryFolders: [\n" + systemLibraryFolderWires.joined(separator: ",\n") + "\n        ]"
             }
@@ -2351,8 +2354,11 @@ struct SwiftFormulaConverter: Node {
             blocks.append(sliceTreeFunc(named: FormulaIdentifier.embeddedFrameworksFunc(forProduct: product.name),
                                         port: "embeddedFrameworks"))
             let libraryWires = binaryTargets.map { "'\($0.name)': \(sliceFuncName(for: $0.name))().libraries" }
+            let linkedTrees = swiftObjectTrees + (linksBinaryTargets ? libraryWires : [])
+            if !linkedTrees.isEmpty {
+                linkerArgs += ",\n        objectTrees: [\n" + linkedTrees.map { "            " + $0 }.joined(separator: ",\n") + "\n        ]"
+            }
             if linksBinaryTargets {
-                linkerArgs += ",\n        objectTrees: [\n" + libraryWires.map { "            " + $0 }.joined(separator: ",\n") + "\n        ]"
                 linkerArgs += ",\n        frameworkTrees: ['\(product.name)': \(frameworksFunc)().files]"
             }
 
@@ -2398,24 +2404,20 @@ struct SwiftFormulaConverter: Node {
                 "    TreeMerger(input: [\n" +
                 "        " + ([swiftModulesTree] + moduleMapTrees).joined(separator: ",\n        ") + "\n" +
                 "    ]).files")
-            if binaryTargets.isEmpty {
-                blocks.append(
-                    "func \(FormulaIdentifier.objectsFunc(forProduct: product.name))() =\n" +
-                    "    TreeBuilder(input: [\n" +
-                    objectWires.joined(separator: ",\n") + "\n" +
-                    "    ]).files")
-            } else {
-                // With every static library slice's archive beside the objects, which an app
-                // links as it links them.
-                let objectsTree = objectWires.isEmpty
-                    ? "'objects': TreeBuilder(input: []).files"
-                    : "'objects': TreeBuilder(input: [\n" + objectWires.map { "    " + $0 }.joined(separator: ",\n") + "\n        ]).files"
-                blocks.append(
-                    "func \(FormulaIdentifier.objectsFunc(forProduct: product.name))() =\n" +
-                    "    TreeMerger(input: [\n" +
-                    "        " + ([objectsTree] + libraryWires).joined(separator: ",\n        ") + "\n" +
-                    "    ]).files")
+            // The C objects, each Swift target's tree of objects under the target's name — two
+            // targets' batch compiles each write `resource_bundle_accessor.swift.o` — and every
+            // static library slice's archive beside them, which an app links as it links them.
+            let swiftObjectsUnderTargets = allTargets.map { t in
+                "'\(t.name)': TreeMerger(under: '\(t.name)', input: ['objects': \(compilerFuncName(for: t.name))().objects]).files"
             }
+            let objectsTree = objectWires.isEmpty
+                ? "'objects': TreeBuilder(input: []).files"
+                : "'objects': TreeBuilder(input: [\n" + objectWires.map { "    " + $0 }.joined(separator: ",\n") + "\n        ]).files"
+            blocks.append(
+                "func \(FormulaIdentifier.objectsFunc(forProduct: product.name))() =\n" +
+                "    TreeMerger(input: [\n" +
+                "        " + ([objectsTree] + swiftObjectsUnderTargets + libraryWires).joined(separator: ",\n        ") + "\n" +
+                "    ]).files")
 
             guard compiles else { continue }
             let block =
@@ -2722,15 +2724,19 @@ struct SwiftFormulaConverter: Node {
             namespace: SwiftLinkerConfiguration.settingNamespace,
             packageFolder: buildRoot(defaultingTo: packageFolder),
             literals: ["linkage": SwiftLinkage.executable.rawValue, "outputName": macro.moduleName])
-        var objectWires = swiftTargets.map {
-            "        '\($0.name).o': \(compilerFuncName(for: $0.name))().object"
-        }
+        var objectWires: [String] = []
         for target in clangTargets {
             objectWires += clangObjectEntries(target: target, packageFolder: packageFolder, lookupAll: lookupAll)
         }
-        var linkerArgs =
-            "        configuration: ['config': \(linkerConfig)],\n" +
-            "        input: [\n" + objectWires.joined(separator: ",\n") + "\n        ]"
+        var linkerArgs = "        configuration: ['config': \(linkerConfig)]"
+        if !objectWires.isEmpty {
+            linkerArgs += ",\n        input: [\n" + objectWires.joined(separator: ",\n") + "\n        ]"
+        }
+        if !swiftTargets.isEmpty {
+            linkerArgs += ",\n        objectTrees: [\n" + swiftTargets.map {
+                "            '\($0.name)': \(compilerFuncName(for: $0.name))().objects"
+            }.joined(separator: ",\n") + "\n        ]"
+        }
         if !systemLibraries.isEmpty {
             let folderWires = systemLibraries.map { systemLibrary in
                 let folder = systemLibrary.folder(in: systemLibrary.overridePackageFolder ?? packageFolder)

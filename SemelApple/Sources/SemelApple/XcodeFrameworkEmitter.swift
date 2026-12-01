@@ -70,6 +70,8 @@ extension XcodeFormulaEmitter {
 
         // ── Swift ────────────────────────────────────────────────────────────
         var objectEntries: [String] = []
+        // The Swift objects, a tree: one object, or one per file from a batch compile (B-172).
+        var swiftObjects: String?
         let objectiveCHeaderName = settings["SWIFT_OBJC_INTERFACE_HEADER_NAME"].flatMap { $0.isEmpty ? nil : $0 }
             ?? "\(identity.moduleName)-Swift.h"
         let compilesSwift = !listedSwift.isEmpty
@@ -115,7 +117,7 @@ extension XcodeFormulaEmitter {
                 Self.wires("includeTrees", includeTrees) +
                 Self.wires("frameworkTrees", underlyingModule) +
                 "\n    )")
-            objectEntries.append("'\(identity.moduleName).o': compiler_\(name)().object")
+            swiftObjects = "'\(identity.moduleName) objects': compiler_\(name)().objects"
             files.append((key: "\(root)/Modules/\(identity.moduleName).swiftmodule/\(Self.swiftModuleFileName(triple: identity.target)).swiftmodule",
                           expression: "compiler_\(name)().swiftmodule"))
             if settings["SWIFT_INSTALL_OBJC_HEADER"] != "NO" {
@@ -189,8 +191,9 @@ extension XcodeFormulaEmitter {
         blocks.append(
             "func library_\(name)() =\n" +
             "    SwiftLinker(\n" +
-            "        configuration: ['config': \(configuration(namespace: Self.swiftLinkerNamespace, literals: linkerLiterals))],\n" +
-            "        input: [\n" + objectEntries.map { "            \($0)" }.joined(separator: ",\n") + "\n        ]" +
+            "        configuration: ['config': \(configuration(namespace: Self.swiftLinkerNamespace, literals: linkerLiterals))]" +
+            Self.wires("input", objectEntries.map { "            \($0)" }) +
+            Self.wires("objectTrees", swiftObjects.map { ["            \($0)"] } ?? []) +
             Self.wires("linkRequirements", linkRequirements) +
             "\n    )")
         files.append((key: "\(root)/\(executable)", expression: "library_\(name)().output"))

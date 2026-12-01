@@ -909,7 +909,9 @@ struct XcodeFormulaEmitter {
         // The target's C-family sources, each preprocessed and compiled by itself as a
         // package's C target's are, over the target's folders as header folders — what
         // Xcode's header map lets a quoted import find — and linked into the executable.
-        var objectEntries = ["'\(identity.moduleName).o': compiler_\(name)().object"]
+        // The Swift objects are a tree, on `objectTrees`: one object, or one per file from a
+        // batch compile (B-172).
+        var objectEntries: [String] = []
         if objectiveC.hasSources {
             // What each preprocess is given besides its source: the header folders, the
             // header map — the target's headers on `-iquote`, and by name under its product
@@ -1022,6 +1024,7 @@ struct XcodeFormulaEmitter {
         if objectiveC.compilesCxx {
             linkRequirements.append("        \(Self.quoted("\(target.name) C++")): SettingsLiteral(\(LinkRequirements.cxxRuntimeKey): 'true').output")
         }
+        let linkedTrees = ["        '\(identity.moduleName) objects': compiler_\(name)().objects"] + objectTrees
         let linkerInput = objectEntries.count == 1
             ? "[\(objectEntries[0])]"
             : "[\n" + objectEntries.map { "            \($0)" }.joined(separator: ",\n") + "\n        ]"
@@ -1031,8 +1034,8 @@ struct XcodeFormulaEmitter {
             expression: "\n" +
             "    SwiftLinker(\n" +
             "        configuration: ['config': \(configuration(namespace: Self.swiftLinkerNamespace, literals: linkerLiterals))],\n" +
-            "        input: \(linkerInput)" +
-            (objectTrees.isEmpty ? "" : ",\n        objectTrees: [\n" + objectTrees.joined(separator: ",\n") + "\n        ]") +
+            (objectEntries.isEmpty ? "" : "        input: \(linkerInput)") +
+            (objectEntries.isEmpty ? "" : ",\n") + "        objectTrees: [\n" + linkedTrees.joined(separator: ",\n") + "\n        ]" +
             (linkRequirements.isEmpty ? "" : ",\n        linkRequirements: [\n" + linkRequirements.joined(separator: ",\n") + "\n        ]") +
             Self.wires("frameworkTrees", linkedFrameworkTrees) +
             (entitlements.map { ",\n        entitlements: ['entitlements': \($0)]" } ?? "") +
