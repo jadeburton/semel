@@ -213,17 +213,44 @@ public final class ExternalFileSystemLister: FileWildcardMatcherInput {
         self.rootDirectoryPath = rootDirectoryPath
     }
 
+    /// Read with `readdir`, whose entries say what each one is: an ordinary file or folder
+    /// is listed from that alone, and only a link — or an entry whose type the volume does
+    /// not report — costs the calls `entry(named:)` makes. A push lists every folder of the
+    /// tree on one thread, and `FileManager` with a `stat` and an `lstat` per entry was most
+    /// of what a push of an unchanged tree cost (B-172).
     public func allFiles(inDirectoryPath path: String) -> [FileWildcardEntry] {
-        guard let children = try? FileManager.default.contentsOfDirectory(atPath: path) else {
+        guard let directory = opendir(path) else {
             return []
         }
-        let realDirectory = (path as NSString).resolvingSymlinksInPath
-        return children.compactMap { name -> FileWildcardEntry? in
-            guard !name.hasPrefix(".") else {
-                return nil
+        defer { closedir(directory) }
+        var realDirectory: String?
+        var entries: [FileWildcardEntry] = []
+        while let pointer = readdir(directory) {
+            let type = pointer.pointee.d_type
+            let name = withUnsafeBytes(of: pointer.pointee.d_name) { raw in
+                String(decoding: raw.prefix(Int(pointer.pointee.d_namlen)), as: UTF8.self)
             }
-            return Self.entry(named: name, inDirectoryPath: path, realDirectory: realDirectory)
-        }.sorted { $0.path.string < $1.path.string }
+            guard !name.hasPrefix(".") else {
+                continue
+            }
+            switch Int32(type) {
+            case DT_REG:
+                entries.append(FileWildcardEntry(path: Path(name), kind: .file, state: nil, isUnreferenced: false))
+            case DT_DIR:
+                entries.append(FileWildcardEntry(path: Path(name), kind: .folder, state: nil, isUnreferenced: false))
+            case DT_LNK, DT_UNKNOWN:
+                let real = realDirectory ?? (path as NSString).resolvingSymlinksInPath
+                realDirectory = real
+                if let entry = Self.entry(named: name, inDirectoryPath: path, realDirectory: real) {
+                    entries.append(entry)
+                }
+            default:
+                // A named pipe, a socket, a device: left out, as `entry(named:)` leaves
+                // them (B-143).
+                continue
+            }
+        }
+        return entries.sorted { $0.path.string < $1.path.string }
     }
 
     /// The dot-named file `name` in the folder at `path`, as `allFiles` would list it were
