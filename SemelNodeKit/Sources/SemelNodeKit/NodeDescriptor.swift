@@ -106,13 +106,21 @@ public struct NodeDescriptor {
     /// thing a removal must not cost (B-149).
     public let holdingInputPorts: Set<String>
 
+    /// The output port whose last value the engine hands back to the next run as
+    /// `ProcessInput.previousState`, nil for none (B-172): a compiler's incremental state,
+    /// kept in the graph and the object store like any value, never in a folder of the
+    /// machine's. It is no input in the cache key's sense: a run that used it says so
+    /// (`ProcessOutput.reproducible`), and what it computed is not cached.
+    public let carriedStatePort: String?
+
     public init(inputPorts: [InputPort] = [],
                 outputPorts: [String],
                 inputPortsToleratingAbsentValue: Set<String> = [],
                 fileMetadataInputPorts: [String: String] = [:],
                 formulaFolderProperty: String? = nil,
                 cachesOutputs: Bool = true,
-                holdingInputPorts: Set<String> = []) {
+                holdingInputPorts: Set<String> = [],
+                carriedStatePort: String? = nil) {
         self.inputPorts = inputPorts
         self.outputPorts = outputPorts
         self.inputPortsToleratingAbsentValue = inputPortsToleratingAbsentValue
@@ -120,6 +128,7 @@ public struct NodeDescriptor {
         self.formulaFolderProperty = formulaFolderProperty
         self.cachesOutputs = cachesOutputs
         self.holdingInputPorts = holdingInputPorts
+        self.carriedStatePort = carriedStatePort
     }
 
     /// Whether a value that will never arrive on this port is something the node minds.

@@ -33,6 +33,24 @@ public enum ToolSandbox {
     /// goes only to the tool, never into a key or an output.
     public static let realRootToken = "$(SEMEL_SANDBOX)"
 
+    /// What an argument or an environment value says in place of a path that leads to this
+    /// run's sandbox and is the same path on every run of the node: a link, named by the
+    /// node's `stableAliasNameKey`, in the user's temporary folder, which the runner points
+    /// at the sandbox for the run and takes away after (B-172). For a tool that records the
+    /// absolute paths it read and reads them again on its next run: Swift's incremental
+    /// driver, which records the modules a target imports by their paths, and finds none
+    /// of them in a sandbox deleted since.
+    public static let stableAliasToken = "$(SEMEL_STABLE_ALIAS)"
+
+    /// The environment key naming the alias: unique to the node and the engine, so no two
+    /// runs share one. The runner takes it out of the tool's environment.
+    public static let stableAliasNameKey = "SEMEL_STABLE_ALIAS_NAME"
+
+    /// Where the aliases are.
+    public static var stableAliasFolder: URL {
+        URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true).appendingPathComponent("semel-stable-aliases", isDirectory: true)
+    }
+
     /// A folder below the root for state a tool derives from its inputs while it runs — a
     /// clang module cache — named relative to the root like every other path. It is never
     /// an input and never an output, and it goes with the sandbox, so what one run builds

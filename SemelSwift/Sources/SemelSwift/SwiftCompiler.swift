@@ -2,6 +2,7 @@
 // semel
 //
 
+import CryptoKit
 import Foundation
 import SemelNodeKit
 import SemelDatabaseModels
@@ -73,6 +74,20 @@ struct SwiftCompilerConfiguration {
     /// `batchJobs`: how many frontends a batch compile runs at once; 8 when not stated. A
     /// number on the command line, so a fixed one, not this machine's cores.
     let batchJobs: Int
+    /// `incremental=true`, opt-in: a batch compile that starts from the state its last run
+    /// left — the driver's dependency records and the objects — and compiles only the files
+    /// that changed and those that depend on them, as Xcode does. The state is the node's
+    /// carried state, a value in the graph, never a folder of the machine's (B-172). It is
+    /// used only when everything but the sources is as it was (`IncrementalState`), and a
+    /// run that used it is never cached.
+    let incremental: Bool
+    /// `incrementalCleanEvery`: after this many runs from a state, the next is clean, so a
+    /// wrong object an incremental run kept lives no longer than that; 20 when not stated.
+    let incrementalCleanEvery: Int
+    /// `emitsModule=false`: no `.swiftmodule`, for a target nothing imports — an application,
+    /// an extension — whose module the driver would type-check the whole of on one core to
+    /// write (B-172). A literal from the converter; true when not stated.
+    let emitsModule: Bool
 
     init(properties: [String: String]) throws {
         var required = RequiredSettings(properties: properties, namespace: Self.settingNamespace)
@@ -101,8 +116,10 @@ struct SwiftCompilerConfiguration {
         resourceBundleName = properties["resourceBundleName"].flatMap { $0.isEmpty ? nil : $0 }
         objectiveCHeaderName = properties["objectiveCHeaderName"].flatMap { $0.isEmpty ? nil : $0 }
         importsUnderlyingModule = properties["importsUnderlyingModule"] == "true"
+        // An incremental compile is a batch one: the driver keeps a record per file.
+        incremental = properties["incremental"] == "true"
         switch properties["compilationMode"] ?? "wholeModule" {
-        case "wholeModule": isBatch = false
+        case "wholeModule": isBatch = incremental
         case "batch":       isBatch = true
         case let other:
             throw ErrorCondition.settingNotAccepted(key: "\(Self.settingNamespace).compilationMode", value: other,
@@ -113,6 +130,12 @@ struct SwiftCompilerConfiguration {
                                                     accepted: ["a positive number"])
         }
         batchJobs = jobs
+        guard let cleanEvery = Int(properties["incrementalCleanEvery"] ?? "20"), cleanEvery > 0 else {
+            throw ErrorCondition.settingNotAccepted(key: "\(Self.settingNamespace).incrementalCleanEvery",
+                                                    value: properties["incrementalCleanEvery"] ?? "", accepted: ["a positive number"])
+        }
+        incrementalCleanEvery = cleanEvery
+        emitsModule = properties["emitsModule"] != "false"
     }
 
     /// The source SwiftPM generates for a target with resources, as this build lays the
@@ -287,7 +310,17 @@ struct SwiftCompiler: Node {
     /// the command line is not.
     /// 12: the objects are also published as a tree, `objects`; `compilationMode=batch`
     /// compiles the module's files in parallel, one object each (B-172).
-    public static let implementationVersion = 12
+    /// 13: `incremental=true` compiles from the state its last run carried, on the new
+    /// `incrementalState` port, and says such a run is not reproducible (B-172).
+    /// 14: the state records what its fingerprint was taken over, and a run that does not use
+    /// a state says why in its log (B-172).
+    /// 15: an incremental compile keeps its frontends' partial modules and its module in its
+    /// state, reads through a path that is the same on every run, and `emitsModule=false`
+    /// writes no module (B-172).
+    /// 17: a state is taken only from this version, and a run from one that throws runs again
+    /// clean; past what 15 and 16 recorded while 15 still merged its module from partial
+    /// modules, which wrote none.
+    public static let implementationVersion = 17
 
     /// The implicit module cache, a folder of the sandbox, as clang's is
     /// (`ClangLanguageFeatures.moduleCachePath`): the Clang modules and the SDK's modules a
@@ -376,6 +409,9 @@ struct SwiftCompiler: Node {
     /// Where a batch compile writes its objects, and the map that tells swiftc so.
     static let objectsFolder         = "objects"
     static let outputFileMapName     = "output-file-map.json"
+    /// The state an incremental compile carries to its next run, which the engine hands
+    /// back as `previousState` (`SwiftIncrementalState`); `initializing` when there is none.
+    static let outputIncrementalState = "incrementalState"
     static let outputModule          = "swiftmodule"
     /// The Objective-C interface `objectiveCHeaderName` asks for — what Xcode writes as
     /// `<Module>-Swift.h` for a target's Objective-C to import (B-77 item 4) — and the empty
@@ -408,7 +444,8 @@ struct SwiftCompiler: Node {
             .dynamic(inputFolderTrees),
             .dynamic(inputModuleMapFiles),
         ],
-        outputPorts: [outputObject, outputObjects, outputModule, outputObjectiveCHeader, infoLog]
+        outputPorts: [outputObject, outputObjects, outputModule, outputObjectiveCHeader, infoLog, outputIncrementalState],
+        carriedStatePort: outputIncrementalState
     )
 
     // The SDK a build declares reaches this node the ordinary way: `swift.compiler.sdkVersion`
@@ -452,6 +489,10 @@ struct SwiftCompiler: Node {
         /// demand it for good; left for the walk, it is dropped from the demands, and a
         /// compile that still has one is stopped by it (`compile`).
         let removedFiles: [String]
+        /// What the last run carried, and the configuration's text, which a state's
+        /// fingerprint is taken over (B-172).
+        let previousState: NodeValue?
+        let configurationText: String
 
         init(input: ProcessInput) throws {
             wiredSourceFiles    = Set((input.inputValues[SwiftCompiler.inputSourceFiles] ?? [:]).keys)
@@ -462,6 +503,8 @@ struct SwiftCompiler: Node {
                 .value.expectValue().resolveAsString()
 
             configuration = try .init(properties: [String: String](plainText: configString))
+            configurationText = configString
+            previousState = input.previousState
 
             var removed: [String] = []
             let discovered = try (input.inputValues[SwiftCompiler.inputSourceFiles] ?? [:])
@@ -581,7 +624,7 @@ struct SwiftCompiler: Node {
     struct SwiftCompilerOutputs {
         let outputObject: NodeValue
         let outputModule: NodeValue
-        let infoLog:      NodeValue
+        var infoLog:      NodeValue
         let inputSourceFilesSpecs:    [String: GraphSpecNode]
         let inputFolderTreesSpecs:    [String: GraphSpecNode]
         let inputModuleMapFilesSpecs: [String: GraphSpecNode]
@@ -590,18 +633,25 @@ struct SwiftCompiler: Node {
         var objectiveCHeader: NodeValue?
         /// Set by a compile that succeeded; otherwise the objects are in the object's state.
         var objects: NodeValue?
+        /// The state the next run is handed: a compile's new one, or the one this run was
+        /// handed, kept, when it made none.
+        var incrementalState: NodeValue = .noValue(reason: .initializing)
+        /// False for a run that compiled from a state.
+        var reproducible = true
 
         func asProcessOutput() -> ProcessOutput {
             .init(outputValues: [SwiftCompiler.outputObject: outputObject,
                                  SwiftCompiler.outputObjects: objects ?? outputObject,
                                  SwiftCompiler.outputModule: outputModule,
                                  SwiftCompiler.outputObjectiveCHeader: objectiveCHeader ?? outputModule,
-                                 SwiftCompiler.infoLog:      infoLog],
+                                 SwiftCompiler.infoLog:      infoLog,
+                                 SwiftCompiler.outputIncrementalState: incrementalState],
                   inputWireSpecs: [
                       SwiftCompiler.inputSourceFiles:    inputSourceFilesSpecs,
                       SwiftCompiler.inputFolderTrees:    inputFolderTreesSpecs,
                       SwiftCompiler.inputModuleMapFiles: inputModuleMapFilesSpecs
-                  ])
+                  ],
+                  reproducible: reproducible)
         }
     }
 
@@ -636,7 +686,15 @@ struct SwiftCompiler: Node {
     }
 
     public func process(input: ProcessInput) throws -> ProcessOutput {
-        try process(inputs: try .init(input: input)).asProcessOutput()
+        let inputs = try SwiftCompilerInputs(input: input)
+        var outputs = try process(inputs: inputs)
+        // A run that made no state — a pass still finding the sources, a failure — keeps the
+        // one it was handed, while the target compiles incrementally (B-172).
+        if inputs.configuration.incremental, case .noValue = outputs.incrementalState,
+           case .value(let previous)? = inputs.previousState {
+            outputs.incrementalState = .value(previous)
+        }
+        return outputs.asProcessOutput()
     }
 
     /// Generates dynamic wire specs for all files inside each system-library
@@ -675,7 +733,8 @@ struct SwiftCompiler: Node {
     private func compile(inputs: SwiftCompilerInputs,
                          inputSourceFilesSpecs: [String: GraphSpecNode],
                          inputFolderTreesSpecs: [String: GraphSpecNode],
-                         inputModuleMapFilesSpecs: [String: GraphSpecNode]) throws -> SwiftCompilerOutputs {
+                         inputModuleMapFilesSpecs: [String: GraphSpecNode],
+                         fromState: Bool = true, retryNote: String = "") throws -> SwiftCompilerOutputs {
 
         // A removed file the walk still demands stops the compile as a removed input stops
         // any node: never a compile of what is left.
@@ -751,14 +810,71 @@ struct SwiftCompiler: Node {
         // A whole-module compile writes one object; a batch compile one per source, where
         // the map says, from `batchJobs` frontends at once.
         let isBatch = inputs.configuration.isBatch
+        // Everything the compile reads but its sources, which an incremental state is only
+        // used under when it is as it was (B-172).
+        let otherFiles = inputs.moduleFiles + inputs.moduleTreeFiles + inputs.frameworkTreeFiles
+                       + inputs.moduleMapFiles + inputs.objectiveCHeaderFiles + (inputs.bridgingHeader.map { [$0] } ?? [])
+                       + inputs.includeTreeFiles.filter { included in !inputs.moduleMapFiles.contains { $0.filePath == included.filePath } }
+                       + inputs.macroExecutables.map(\.file)
+        let incremental = inputs.configuration.incremental
+        // The compiler node's own version among them: a state another version made is not
+        // this one's to trust.
+        let stateInputs = incremental
+            ? SwiftIncrementalState.inputs(configuration: "implementation \(Self.implementationVersion)\n" + inputs.configurationText, files: otherFiles)
+            : ""
+        let fingerprint = SwiftIncrementalState.fingerprint(ofInputs: stateInputs)
+        // The state handed, when it may be used, and otherwise a line saying why not.
+        var carried: SwiftIncrementalState?
+        var stateNote = ""
+        if incremental, fromState, let handed = SwiftIncrementalState(value: inputs.previousState) {
+            if handed.fingerprint != fingerprint {
+                stateNote = "Compiled clean: what the module reads besides its sources is not what its incremental state was made from:\n"
+                          + handed.linesDiffering(from: stateInputs).map { "  \($0)" }.joined(separator: "\n") + "\n"
+            } else if handed.runs >= inputs.configuration.incrementalCleanEvery {
+                stateNote = "Compiled clean after \(handed.runs) incremental runs (incrementalCleanEvery).\n"
+            } else {
+                carried = handed
+            }
+        }
         var outputFileMap: [FileNameAndContent] = []
+        var stateFiles: [FileNameAndContent] = []
         arguments.append("-c")
         if isBatch {
             arguments.append("-enable-batch-mode")
             arguments.append("-j");                          arguments.append(String(inputs.configuration.batchJobs))
             arguments.append("-output-file-map");            arguments.append(Self.outputFileMapName)
             outputFileMap = [FileNameAndContent(filePath: Self.outputFileMapName,
-                                                hash: try Self.outputFileMap(sources: inputs.sourceFiles.map(\.filePath)).intern())]
+                                                hash: try Self.outputFileMap(sources: inputs.sourceFiles.map(\.filePath),
+                                                                             incremental: incremental).intern())]
+            if incremental {
+                arguments.append("-incremental")
+                arguments.append("-enable-incremental-file-hashing")
+                // The driver's remarks, which the log sums up as how many files it compiled.
+                arguments.append("-driver-show-incremental")
+                // Every path through a link that is the same on every run of this node: the
+                // driver records the modules it imports by their absolute paths, and reads them
+                // again on the next run, in a sandbox that has gone by then.
+                arguments.append("-working-directory");      arguments.append(ToolSandbox.stableAliasToken)
+            }
+            // The state laid where the map says: each source's object, and every record,
+            // writable — the driver writes over what it compiles again, and a file laid
+            // from the store is read-only.
+            if let carried {
+                for source in inputs.sourceFiles {
+                    if let object = carried.objects["\(source.filePath).o"] {
+                        stateFiles.append(FileNameAndContent(filePath: "\(Self.objectsFolder)/\(source.filePath).o", hash: object,
+                                                             mode: FileMetadata.defaultMode))
+                    }
+                }
+                for (path, record) in carried.records.sorted(by: { $0.key < $1.key }) where !record.isEmpty {
+                    // The module's own outputs at their paths: a driver that compiles nothing
+                    // merges nothing, and leaves the module it finds there.
+                    let laidAt = path.hasPrefix(SwiftIncrementalState.moduleOutputsPrefix)
+                        ? String(path.dropFirst(SwiftIncrementalState.moduleOutputsPrefix.count))
+                        : "\(SwiftIncrementalState.recordsFolder)/\(path)"
+                    stateFiles.append(FileNameAndContent(filePath: laidAt, hash: record, mode: FileMetadata.defaultMode))
+                }
+            }
         } else {
             arguments.append("-whole-module-optimization")
         }
@@ -768,8 +884,10 @@ struct SwiftCompiler: Node {
         if !isBatch {
             arguments.append("-o");                          arguments.append(objectOutput)
         }
-        arguments.append("-emit-module")
-        arguments.append("-emit-module-path");               arguments.append(moduleOutput)
+        if inputs.configuration.emitsModule {
+            arguments.append("-emit-module")
+            arguments.append("-emit-module-path");           arguments.append(moduleOutput)
+        }
         if let objectiveCHeaderName = inputs.configuration.objectiveCHeaderName {
             arguments.append("-emit-objc-header-path");      arguments.append(objectiveCHeaderName)
         }
@@ -854,16 +972,24 @@ struct SwiftCompiler: Node {
         let tool = try ToolRunnerRegistry.instance.tool(descriptor: inputs.configuration.toolDescriptor,
                                                         namespace:  SwiftCompilerConfiguration.settingNamespace)
 
-        let result = try tool.execute(
-            arguments: arguments,
-            environment: inputs.configuration.environment,
-            inputFiles: inputs.sourceFiles + inputs.moduleFiles + inputs.moduleTreeFiles + inputs.frameworkTreeFiles
-                      + inputs.moduleMapFiles + inputs.objectiveCHeaderFiles + (inputs.bridgingHeader.map { [$0] } ?? [])
-                      + inputs.includeTreeFiles.filter { included in !inputs.moduleMapFiles.contains { $0.filePath == included.filePath } }
-                      + inputs.macroExecutables.map(\.file) + outputFileMap,
-            expectedOutputFileNames: (isBatch ? [] : [objectOutput]) + [moduleOutput]
-                                   + (inputs.configuration.objectiveCHeaderName.map { [$0] } ?? []),
-            expectedOutputFolders: isBatch ? [Self.objectsFolder] : [])
+        let result: SimplifiedToolExecuteResult
+        do {
+            result = try tool.execute(
+                arguments: arguments,
+                environment: incremental
+                    ? inputs.configuration.environment.merging([ToolSandbox.stableAliasNameKey: stableAliasName]) { _, alias in alias }
+                    : inputs.configuration.environment,
+                inputFiles: inputs.sourceFiles + otherFiles + outputFileMap + stateFiles,
+                expectedOutputFileNames: (isBatch ? [] : [objectOutput]) + (inputs.configuration.emitsModule ? [moduleOutput] : [])
+                                       + (inputs.configuration.objectiveCHeaderName.map { [$0] } ?? []),
+                expectedOutputFolders: (isBatch ? [Self.objectsFolder] : []) + (incremental ? [SwiftIncrementalState.recordsFolder] : []))
+        } catch where carried != nil {
+            // A run from a state that could not be run, or whose outputs could not be read, may
+            // be the state's doing as much as a failed compile.
+            let note = "The incremental compile could not be completed (\(error)), and the module was compiled again, clean.\n"
+            return try compile(inputs: inputs, inputSourceFilesSpecs: inputSourceFilesSpecs, inputFolderTreesSpecs: inputFolderTreesSpecs,
+                               inputModuleMapFilesSpecs: inputModuleMapFilesSpecs, fromState: false, retryNote: note)
+        }
 
         // Stored by the runner; an output the tool did not write is the empty object.
         let objectHash = isBatch ? try "".intern() : (result.outputFiles[objectOutput] ?? "")
@@ -878,6 +1004,29 @@ struct SwiftCompiler: Node {
                                                                  bridgingHeader: inputs.bridgingHeader?.filePath)
         }
 
+        // A run from a state that failed for anything but a diagnostic in a source may have
+        // failed for the state: it runs again, clean, and the state goes (B-172).
+        if result.exitCode != 0, carried != nil, !SwiftIncrementalState.failedOnASource(errorOutput: result.errorOutput) {
+            let note = "The incremental compile failed with no diagnostic in a source, and the module was compiled again, clean:\n"
+                     + result.errorOutput.split(separator: "\n").prefix(20).joined(separator: "\n") + "\n"
+            return try compile(inputs: inputs, inputSourceFilesSpecs: inputSourceFilesSpecs, inputFolderTreesSpecs: inputFolderTreesSpecs,
+                               inputModuleMapFilesSpecs: inputModuleMapFilesSpecs, fromState: false, retryNote: note)
+        }
+        // A run from a state that succeeded with no module — none, or an empty one — or no
+        // object for a source, left
+        // its dependents nothing to build on: the state's doing, so clean again.
+        if result.exitCode == 0, carried != nil {
+            let objects = Set((result.outputTrees[Self.objectsFolder] ?? []).map(\.path))
+            let empty = try "".intern()
+            let missing = (inputs.configuration.emitsModule && [nil, empty].contains(result.outputFiles[moduleOutput]) ? [moduleOutput] : [])
+                        + inputs.sourceFiles.map { "\($0.filePath).o" }.filter { !objects.contains($0) }
+            if !missing.isEmpty {
+                let note = "The incremental compile left out \(missing.prefix(5).joined(separator: ", ")), "
+                         + "and the module was compiled again, clean.\n"
+                return try compile(inputs: inputs, inputSourceFilesSpecs: inputSourceFilesSpecs, inputFolderTreesSpecs: inputFolderTreesSpecs,
+                                   inputModuleMapFilesSpecs: inputModuleMapFilesSpecs, fromState: false, retryNote: note)
+            }
+        }
         guard result.exitCode == 0 else {
             let error = try result.failureDocument(tool: "swiftc", subject: .target(name: moduleName), settings: settings).published()
             return .init(outputObject: error,
@@ -888,24 +1037,71 @@ struct SwiftCompiler: Node {
                          inputModuleMapFilesSpecs: inputModuleMapFilesSpecs)
         }
 
-        return .init(outputObject: .value(objectHash),
-                     outputModule: .value(moduleHash),
-                     infoLog:      .value(try result.infoOutput.intern()),
-                     inputSourceFilesSpecs: inputSourceFilesSpecs,
-                     inputFolderTreesSpecs: inputFolderTreesSpecs,
-                     inputModuleMapFilesSpecs: inputModuleMapFilesSpecs,
-                     objectiveCHeader: objectiveCHeader,
-                     objects: .value(try TreeManifest(entries: objectEntries.sorted { $0.path < $1.path }).toJSON().intern()))
+        var outputs = SwiftCompilerOutputs(outputObject: .value(objectHash),
+                                           outputModule: .value(moduleHash),
+                                           infoLog:      .value(try (retryNote + stateNote + result.infoOutput).intern()),
+                                           inputSourceFilesSpecs: inputSourceFilesSpecs,
+                                           inputFolderTreesSpecs: inputFolderTreesSpecs,
+                                           inputModuleMapFilesSpecs: inputModuleMapFilesSpecs,
+                                           objectiveCHeader: objectiveCHeader,
+                                           objects: .value(try TreeManifest(entries: objectEntries.sorted { $0.path < $1.path }).toJSON().intern()))
+        // How many files the driver compiled, from a state or clean.
+        if incremental {
+            outputs.infoLog = .value(try (retryNote + stateNote + SwiftIncrementalState.summary(driverRemarks: result.errorOutput,
+                                                                                             sources: inputs.sourceFiles.count,
+                                                                                             fromState: carried != nil)
+                                          + result.infoOutput).intern())
+        }
+        // The state the next run starts from: this run's objects and the driver's records,
+        // one run further from a clean one than the state it was handed.
+        if incremental {
+            var objects: [String: String] = [:]
+            for entry in objectEntries {
+                if case .file(let hash, _) = entry.content {
+                    objects[entry.path] = hash
+                }
+            }
+            var records: [String: String] = [:]
+            for entry in result.outputTrees[SwiftIncrementalState.recordsFolder] ?? [] {
+                if case .file(let hash, _) = entry.content {
+                    records[entry.path] = hash
+                }
+            }
+            if inputs.configuration.emitsModule, !moduleHash.isEmpty {
+                records[SwiftIncrementalState.moduleOutputsPrefix + moduleOutput] = moduleHash
+            }
+            if let headerName = inputs.configuration.objectiveCHeaderName, let header = result.outputFiles[headerName] {
+                records[SwiftIncrementalState.moduleOutputsPrefix + headerName] = header
+            }
+            outputs.incrementalState = try SwiftIncrementalState(inputs: stateInputs, runs: carried.map { $0.runs + 1 } ?? 0,
+                                                                 objects: objects, records: records).value()
+            outputs.reproducible = carried == nil
+        }
+        return outputs
     }
 
     /// swiftc's output file map for a batch compile: each source's object under
     /// `objects/`, at the source's own path with `.o` after it, so two sources of one name
     /// in two folders write two objects. JSON with its keys sorted, so the map, an input,
     /// is the same bytes for the same sources.
-    static func outputFileMap(sources: [String]) throws -> String {
+    /// An incremental one also names each source's dependency record, and the module's,
+    /// under `incremental/`.
+    static func outputFileMap(sources: [String], incremental: Bool = false) throws -> String {
         var map: [String: [String: String]] = [:]
         for source in sources {
             map[source] = ["object": "\(objectsFolder)/\(source).o"]
+            if incremental {
+                // And the partial module each frontend writes, which the module is merged
+                // from: the driver compiles again a file whose outputs are not all there.
+                let records = "\(SwiftIncrementalState.recordsFolder)/\(source)"
+                map[source]?["swift-dependencies"] = "\(records).swiftdeps"
+                map[source]?["swiftmodule"] = "\(records).partial.swiftmodule"
+                map[source]?["swiftdoc"] = "\(records).partial.swiftdoc"
+                map[source]?["swiftsourceinfo"] = "\(records).partial.swiftsourceinfo"
+            }
+        }
+        if incremental {
+            map[""] = ["swift-dependencies": "\(SwiftIncrementalState.recordsFolder)/module.swiftdeps"]
         }
         let data = try JSONSerialization.data(withJSONObject: map, options: [.sortedKeys, .withoutEscapingSlashes])
         return String(decoding: data, as: UTF8.self)
@@ -981,5 +1177,15 @@ struct SwiftCompiler: Node {
                          inputFolderTreesSpecs: inputFolderTreesSpecs,
                          inputModuleMapFilesSpecs: inputModuleMapFilesSpecs)
         }
+    }
+}
+
+extension SwiftCompiler {
+    /// The name of this node's stable alias (`ToolSandbox.stableAliasToken`): unique to the
+    /// node and the engine's home, so no two runs at once share one, and the same on every
+    /// run of the node, which is what lets its incremental state name the paths it read.
+    var stableAliasName: String {
+        let identity = "\(SemelPaths.root.path):\(thisNode.id ?? 0)"
+        return "swift-" + SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined().prefix(32)
     }
 }

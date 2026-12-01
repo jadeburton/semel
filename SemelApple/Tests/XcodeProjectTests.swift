@@ -985,12 +985,43 @@ final class XcodeProjectTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: folder) }
         let project = folder.appendingPathComponent("NetNewsWire.xcodeproj")
 
-        XCTAssertEqual(try XcodeProjectFacts.compiledSources(ofProjectAt: project, sdk: "macosx"),
-                       .init(hasCFamilySources: true, hasInterfaceBuilderDocuments: true))
+        // NetNewsWire's run-script phases run on its bundles (B-172).
+        var expected = XcodeProjectFacts.CompiledSources(hasCFamilySources: true, hasInterfaceBuilderDocuments: true)
+        expected.hasScriptPhases = true
+        XCTAssertEqual(try XcodeProjectFacts.compiledSources(ofProjectAt: project, sdk: "macosx"), expected)
 
         try FileManager.default.removeItem(at: folder.appendingPathComponent("Mac/NSOpenPanel+Extras.m"))
         try FileManager.default.removeItem(at: folder.appendingPathComponent("Mac/MainWindow"))
-        XCTAssertEqual(try XcodeProjectFacts.compiledSources(ofProjectAt: project, sdk: "macosx"),
-                       .init(hasCFamilySources: false, hasInterfaceBuilderDocuments: false))
+        expected = XcodeProjectFacts.CompiledSources(hasCFamilySources: false, hasInterfaceBuilderDocuments: false)
+        expected.hasScriptPhases = true
+        XCTAssertEqual(try XcodeProjectFacts.compiledSources(ofProjectAt: project, sdk: "macosx"), expected)
+    }
+}
+
+// MARK: - Run-script phases (B-172)
+
+extension XcodeProjectTests {
+
+    /// The fixture with two run-script phases on the app: one before its sources, which
+    /// generates them, and one after its resources, which copies a gitignored file into
+    /// the bundle when it is there, as Sparky's copies its Firebase configuration.
+    static var scriptFixture: String {
+        fixture
+            .replacingOccurrences(of: "buildPhases = ( BP1, BP2, BP3 );", with: "buildPhases = ( SP0, BP1, BP2, BP3, SP1 );")
+            .replacingOccurrences(of: "BF4 = { isa = PBXBuildFile; fileRef = PR2; };", with: """
+                BF4 = { isa = PBXBuildFile; fileRef = PR2; };
+                                SP0 = { isa = PBXShellScriptBuildPhase; name = "Generate"; shellPath = /bin/sh; inputPaths = ( ); outputPaths = ( ); shellScript = "make-sources\\n"; };
+                                SP1 = { isa = PBXShellScriptBuildPhase; name = "Copy configuration"; shellPath = /bin/sh; inputPaths = ( "$(SRCROOT)/Declared.txt" ); outputPaths = ( ); shellScript = "if [ -f \\"${SRCROOT}/IceCubesApp/Secret.plist\\" ]; then\\n  cp \\"${SRCROOT}/IceCubesApp/Secret.plist\\" \\"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/\\"\\nfi\\n"; };
+                """)
+    }
+
+    func test_readsTheRunScriptPhasesAndWhetherEachRunsOnTheBundle() throws {
+        let project = try XcodeProject(pbxproj: Data(Self.scriptFixture.utf8))
+        let app = try XCTUnwrap(project.applications.first)
+
+        XCTAssertEqual(app.scriptPhases.map(\.name), ["Generate", "Copy configuration"])
+        XCTAssertEqual(app.scriptPhases.map(\.runsOnTheBundle), [false, true])
+        XCTAssertEqual(app.scriptPhases.last?.inputPaths, ["$(SRCROOT)/Declared.txt"])
+        XCTAssertTrue(app.scriptPhases.last?.script.hasPrefix("if [ -f \"${SRCROOT}/IceCubesApp/Secret.plist\" ]") ?? false)
     }
 }

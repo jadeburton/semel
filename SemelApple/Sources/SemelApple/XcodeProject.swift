@@ -93,6 +93,19 @@ struct XcodeProject {
         let targetName: String
     }
 
+    /// A run-script phase (B-172): its script, the shell it names, the paths it declares, and
+    /// whether it runs once the bundle is assembled — after the sources and resources
+    /// phases, as Sparky's copy of its Firebase configuration does — or before them, where a
+    /// script generates sources, which no phase here runs.
+    struct ScriptPhase: Equatable {
+        let name: String
+        let script: String
+        let shellPath: String
+        let inputPaths: [String]
+        let outputPaths: [String]
+        let runsOnTheBundle: Bool
+    }
+
     /// A product of the project's own targets a copy-files phase copies, and where.
     struct ProductCopy: Equatable {
         let fileName: String
@@ -318,6 +331,8 @@ struct XcodeProject {
         /// (`dstSubfolderSpec = 6`): for a framework, in `Versions/<version>`. Relative to the
         /// project's folder.
         var executableCopies: [String] = []
+        /// The run-script phases, in phase order (B-172).
+        var scriptPhases: [ScriptPhase] = []
         /// Products of the project's own targets a copy-files phase copies — Sequel Ace's
         /// `SequelAceTunnelAssistant` tool, beside its executable — by file name (B-77
         /// item 4).
@@ -962,6 +977,9 @@ struct XcodeProject {
             var privateHeaders: [String] = []
             var sourceFiles: [BuildFile] = []
             var resourceFiles: [BuildFile] = []
+            var scriptPhases: [ScriptPhase] = []
+            // A script after the sources or the resources phase runs on the bundle they made.
+            var bundleIsBuilt = false
             for phaseID in target["buildPhases"] as? [String] ?? [] {
                 guard let phase = object(phaseID), let isa = phase["isa"] as? String else {
                     continue
@@ -1035,12 +1053,22 @@ struct XcodeProject {
                         default:            break
                         }
                     }
+                case "PBXShellScriptBuildPhase":
+                    scriptPhases.append(ScriptPhase(name: phase["name"] as? String ?? "Run Script",
+                                                    script: phase["shellScript"] as? String ?? "",
+                                                    shellPath: phase["shellPath"] as? String ?? "/bin/sh",
+                                                    inputPaths: phase["inputPaths"] as? [String] ?? [],
+                                                    outputPaths: phase["outputPaths"] as? [String] ?? [],
+                                                    runsOnTheBundle: bundleIsBuilt))
+                    continue
                 case "PBXSourcesBuildPhase":
                     // A target that lists its files rather than owning a folder (B-77):
                     // each resolved through its groups to a path under the project.
                     sourceFiles += listed
+                    bundleIsBuilt = true
                 case "PBXResourcesBuildPhase":
                     resourceFiles += listed
+                    bundleIsBuilt = true
                 default:
                     break
                 }
@@ -1083,6 +1111,7 @@ struct XcodeProject {
             built.executableCopies = executableCopies
             built.copiedProducts = copiedProducts.sorted()
             built.productCopies = productCopies
+            built.scriptPhases = scriptPhases
             built.referencedTargetDependencies = (target["dependencies"] as? [String] ?? []).compactMap { referencedTarget(ofDependency: $0) }
             built.publicHeaders = publicHeaders.sorted()
             built.privateHeaders = privateHeaders.sorted()

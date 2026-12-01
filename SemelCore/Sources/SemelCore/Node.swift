@@ -19,7 +19,11 @@ extension Node {
         for inputPort in descriptor.staticInputPorts + descriptor.dynamicInputPorts {
             inputValues[inputPort] = try thisNode.readFromInputPort(inputPort)
         }
-        return .init(inputValues: inputValues)
+        // What the node carried out of its last run, when its type carries any (B-172). A
+        // node made before its type carried state has no row for the port: no state, which
+        // a run starts from clean, never a node that cannot read its inputs.
+        let previousState = descriptor.carriedStatePort.flatMap { try? thisNode.readFromOutputPort($0) }
+        return .init(inputValues: inputValues, previousState: previousState)
     }
 
     private func allInputsAreSatisfied(input: ProcessInput) throws -> Bool {
@@ -162,11 +166,13 @@ extension Node {
             let startTime = Date.now
             let output  = processWithCatch(input: input)
             let applied = try writeToOutputs(output: output)
-            recordCacheKey(keyMaterial)
+            // A run that read its carried state is no build of its key (B-172).
+            let storedKey = output.reproducible ? keyMaterial : nil
+            recordCacheKey(storedKey)
             // Failing to save a cache entry must not fail a build — unless the failure is
             // the machine's, which no later node will survive either.
             do {
-                try saveCacheForAllInputsAndOutputs(keyMaterial: keyMaterial,
+                try saveCacheForAllInputsAndOutputs(keyMaterial: storedKey,
                                                     processingDuration: Date.now.timeIntervalSince(startTime),
                                                     output: applied)
             } catch {

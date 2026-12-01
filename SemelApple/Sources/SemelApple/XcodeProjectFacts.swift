@@ -169,6 +169,8 @@ public enum XcodeProjectFacts {
         public var hasLexSources = false
         /// A Core Data model, which momc compiles (B-77 item 4).
         public var hasDataModels = false
+        /// A run-script phase on a bundle, which `/bin/sh` runs (B-172).
+        public var hasScriptPhases = false
 
         public init(hasCFamilySources: Bool = false, hasInterfaceBuilderDocuments: Bool = false,
                     hasLexSources: Bool = false, hasDataModels: Bool = false) {
@@ -207,10 +209,14 @@ public enum XcodeProjectFacts {
             return true
         }
         let hasLexSources = paths.contains(where: XcodeFormulaEmitter.isLexSource)
-        return CompiledSources(hasCFamilySources: hasLexSources || paths.contains(where: XcodeFormulaEmitter.isCFamilySource),
+        var sources = CompiledSources(hasCFamilySources: hasLexSources || paths.contains(where: XcodeFormulaEmitter.isCFamilySource),
                                hasInterfaceBuilderDocuments: hasInterfaceBuilderDocuments,
                                hasLexSources: hasLexSources,
                                hasDataModels: hasDataModels || paths.contains(where: XcodeFormulaEmitter.isDataModel))
+        sources.hasScriptPhases = read.bundleTargets(of: application).contains { target in
+            target.scriptPhases.contains { $0.runsOnTheBundle && XcodeFormulaEmitter.scriptShells.contains($0.shellPath) }
+        }
+        return sources
     }
 
     /// Whether a Core Data model is anywhere under `root`, which `files(under:)` passes over

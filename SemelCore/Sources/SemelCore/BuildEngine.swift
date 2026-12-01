@@ -1196,12 +1196,15 @@ public final class BuildEngine {
                     node.recordCacheKey(result.keyMaterial)
                 case .processed(let processed):
                     let applied = try node.writeToOutputs(output: processed)
-                    node.recordCacheKey(result.keyMaterial)
+                    // A run that read its carried state is no build of its key, and is not
+                    // stored under it (B-172).
+                    let keyMaterial = processed.reproducible ? result.keyMaterial : nil
+                    node.recordCacheKey(keyMaterial)
                     // Failing to save a cache entry must not fail a build — unless the
                     // failure is the machine's, which no later node will survive either.
                     do {
                         try node.saveCacheForAllInputsAndOutputs(
-                            keyMaterial: result.keyMaterial,
+                            keyMaterial: keyMaterial,
                             processingDuration: Date.now.timeIntervalSince(result.computeStart),
                             output: applied
                         )

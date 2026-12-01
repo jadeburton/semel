@@ -14,18 +14,18 @@ final class XcodeFormulaEmitterTests: XCTestCase {
     private let build = XcodeFormulaEmitter.Build(root: "input:/repo", projectFolder: "input:/repo",
                                                   configuration: "Debug", sdk: "iphonesimulator")
 
-    private func emitter(sdk: String = "iphonesimulator") throws -> XcodeFormulaEmitter {
+    private func emitter(sdk: String = "iphonesimulator", pbxproj: String = XcodeProjectTests.fixture) throws -> XcodeFormulaEmitter {
         let build = XcodeFormulaEmitter.Build(root: self.build.root, projectFolder: self.build.projectFolder,
                                               configuration: self.build.configuration, sdk: sdk)
-        return XcodeFormulaEmitter(project: try XcodeProject(pbxproj: Data(XcodeProjectTests.fixture.utf8)), build: build)
+        return XcodeFormulaEmitter(project: try XcodeProject(pbxproj: Data(pbxproj.utf8)), build: build)
     }
 
     private func formula(listing: XcodeFormulaEmitter.FolderListing = .init(
                             files: ["App.swift", "Views/Home.swift", "Info.plist", "Fonts/Mono.ttf", "Embeds/glass.wav",
                                     "Resources/Localizable.xcstrings", "Assets.xcassets/Contents.json", "README.md"],
                             folders: ["Views", "Fonts", "Embeds", "Resources", "Assets.xcassets"]),
-                         xcconfig: String = "", sdk: String = "iphonesimulator") throws -> String {
-        let emitter = try emitter(sdk: sdk)
+                         xcconfig: String = "", sdk: String = "iphonesimulator", pbxproj: String = XcodeProjectTests.fixture) throws -> String {
+        let emitter = try emitter(sdk: sdk, pbxproj: pbxproj)
         return try emitter.formula(
             for: try XCTUnwrap(emitter.project.applications.first),
             settings: { target in
@@ -342,6 +342,35 @@ final class XcodeFormulaEmitterTests: XCTestCase {
                                         + ":\"TEAM.com.example.IceCubesApp\"}'"), "a device reads the signature's, not a linked section")
         let appex = try block("func bundle_IceCubesShareExtension() = TreeMerger(input: [", in: formula)
         XCTAssertFalse(appex.contains("embedded.mobileprovision"), "a bundle with no identifier has no profile to embed: \(appex)")
+    }
+
+    /// Nothing imports an application's module, so its compile writes none (B-172).
+    func test_anApplicationsSwiftWritesNoModule() throws {
+        let compiler = try block("func compiler_IceCubesApp() =", in: try formula())
+        XCTAssertTrue(compiler.contains("emitsModule: 'false'"), compiler)
+    }
+
+    // MARK: - Run-script phases (B-172)
+
+    /// A phase after the resources runs on the bundle: given it as a tree, the files it
+    /// declares and names below the project, and the target's settings with the folders
+    /// Xcode names; what it adds is a tree product over the simulator's bundle. A phase
+    /// before the sources is said and not run.
+    func test_aRunScriptPhaseOnTheBundleRunsAndWhatItAddsIsInTheBundle() throws {
+        let formula = try self.formula(pbxproj: XcodeProjectTests.scriptFixture)
+
+        XCTAssertTrue(formula.contains("// Run-script phase 'Generate' is not run: it runs before the sources (B-172)."), formula)
+        let script = try block("// Run-script phase 'Copy configuration' (B-172).\nfunc script_IceCubesApp_0() =", in: formula)
+        XCTAssertTrue(script.contains("    ShellScriptPhase(\n        script: '"), script)
+        XCTAssertTrue(script.contains("ConfigFilter(prefix: 'apple.shellScript'"), script)
+        XCTAssertTrue(script.contains("        bundle: ['Ice Cubes.app': bundle_IceCubesApp().files]"), script)
+        XCTAssertTrue(script.contains("            'input:/repo/Declared.txt': StaticFile(path: 'input:/repo/Declared.txt').output"), script)
+        XCTAssertTrue(script.contains("            'input:/repo/IceCubesApp/Secret.plist': StaticFile(path: 'input:/repo/IceCubesApp/Secret.plist').output"),
+                      script)
+        XCTAssertTrue(script.contains(#""SRCROOT":"input:\/repo""#), script)
+        XCTAssertTrue(script.contains("\"UNLOCALIZED_RESOURCES_FOLDER_PATH\":\"Ice Cubes.app\""), script)
+        XCTAssertTrue(formula.contains("product 'Ice Cubes.app/' = TreeMerger(input: ['0': script_IceCubesApp_0().added]).files"), formula)
+        XCTAssertTrue(formula.contains("func bundle_IceCubesApp() = TreeMerger(input: ["), formula)
     }
 
     /// The sandbox and hardened-runtime settings are entitlements Xcode signs with, laid

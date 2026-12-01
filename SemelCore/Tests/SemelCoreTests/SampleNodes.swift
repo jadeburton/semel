@@ -237,3 +237,39 @@ public struct CompilingSampleTool: Node {
         return .init(outputValues: [Self.output: .value(try text.intern())], inputWireSpecs: [:])
     }
 }
+
+/// A tool that carries state from one run to the next, as an incremental compiler does
+/// (B-172): `state` counts the runs it was handed a state on, and `output` says what it was
+/// handed and what it read. A run handed a state is not `reproducible`.
+public struct StatefulSampleTool: Node {
+    public static let kind: UInt = 987_108
+
+    static let input  = "input"
+    static let output = "output"
+    static let state  = "state"
+
+    public var thisNode: NodeRecord
+
+    public init(thisNode: NodeRecord) throws {
+        self.thisNode = thisNode
+    }
+
+    public static let descriptor = NodeDescriptor(
+        inputPorts: [.required(input)],
+        outputPorts: [output, state],
+        carriedStatePort: state
+    )
+
+    public func process(input: ProcessInput) throws -> ProcessOutput {
+        let read = try input.onlyWire(onRequiredPort: Self.input).value.expectValue().resolveAsString()
+        var handed = 0
+        if case .value(let hash)? = input.previousState {
+            handed = Int(try hash.resolveAsString()) ?? 0
+        }
+        let carried = input.previousState.map { if case .value = $0 { return true } else { return false } } ?? false
+        return .init(outputValues: [Self.output: .value(try "\(read) after \(handed)".intern()),
+                                    Self.state:  .value(try String(handed + 1).intern())],
+                     inputWireSpecs: [:],
+                     reproducible: !carried)
+    }
+}

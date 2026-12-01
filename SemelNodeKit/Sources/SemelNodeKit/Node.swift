@@ -71,9 +71,14 @@ public protocol Node: WithKind, WithChildren {
 
 public struct ProcessInput {
     public let inputValues: [String: [String: NodeValue]]
+    /// What this node published on its `carriedStatePort` the last time it ran, nil for a
+    /// type that declares none or a node that has not run (B-172). Not an input of the
+    /// cache key: a run that reads it publishes an output that is not `reproducible`.
+    public let previousState: NodeValue?
 
-    public init(inputValues: [String: [String: NodeValue]]) {
+    public init(inputValues: [String: [String: NodeValue]], previousState: NodeValue? = nil) {
         self.inputValues = inputValues
+        self.previousState = previousState
     }
 
     /// The wires on `port`, by name — none when nothing is wired to it.
@@ -123,11 +128,17 @@ public struct ProcessOutput {
     /// constants, and the engine hashes it without parsing anything. A port not named
     /// here keeps the wires it has.
     public let inputWireSpecs: [String: [String: GraphSpecNode]]
+    /// False when the run read `ProcessInput.previousState`: what it computed is a function
+    /// of more than its key, and is never stored in a cache, the shared one or this
+    /// engine's (B-172). A clean run, from no state, is cached as any run is.
+    public let reproducible: Bool
 
     public init(outputValues: [String: NodeValue],
-                inputWireSpecs: [String: [String: GraphSpecNode]]) {
+                inputWireSpecs: [String: [String: GraphSpecNode]],
+                reproducible: Bool = true) {
         self.outputValues = outputValues
         self.inputWireSpecs = inputWireSpecs
+        self.reproducible = reproducible
     }
 }
 

@@ -206,10 +206,23 @@ struct XcodeFormulaEmitter {
         let applicationBundle = try TargetIdentity(target: application, settings: applicationSettings, sdk: build.sdk).bundleName
 
         guard layout.isSigned else {
-            blocks += try bundle(for: application, settings: applicationSettings, listing: listing).products(in: applicationBundle)
-            for anExtension in extensions {
-                blocks += try bundle(for: anExtension, settings: try settings(anExtension), listing: listing)
-                    .products(in: layout.plugIn(in: applicationBundle, named: anExtension.productFileName))
+            // Each bundle as the products it is made of, and what its run-script phases add
+            // as a tree product over it (B-172).
+            let bundles: [(target: XcodeProject.Target, path: String)] = [(application, applicationBundle)]
+                + extensions.map { ($0, layout.plugIn(in: applicationBundle, named: $0.productFileName)) }
+            for bundleToBuild in bundles {
+                let target = bundleToBuild.target
+                let bundlePath = bundleToBuild.path
+                let targetSettings = try settings(target)
+                let parts = try bundle(for: target, settings: targetSettings, listing: listing)
+                blocks += parts.products(in: bundlePath)
+                let identity = try TargetIdentity(target: target, settings: targetSettings, sdk: build.sdk)
+                let name = FormulaIdentifier.sanitized(target.name)
+                if let scripts = try scriptPhases(for: target, parts: parts, bundle: "bundle_\(name)().files", identity: identity) {
+                    blocks.append(parts.tree(named: "bundle_\(name)"))
+                    blocks += scripts.blocks
+                    blocks.append("product \(Self.quoted(BundleLayout.treeProduct(in: bundlePath, folder: ""))) = \(scripts.added)")
+                }
             }
             return blocks.joined(separator: "\n\n") + "\n"
         }
@@ -280,8 +293,15 @@ struct XcodeFormulaEmitter {
         }
         var blocks = parts.blocks
         blocks.append(parts.tree(named: "bundle_\(name)"))
+        // The run-script phases on the bundle, before it is signed (B-172).
+        var bundle = "bundle_\(name)().files"
+        let targetIdentity = try TargetIdentity(target: target, settings: settings, sdk: build.sdk)
+        if let scripts = try scriptPhases(for: target, parts: parts, bundle: bundle, identity: targetIdentity) {
+            blocks += scripts.blocks
+            bundle = scripts.bundle
+        }
         guard signed else {
-            return (blocks, "bundle_\(name)().files")
+            return (blocks, bundle)
         }
 
         var signer = ""
@@ -300,7 +320,7 @@ struct XcodeFormulaEmitter {
         signer += "func signed_\(name)() =\n" +
                   "    CodeSigner(\n" +
                   "        configuration: ['config': \(signerConfiguration)],\n" +
-                  "        bundle: [\(Self.quoted(target.productFileName)): bundle_\(name)().files]"
+                  "        bundle: [\(Self.quoted(target.productFileName)): \(bundle)]"
         let entitlementsFile = settings["CODE_SIGN_ENTITLEMENTS"].map(Self.projectRelativePath).flatMap { $0.isEmpty ? nil : $0 }
         var entitlementsFromSettings = Self.entitlements(fromSettings: settings)
         if profile != nil {
@@ -347,6 +367,78 @@ struct XcodeFormulaEmitter {
                       "            base: ['base': StaticFile(path: \(Self.quoted("\(build.projectFolder)/\(file)"))).output]\n" +
                       "        ).plist"
         return expression
+    }
+
+    // MARK: - Run-script phases (B-172)
+
+    /// The shells a phase may name that `/bin/sh -c` runs as the phase would: the system's
+    /// `sh` is bash.
+    static let scriptShells: Set<String> = ["/bin/sh", "/bin/bash"]
+
+    /// The paths a script's text names below the project, `${SRCROOT}/Sparky/…`.
+    static let projectPathPattern = #"\$[{(]?(SRCROOT|PROJECT_DIR|SOURCE_ROOT)[})]?/[^"'\s;|&<>]+"#
+
+    /// The target's run-script phases that run on its assembled bundle, as nodes: each a
+    /// `ShellScriptPhase` given the bundle as the phases before it left it, the files it
+    /// declares or names below the project, and the target's settings. Returned with the
+    /// bundle once they have run and what they added, or nil for a target with none. A
+    /// phase before the sources — one that generates them — or in another shell is said in a
+    /// comment and not run.
+    func scriptPhases(for target: XcodeProject.Target, parts: BundleParts, bundle: String,
+                      identity: TargetIdentity) throws -> (blocks: [String], bundle: String, added: String)? {
+        let name = FormulaIdentifier.sanitized(target.name)
+        var blocks = target.scriptPhases.filter { !$0.runsOnTheBundle || !Self.scriptShells.contains($0.shellPath) }.map {
+            "// Run-script phase \(Self.quoted($0.name)) is not run: "
+                + ($0.runsOnTheBundle ? "its shell is \($0.shellPath)" : "it runs before the sources") + " (B-172)."
+        }
+        let phases = target.scriptPhases.filter { $0.runsOnTheBundle && Self.scriptShells.contains($0.shellPath) }
+        guard !phases.isEmpty else {
+            return nil
+        }
+        let projectFolder = build.projectFolder
+        var environment = (try JSONSerialization.jsonObject(with: Data(parts.buildSettingsJSON.utf8)) as? [String: Any]) ?? [:]
+        let resources = layout.isShallow ? target.productFileName : "\(target.productFileName)/Contents/Resources"
+        let extras: [String: String] = [
+            "SRCROOT": projectFolder, "PROJECT_DIR": projectFolder, "SOURCE_ROOT": projectFolder,
+            "CONFIGURATION": build.configuration,
+            "FULL_PRODUCT_NAME": target.productFileName, "WRAPPER_NAME": target.productFileName,
+            "UNLOCALIZED_RESOURCES_FOLDER_PATH": resources,
+            "CONTENTS_FOLDER_PATH": layout.isShallow ? target.productFileName : "\(target.productFileName)/Contents",
+            "EXECUTABLE_PATH": "\(target.productFileName)/\(layout.executablePath(named: identity.productName))",
+        ]
+        environment.merge(extras) { _, extra in extra }
+        let environmentJSON = try Self.json(environment)
+        let configuration = configuration(namespace: ShellScriptPhaseConfiguration.settingNamespace, literals: [:])
+
+        var current = bundle
+        var added: [String] = []
+        for (index, phase) in phases.enumerated() {
+            // What the phase reads below the project: what it declares, and what its text names.
+            var paths = Set(phase.inputPaths)
+            let text = phase.script as NSString
+            for match in try NSRegularExpression(pattern: Self.projectPathPattern)
+                .matches(in: phase.script, range: NSRange(location: 0, length: text.length)) {
+                paths.insert(text.substring(with: match.range))
+            }
+            let files = paths.sorted().map { path in
+                ["$(SRCROOT)", "${SRCROOT}", "$SRCROOT", "$(PROJECT_DIR)", "${PROJECT_DIR}", "$PROJECT_DIR",
+                 "$(SOURCE_ROOT)", "${SOURCE_ROOT}", "$SOURCE_ROOT"].reduce(path) { $0.replacingOccurrences(of: $1, with: projectFolder) }
+            }.filter { $0.hasPrefix(projectFolder + "/") && !$0.contains("$") }.sorted()
+            let fileWires = files.map { "            \(Self.quoted($0)): StaticFile(path: \(Self.quoted($0))).output" }
+            let function = "script_\(name)_\(index)"
+            blocks.append("// Run-script phase \(Self.quoted(phase.name)) (B-172).\n" +
+                          "func \(function)() =\n" +
+                          "    ShellScriptPhase(\n" +
+                          "        script: '\(Data(phase.script.utf8).base64EncodedString())',\n" +
+                          "        environment: '\(environmentJSON)',\n" +
+                          "        configuration: ['config': \(configuration)],\n" +
+                          "        bundle: [\(Self.quoted(target.productFileName)): \(current)]" +
+                          Self.wires("files", fileWires) +
+                          "\n    )")
+            added.append("'\(index)': \(function)().added")
+            current = "TreeMerger(input: ['bundle': \(current), 'script': \(function)().added]).files"
+        }
+        return (blocks, current, "TreeMerger(input: [\(added.joined(separator: ", "))]).files")
     }
 
     /// The entitlement naming the app to the system: its team's prefix and bundle identifier.
@@ -685,6 +777,11 @@ struct XcodeFormulaEmitter {
             : (settings["SWIFT_OBJC_INTERFACE_HEADER_NAME"].flatMap { $0.isEmpty ? nil : $0 } ?? "\(identity.moduleName)-Swift.h")
         if let objectiveCHeaderName {
             compilerLiterals["objectiveCHeaderName"] = objectiveCHeaderName
+        } else {
+            // Nothing imports an application's or an extension's module, and writing it is a
+            // type-check of the whole module on one core, which an edit to one file paid in
+            // full (B-172). The Objective-C interface needs it.
+            compilerLiterals["emitsModule"] = "false"
         }
         // What the target takes from another target's folder: sources one by one on the
         // compiler, resources with the target's own. A listed file goes the same way,

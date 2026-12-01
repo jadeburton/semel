@@ -278,7 +278,10 @@ extension NodeRecord {
             BuildEngine.shared?.noteArtifactTouched(path: path, nodeID: nodeID)
         }
 
-        for outputPort in try outputPortNames() {
+        // A carried state is kept: it is what the next run is handed, and nothing waits on
+        // it (B-172).
+        let carried = (try? makeNode()).flatMap { type(of: $0).descriptor.carriedStatePort }
+        for outputPort in try outputPortNames() where outputPort != carried {
             try writeToOutputPort(outputPort, value: .noValue(reason: .pending))
         }
     }

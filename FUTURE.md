@@ -4086,9 +4086,19 @@ Open:
    `SwiftFormulaConverterTests`, `PrepareCratesTests`, `LocalFileSystemToolTests`.
    The simulator build from source runs to the welcome screen too. Open: nearby-chat's own
    `semel.rust` is not committed there yet (the owner's repo).
-9. **Run script phases.** Sparky's two post-build scripts — copy
-   `GoogleService-Info.plist` when present, upload dSYMs to Crashlytics in Release — are
-   not run, as no script phase is.
+9. ~~**Run script phases.**~~ Done (2026-12-01), opt in. Sparky's two post-build scripts —
+   copy `GoogleService-Info.plist` when present, upload dSYMs to Crashlytics in Release —
+   were not run, as no script phase was. `XcodeProject` now reads each target's
+   `PBXShellScriptBuildPhase` (`ScriptPhase`: the script, its shell, and whether it
+   comes after the sources or resources, so runs on the bundle), and a new node,
+   `ShellScriptPhase` (kind 50, `apple.shellScript`), runs one with `/bin/sh -c` in its
+   sandbox, the project's files and the bundle laid in it, `TARGET_BUILD_DIR` and the
+   target's build settings in its environment, and publishes what it added to the
+   bundle, which the emitter merges into the product. Only with
+   `apple.shellScript.enabled=true` in the project's config: a project's scripts are
+   arbitrary programs, and a roster project's (NetNewsWire's `xcrun swift VerifyNoBS`)
+   would fail its build. Sparky's copies its plist into `Sparky.app`.
+   `XcodeProjectTests`, `XcodeFormulaEmitterTests`, `ShellScriptPhaseTests`.
 10. ~~**A device build.**~~ Done (2026-12-01). `prepare --platform ios` (a new
     `Platform`, `iphoneos`) chooses as Xcode's automatic signing does: for each bundle
     the app and its extensions sign, a development profile for its team and identifier,
@@ -4116,10 +4126,50 @@ Open:
     files with `batchJobs` frontends (8; 16 was no faster here), one object each. The
     compiler publishes its objects as a tree, `objects`, which every linker takes on
     `objectTrees`, each target's under its own name in a product's objects. Batch: 48 s,
-    61 s and 65 s for the three edits, so faster than `xcodebuild` on code edits. Open:
-    a comment-only edit still compiles every file of the module, where Xcode compiles
-    the one; that needs the compiler's dependency state carried from one build to the
-    next. And whether batch should be the default for a Debug build.
+    61 s and 65 s for the three edits, so faster than `xcodebuild` on code edits.
+
+    Incremental compiles, opt in (2026-12-01): `swift.compiler.incremental=true` (a batch
+    compile) carries the driver's dependency records from one run of a compiler node to
+    the next, and the driver compiles only what an edit reaches. Measured on Sparky, warm:
+    a comment in one app file 10.6 s (1 of 170 files compiled), a line in a function body
+    17.9 s (1 of 170), against 24 s and 72 s with `xcodebuild`. A new member of an
+    extension of `Never` compiles 155 of 170, as Xcode's driver does; an edit to SparkyKit's
+    interface compiles the app clean (below). How:
+    - **Carried state, in the graph.** A node may name an output port as carried
+      (`NodeDescriptor.carriedStatePort`); the engine hands its last value back as
+      `ProcessInput.previousState` and leaves it in place while the node is pending. The
+      compiler's is a tree (`SwiftIncrementalState`): the records, the objects, the
+      module, a run count and the fingerprint it was made under. Nothing is kept in a
+      folder of the machine's, and a state is a value in the object store, which no run
+      can change: a compile that crashes or writes nonsense leaves the state it was handed
+      as it was.
+    - **A run that used a state is not reproducible** (`ProcessOutput.reproducible`): its
+      outputs are never cached, so an object a driver kept wrongly reaches no other build
+      and no other machine. A clean run is cached as before.
+    - **Used only when nothing else moved.** The fingerprint covers the compiler node's
+      version, the configuration's text (tool, SDK, every flag) and the bytes of every
+      module, header, framework and macro the compile reads; only the sources may differ,
+      and the driver compares those by content (`-enable-incremental-file-hashing`). After
+      `incrementalCleanEvery` runs (20) the next is clean. So a changed dependency's
+      module means a clean compile of its dependents; trusting the driver's own
+      cross-module tracking there is not done.
+    - **Retried clean** when a run from a state fails without a diagnostic in a source,
+      throws, or leaves out the module or an object. The info log says why, and how many
+      files the driver compiled.
+    - **One path every run.** The driver records the modules it imported by absolute path
+      and reads them again on the next run, by which time the sandbox has gone; every
+      import then looked changed and all 170 files compiled. `LocalFileSystemTool` now
+      stands a link, named by the node (`ToolSandbox.stableAliasToken`, a name from the
+      engine's home and the node), at the sandbox for the run, and the compiler runs with
+      `-working-directory` through it.
+
+    The driver's separate emit-module job type-checks the whole module again, on one
+    core. An application's or extension's compile now writes no module at all
+    (`emitsModule=false`, unless it writes an Objective-C interface), as nothing imports
+    one. Tried, and wrong: `-no-emit-module-separately`, merging the module from the
+    frontends' partial modules, wrote no module in a batch compile, and every dependent
+    failed. Open: whether incremental should be the default for a Debug
+    build.
 
     Measured, and not needed: a separate interface compile per target. An edit inside a
     SparkyKit function body rebuilt in 23 s, and `explain` showed the app's compile came
@@ -4159,8 +4209,15 @@ Open:
       75 s pushing 47,617 files, the rest settling 871 nodes from the cache);
     - seeded and prepared from another worktree: 27 s.
 
+    The push of an unchanged tree, which every build begins with, took 4.4 s for Sparky's
+    51,158 files: most of it one thread listing folders (`FileManager`, then a `stat`
+    and an `lstat` per entry); reading and hashing every file, on every core, was
+    under a second. `ExternalFileSystemLister` now lists with `readdir`, whose entries
+    say what each is, and only a link costs the calls: 2.7 s (2026-12-01).
+
     Open: a push into an empty home costs 75 s, which seeding avoids rather than
-    solves. And one batch compile holds one slot for its eight frontends.
+    solves. The listing is still on one thread. And one batch compile holds one slot for
+    its eight frontends.
 
 **B-78** `open` — **More Swift packages.**
 

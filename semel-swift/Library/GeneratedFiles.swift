@@ -178,7 +178,8 @@ public enum GeneratedFiles {
             compilingInterfaceBuilderDocuments: compiledSources.hasInterfaceBuilderDocuments,
             signingBundles: XcodeProjectConverter.signsBundles(forSDK: platform.sdkName),
             generatingScanners: compiledSources.hasLexSources,
-            compilingDataModels: compiledSources.hasDataModels)
+            compilingDataModels: compiledSources.hasDataModels,
+            runningScripts: compiledSources.hasScriptPhases)
         var namespaces: [String] = []
         // A project compiles catalogs of its own, so the asset catalog compiler is among
         // `own` whatever its packages hold.

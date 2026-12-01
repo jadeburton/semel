@@ -95,7 +95,12 @@ public struct XcodeProjectConverter: Node {
     /// each bundle embedding the provisioning profile prepare placed for it, with the
     /// entitlements naming the app and the team (B-172).
     /// 27: a target's Swift objects are linked as its compiler's tree (B-172).
-    public static let implementationVersion = 27
+    /// 28: a run-script phase on a bundle is a `ShellScriptPhase` over it, which runs where the
+    /// project's config says `apple.shellScript.enabled=true`, and what it adds joins the
+    /// bundle (B-172).
+    /// 29: an application's or an extension's Swift compiles with `emitsModule=false`, unless it
+    /// writes an Objective-C interface (B-172).
+    public static let implementationVersion = 29
 
     // MARK: Ports
 
@@ -122,7 +127,7 @@ public struct XcodeProjectConverter: Node {
     /// `SwiftFormulaConverter`'s.
     public static let configNamespaces: [String] =
         configNamespaces(compilingCFamilySources: true, compilingInterfaceBuilderDocuments: true, signingBundles: true,
-                         generatingScanners: true, compilingDataModels: true)
+                         generatingScanners: true, compilingDataModels: true, runningScripts: true)
 
     /// The ones a project's formula selects from, by what its targets hold: the clang
     /// tools only for a target with C-family sources, ibtool only for one with a xib or
@@ -133,7 +138,7 @@ public struct XcodeProjectConverter: Node {
     /// keys on every build.
     public static func configNamespaces(compilingCFamilySources: Bool, compilingInterfaceBuilderDocuments: Bool,
                                         signingBundles: Bool, generatingScanners: Bool,
-                                        compilingDataModels: Bool) -> [String] {
+                                        compilingDataModels: Bool, runningScripts: Bool = false) -> [String] {
         var namespaces = [
             XcodeFormulaEmitter.swiftCompilerNamespace,
             XcodeFormulaEmitter.swiftLinkerNamespace,
@@ -154,6 +159,9 @@ public struct XcodeProjectConverter: Node {
         }
         if compilingDataModels {
             namespaces.append(CoreDataModelCompilerConfiguration.settingNamespace)
+        }
+        if runningScripts {
+            namespaces.append(ShellScriptPhaseConfiguration.settingNamespace)
         }
         return namespaces
     }
