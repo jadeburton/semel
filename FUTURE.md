@@ -4080,8 +4080,8 @@ Open:
    Sparky's device build, with no `.xcframework` and no generated Swift in nearby-chat,
    links vodozemac and is signed. `CargoLibraryTests`, `UniffiBindgenTests`,
    `SwiftFormulaConverterTests`, `PrepareCratesTests`, `LocalFileSystemToolTests`.
-   Open: nearby-chat's own `semel.rust` is not committed there yet (the owner's repo);
-   the simulator build from source has not been run.
+   The simulator build from source runs to the welcome screen too. Open: nearby-chat's own
+   `semel.rust` is not committed there yet (the owner's repo).
 9. **Run script phases.** Sparky's two post-build scripts — copy
    `GoogleService-Info.plist` when present, upload dSYMs to Crashlytics in Release — are
    not run, as no script phase is.
