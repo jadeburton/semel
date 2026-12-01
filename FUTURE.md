@@ -4057,8 +4057,23 @@ Open:
 9. **Run script phases.** Sparky's two post-build scripts — copy
    `GoogleService-Info.plist` when present, upload dSYMs to Crashlytics in Release — are
    not run, as no script phase is.
-10. **A device build.** `iphoneos` needs a real signing identity and provisioning
-    profiles; Semel signs ad-hoc only (B-77 item 11).
+10. ~~**A device build.**~~ Done (2026-12-01). `prepare --platform ios` (a new
+    `Platform`, `iphoneos`) chooses as Xcode's automatic signing does: for each bundle
+    the app and its extensions sign, a development profile for its team and identifier,
+    exact before wildcard, unexpired, for a certificate the user's keychains hold; then
+    one `Apple Development` certificate every chosen profile allows
+    (`ProvisioningProfiles`). It copies the profiles into
+    `Dependencies/ProvisioningProfiles/<bundle id>.mobileprovision`, and writes
+    `apple.codeSigner.identity` (the certificate's SHA-1) and `apple.codeSigner.keychain`
+    into the machine file: both are this machine's and this account's, so neither is
+    checked in. A device build is one signed tree as a Mac build is: each bundle embeds
+    its profile, the entitlements gain `application-identifier` and
+    `com.apple.developer.team-identifier`, and `CodeSigner` signs with the certificate,
+    `--keychain` named because a tool's `HOME` is its sandbox, keeping every entitlement
+    and adding the profile's `get-task-allow`. Sparky's device build passes
+    `codesign --verify --deep --strict`, signs what Xcode signs, and every entitlement is
+    one its profile grants. Not yet installed on a phone. `ProvisioningProfilesTests`,
+    `CodeSignerTests`, `XcodeFormulaEmitterTests`, `PrepareSigningTests`.
 11. **The tests.** `SparkyTests` (unit and snapshot tests) is not built.
 
 **B-78** `open` — **More Swift packages.**

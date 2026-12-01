@@ -523,13 +523,14 @@ final class XcodeProjectTests: XCTestCase {
         XCTAssertEqual(settings["PRODUCT_MODULE_NAME"], "Ice_Cubes", "the default module name is the product name as an identifier")
     }
 
-    /// A simulator build of a target with a team has the team's prefixes, as Xcode signs it
-    /// to run locally; a Mac build, signed ad-hoc, and a target that may not be signed have
+    /// An iOS build of a target with a team has the team's prefixes, as Xcode signs it
+    /// with the team or to run locally; a Mac build, signed ad-hoc, and a target that may not be signed have
     /// none.
-    func test_theIdentifierPrefixesAreTheTeamsOnlyForASimulatorBuildWithOne() throws {
+    func test_theIdentifierPrefixesAreTheTeamsOnlyForAnIOSBuildWithOne() throws {
         let simulator = try settings()
         XCTAssertEqual(simulator["AppIdentifierPrefix"], "TEAM.")
         XCTAssertEqual(simulator["TeamIdentifierPrefix"], "TEAM.")
+        XCTAssertEqual(try settings(sdk: "iphoneos")["AppIdentifierPrefix"], "TEAM.")
         XCTAssertEqual(try settings(sdk: "macosx")["AppIdentifierPrefix"], "")
         XCTAssertEqual(try settings(xcconfig: ["App.xcconfig": "BUNDLE_ID_PREFIX = com.example"])["AppIdentifierPrefix"], "")
         XCTAssertEqual(try settings(xcconfig: ["App.xcconfig": "DEVELOPMENT_TEAM = TEAM\nCODE_SIGNING_ALLOWED = NO"])["AppIdentifierPrefix"], "")

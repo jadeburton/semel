@@ -14,20 +14,22 @@ final class XcodeFormulaEmitterTests: XCTestCase {
     private let build = XcodeFormulaEmitter.Build(root: "input:/repo", projectFolder: "input:/repo",
                                                   configuration: "Debug", sdk: "iphonesimulator")
 
-    private func emitter() throws -> XcodeFormulaEmitter {
-        XcodeFormulaEmitter(project: try XcodeProject(pbxproj: Data(XcodeProjectTests.fixture.utf8)), build: build)
+    private func emitter(sdk: String = "iphonesimulator") throws -> XcodeFormulaEmitter {
+        let build = XcodeFormulaEmitter.Build(root: self.build.root, projectFolder: self.build.projectFolder,
+                                              configuration: self.build.configuration, sdk: sdk)
+        return XcodeFormulaEmitter(project: try XcodeProject(pbxproj: Data(XcodeProjectTests.fixture.utf8)), build: build)
     }
 
     private func formula(listing: XcodeFormulaEmitter.FolderListing = .init(
                             files: ["App.swift", "Views/Home.swift", "Info.plist", "Fonts/Mono.ttf", "Embeds/glass.wav",
                                     "Resources/Localizable.xcstrings", "Assets.xcassets/Contents.json", "README.md"],
                             folders: ["Views", "Fonts", "Embeds", "Resources", "Assets.xcassets"]),
-                         xcconfig: String = "") throws -> String {
-        let emitter = try emitter()
+                         xcconfig: String = "", sdk: String = "iphonesimulator") throws -> String {
+        let emitter = try emitter(sdk: sdk)
         return try emitter.formula(
             for: try XCTUnwrap(emitter.project.applications.first),
             settings: { target in
-                try XcodeBuildSettings.resolve(project: emitter.project, target: target, configuration: "Debug", sdk: "iphonesimulator",
+                try XcodeBuildSettings.resolve(project: emitter.project, target: target, configuration: "Debug", sdk: sdk,
                                                xcconfig: { _ in Xcconfig.assignments("BUNDLE_ID_PREFIX = com.example\n" + xcconfig) },
                                                extra: ["TARGET_NAME": target.name])
             },
@@ -319,6 +321,27 @@ final class XcodeFormulaEmitterTests: XCTestCase {
                        "no file, no entitlements")
         let mac = try macFormula(extra: ["CODE_SIGN_ENTITLEMENTS": "App/App.entitlements", "DEVELOPMENT_TEAM": "TEAM"])
         XCTAssertFalse(mac.contains("application-identifier"), mac)
+    }
+
+    /// A device build embeds the profile prepare placed for each bundle, and signs with the
+    /// certificate the machine file names, so the formula states no identity; the
+    /// entitlements name the app and the team beside the file's, and link into nothing. A
+    /// bundle with no identifier, as the fixture's extension, has no profile.
+    func test_aDeviceBuildEmbedsItsProfileAndSignsWithTheMachinesCertificate() throws {
+        let formula = try self.formula(xcconfig: "DEVELOPMENT_TEAM = TEAM\nCODE_SIGN_ENTITLEMENTS = App/App.entitlements", sdk: "iphoneos")
+
+        let bundle = try block("func bundle_IceCubesApp() = TreeMerger(input: [", in: formula)
+        XCTAssertTrue(bundle.contains("        'embedded.mobileprovision': StaticFile(path: "
+                                      + "'input:/repo/Dependencies/ProvisioningProfiles/com.example.IceCubesApp.mobileprovision').output"),
+                      bundle)
+        let signer = try block("func signed_IceCubesApp() =\n    CodeSigner(", in: formula)
+        XCTAssertFalse(signer.contains("identity"), signer)
+        XCTAssertTrue(signer.contains("            keys: '{\"application-identifier\":\"TEAM.com.example.IceCubesApp\","
+                                      + "\"com.apple.developer.team-identifier\":\"TEAM\"}',\n"), signer)
+        XCTAssertFalse(formula.contains("        entitlements: ['entitlements': InfoPlistBuilder(\n            keys: '{\"application-identifier\""
+                                        + ":\"TEAM.com.example.IceCubesApp\"}'"), "a device reads the signature's, not a linked section")
+        let appex = try block("func bundle_IceCubesShareExtension() = TreeMerger(input: [", in: formula)
+        XCTAssertFalse(appex.contains("embedded.mobileprovision"), "a bundle with no identifier has no profile to embed: \(appex)")
     }
 
     /// The sandbox and hardened-runtime settings are entitlements Xcode signs with, laid

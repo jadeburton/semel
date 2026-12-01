@@ -169,8 +169,8 @@ final class ErrorRenderingTests: XCTestCase {
     }
 
     func test_settingNotSupported() {
-        XCTAssertEqual(block(.settingNotSupported(key: "apple.codeSigner.identity", value: "Apple Development", supported: "-")), [
-            "apple.codeSigner.identity is 'Apple Development', and '-' is the one value built with",
+        XCTAssertEqual(block(.settingNotSupported(key: "apple.codeSigner.identity", value: "Apple Development", supported: "- (ad-hoc) or a certificate's SHA-1")), [
+            "apple.codeSigner.identity is 'Apple Development'; it takes - (ad-hoc) or a certificate's SHA-1",
             "  set: apple.codeSigner.identity",
         ])
     }

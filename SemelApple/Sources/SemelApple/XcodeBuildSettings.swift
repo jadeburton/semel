@@ -99,7 +99,7 @@ struct XcodeBuildSettings {
         let context = XcodeSettingContext(sdk: sdk, configuration: name)
         var evaluated = evaluate(assignments, in: context)
         let resolved  = resolveReferences(in: evaluated)
-        guard let prefix = simulatorIdentifierPrefix(sdk: sdk, settings: resolved) else {
+        guard let prefix = iosIdentifierPrefix(sdk: sdk, settings: resolved) else {
             return XcodeBuildSettings(values: resolved)
         }
         for key in identifierPrefixKeys where resolved[key]?.isEmpty ?? true {
@@ -111,13 +111,14 @@ struct XcodeBuildSettings {
     /// `AppIdentifierPrefix` and `TeamIdentifierPrefix`, which the project may set itself.
     private static let identifierPrefixKeys = ["AppIdentifierPrefix", "TeamIdentifierPrefix"]
 
-    /// The team's identifier and a dot, for a simulator build of a target with a team that
-    /// may be signed: Xcode signs it "to run locally" and gives both prefixes the team, so
-    /// the Keychain group an Info.plist names (`$(AppIdentifierPrefix)com.example.shared`)
-    /// is the one the simulated entitlements grant. Nil for every other build, where the
+    /// The team's identifier and a dot, for an iOS build of a target with a team that may
+    /// be signed: Xcode signs a device build with the team's certificate, and a simulator
+    /// build "to run locally", and gives both prefixes the team, so the Keychain group an
+    /// Info.plist names (`$(AppIdentifierPrefix)com.example.shared`)
+    /// is the one the entitlements grant. Nil for every other build, where the
     /// prefixes stay empty (`defaults`).
-    static func simulatorIdentifierPrefix(sdk: String, settings: [String: String]) -> String? {
-        guard sdk.hasSuffix("simulator"), settings["CODE_SIGNING_ALLOWED"] != "NO",
+    static func iosIdentifierPrefix(sdk: String, settings: [String: String]) -> String? {
+        guard sdk.hasPrefix("iphone"), settings["CODE_SIGNING_ALLOWED"] != "NO",
               let team = settings["DEVELOPMENT_TEAM"], !team.isEmpty else {
             return nil
         }
@@ -283,11 +284,11 @@ struct XcodeBuildSettings {
     /// `AppIdentifierPrefix` and `TeamIdentifierPrefix` are the signing team's identifier
     /// and a dot, which Xcode takes from the team the target signs with; an Info.plist or
     /// an entitlements file names them (`$(AppIdentifierPrefix)$(APP_GROUP_ID)`). Semel
-    /// signs ad-hoc, with no team (B-77 item 11), so there is no team to take them from,
+    /// signs a Mac build ad-hoc, with no team (B-77 item 11), so there is no team to take them from,
     /// and empty is what Xcode gives them too when it does not sign: `CODE_SIGNING_ALLOWED=NO` turns
     /// `[$(AppIdentifierPrefix)][$(TeamIdentifierPrefix)]` in a plist into `[][]` (26.6).
-    /// A simulator build of a target with a team is the exception, as it is in Xcode
-    /// (`simulatorIdentifierPrefix`).
+    /// An iOS build of a target with a team is the exception, as it is in Xcode
+    /// (`iosIdentifierPrefix`).
     ///
     /// The Swift language settings Xcode's compiler specification defaults to something
     /// other than off are here with those defaults (Xcode 26.6's `Swift.xcspec`), since the

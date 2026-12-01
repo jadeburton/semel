@@ -91,7 +91,10 @@ public struct XcodeProjectConverter: Node {
     /// built from another, `$(A_$(B))`, is resolved; and a simulator build of a target with
     /// a team links its entitlements into the executable, with the team's identifier
     /// prefixes, as Xcode does (B-172, Sparky).
-    public static let implementationVersion = 25
+    /// 26: a device build (`iphoneos`) is one tree signed with the machine's certificate,
+    /// each bundle embedding the provisioning profile prepare placed for it, with the
+    /// entitlements naming the app and the team (B-172).
+    public static let implementationVersion = 26
 
     // MARK: Ports
 

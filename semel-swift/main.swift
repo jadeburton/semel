@@ -2,7 +2,7 @@
 //  main.swift
 //  semel-swift
 //
-//  semel-swift prepare <folder> [--platform macos|ios-simulator] [--application <target>] [--xcconfig <name>=<file>]...
+//  semel-swift prepare <folder> [--platform macos|ios-simulator|ios] [--application <target>] [--xcconfig <name>=<file>]...
 //
 //  The Swift conversion tool, outside Semel: everything between cloning a tree of Swift
 //  packages and `semel 'build <folder>'`. It finds the packages, takes as roots the ones
@@ -80,6 +80,9 @@ let folder = URL(fileURLWithPath: arguments[0], isDirectory: true)
 do {
     let report = try Preparation.run(folder: folder, platform: platform, application: applicationName,
                                      xcconfigSources: xcconfigSources)
+    for line in report.signing?.lines ?? [] {
+        print(line)
+    }
     for line in report.platformLines {
         print(line)
     }

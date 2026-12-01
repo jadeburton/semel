@@ -11,8 +11,12 @@
 //  resources, the nested code recorded by hash, and the entitlements — the app sandbox,
 //  app groups — none of which the linker's signature has.
 //
-//  Ad-hoc only: identity `-`, no certificate, no timestamp. Two signings of the same tree
-//  write the same bytes, which is what lets the signed bundle be a cached value (B-89).
+//  Ad-hoc by default: identity `-`, no certificate, no timestamp. Two signings of the same
+//  tree write the same bytes, which is what lets the signed bundle be a cached value (B-89).
+//  A build for an iOS device is signed with a certificate instead, named by its SHA-1 as
+//  `security find-identity` lists it, with the provisioning profile the bundle embeds
+//  (B-172). That signature carries the time it was made, so two signings differ; the
+//  cached value is the first one's, and its key names the certificate.
 
 import Foundation
 import SemelNodeKit
@@ -22,11 +26,11 @@ import SemelDatabaseModels
 
 struct CodeSignerConfiguration {
     let toolDescriptor: ToolDescriptor
-    /// What `--sign` is given. `-` is ad-hoc, the one this node signs with; a named
-    /// identity is a certificate in a keychain, which the sandbox does not reach and a
-    /// cache entry could not hold, and is refused by name until Semel signs with one. A
-    /// setting rather than a constant so a formula states it, as Xcode's
-    /// `CODE_SIGN_IDENTITY` does.
+    /// What `--sign` is given. `-` is ad-hoc. A certificate in the keychain is named by its
+    /// SHA-1, which `semel-swift prepare --platform ios` writes into the machine file: one
+    /// certificate, where a name such as `Apple Development` can match several, and so one
+    /// a cache key can name. Any other name is refused. A setting rather than a constant so
+    /// a formula states it, as Xcode's `CODE_SIGN_IDENTITY` does.
     let identity: String
     /// The toolchain's `codesign_allocate`, which `codesign` runs to make room for a
     /// signature in a Mach-O: a machine setting, written by `semel-swift prepare` as
@@ -38,27 +42,43 @@ struct CodeSignerConfiguration {
     /// Xcode signs a target whose `ENABLE_HARDENED_RUNTIME` is `YES`. A literal from the
     /// converter, like the entitlements a fact about the bundle; off when not stated.
     let hardenedRuntime: Bool
+    /// The keychain that holds the certificate, which `codesign` is told with
+    /// `--keychain`: a tool runs with its sandbox as `HOME`, where no keychain is found by
+    /// default. A machine setting prepare writes with the certificate; none for ad-hoc.
+    let keychain: String?
 
     init(properties: [String: String]) throws {
         var required = RequiredSettings(properties: properties, namespace: Self.settingNamespace)
         toolDescriptor = .init(required: &required, properties: properties)
         identity = required.value("identity")
         codesignAllocatePath = required.value("codesignAllocatePath")
+        keychain = Self.isCertificateFingerprint(identity) ? required.value("keychain") : nil
         try required.check()
         hardenedRuntime = properties[Self.hardenedRuntimeKey] == "true"
 
-        guard identity == Self.adHocIdentity else {
+        guard identity == Self.adHocIdentity || Self.isCertificateFingerprint(identity) else {
             throw ErrorCondition.settingNotSupported(key: "\(Self.settingNamespace).identity", value: identity,
-                                                     supported: Self.adHocIdentity)
+                                                     supported: Self.supportedIdentities)
         }
     }
+
+    var isAdHoc: Bool { identity == Self.adHocIdentity }
+
+    /// A certificate's SHA-1 as `security find-identity` prints it: forty hexadecimal digits.
+    static func isCertificateFingerprint(_ identity: String) -> Bool {
+        identity.count == 40 && identity.allSatisfy(\.isHexDigit)
+    }
+
+    static let supportedIdentities = "- (ad-hoc) or a certificate's SHA-1"
 
     /// Pinned, like every Apple platform node's: under `apple.`.
     static let settingNamespace = "apple.codeSigner"
     /// `codesign --sign -`: an ad-hoc signature, the hashes of the code with no identity.
     static let adHocIdentity = "-"
     /// The machine settings this namespace declares.
-    static let machineSettingKeys: Set<String> = ["codesignAllocatePath"]
+    /// `identity` is one when it names a certificate, which only this machine's keychain
+    /// holds, and `keychain` names that keychain; an ad-hoc signature's `-` is the formula's literal.
+    static let machineSettingKeys: Set<String> = ["codesignAllocatePath", "identity", "keychain"]
     static let hardenedRuntimeKey = "hardenedRuntime"
 }
 
@@ -80,7 +100,9 @@ public struct CodeSigner: Node {
     /// file it is, where it was taken for a bundle (B-77 item 4).
     /// 7: the operating system's build and the bytes of `codesign_allocate` are in the key
     /// (B-153).
-    public static let implementationVersion = 7
+    /// 8: an identity may be a certificate's SHA-1, which signs with every entitlement and
+    /// what the embedded profile adds (B-172).
+    public static let implementationVersion = 8
 
     // MARK: Ports
 
@@ -154,11 +176,18 @@ public struct CodeSigner: Node {
         var entitlementsFile: FileNameAndContent?
         var infoLog = ""
         if let entitlementsWire = try input.onlyWire(onOptionalPort: Self.entitlements) {
-            let adHoc = try Self.adHocEntitlements(from: try entitlementsWire.value.expectValue())
-            entitlementsFile = FileNameAndContent(filePath: Self.entitlementsFile, hash: adHoc.hash)
-            if !adHoc.leftOut.isEmpty {
-                infoLog += "Left out of the ad-hoc signature, as only a provisioning profile grants them: "
-                         + adHoc.leftOut.joined(separator: ", ") + "\n"
+            let entitlementsHash = try entitlementsWire.value.expectValue()
+            if configuration.isAdHoc {
+                let adHoc = try Self.adHocEntitlements(from: entitlementsHash)
+                entitlementsFile = FileNameAndContent(filePath: Self.entitlementsFile, hash: adHoc.hash)
+                if !adHoc.leftOut.isEmpty {
+                    infoLog += "Left out of the ad-hoc signature, as only a provisioning profile grants them: "
+                             + adHoc.leftOut.joined(separator: ", ") + "\n"
+                }
+            } else {
+                let profile = try manifest.entries.first { $0.path == Self.embeddedProfile }.flatMap(Self.profileEntitlements(of:))
+                entitlementsFile = FileNameAndContent(filePath: Self.entitlementsFile,
+                                                      hash: try Self.entitlements(entitlementsHash, completedFrom: profile))
             }
         }
 
@@ -171,7 +200,8 @@ public struct CodeSigner: Node {
         let root = isStandaloneExecutable ? Self.signedFolder : "\(Self.signedFolder)/\(bundleName)"
         let signedPath = "\(Self.signedFolder)/\(bundleName)"
         let environment = ["CODESIGN_ALLOCATE": configuration.codesignAllocatePath]
-        let signing = ["--force", "--sign", configuration.identity, "--timestamp=none"]
+        let keychain = configuration.keychain.map { ["--keychain", $0] } ?? []
+        let signing = ["--force"] + keychain + ["--sign", configuration.identity, "--timestamp=none"]
         var entries = manifest.entries
         var errorLog = ""
 
@@ -254,6 +284,42 @@ public struct CodeSigner: Node {
         let kept = entitlements.filter { !isGrantedByProfile($0.key) }
         let data = try PropertyListSerialization.data(fromPropertyList: kept, format: .xml, options: 0)
         return (try [UInt8](data).intern(), leftOut)
+    }
+
+    /// Where an iOS bundle holds the provisioning profile it is signed for, at its root.
+    static let embeddedProfile = "embedded.mobileprovision"
+
+    /// What the provisioning profile grants, from a bundle's `embedded.mobileprovision`.
+    /// Nil for an entry that is not a file, or whose bytes hold no profile.
+    static func profileEntitlements(of entry: TreeManifestEntry) throws -> [String: Any]? {
+        guard case .file(let hash, _) = entry.content, let bytes = try DataObjectStore.shared.read(hash: hash) else {
+            return nil
+        }
+        return ProvisioningProfiles.propertyList(inProfile: Data(bytes))?["Entitlements"] as? [String: Any]
+    }
+
+    /// The keys Xcode takes from the profile into a signature's entitlements when the
+    /// target's own leave them out: `get-task-allow`, which lets a debugger attach and which
+    /// only a development profile grants.
+    static let entitlementsFromProfile = ["get-task-allow"]
+
+    /// The entitlements a certificate signs with: the target's, every one kept, since the
+    /// profile grants them, and what the profile adds (`entitlementsFromProfile`). The
+    /// target's own as they are when the profile adds nothing.
+    static func entitlements(_ hash: String, completedFrom profile: [String: Any]?) throws -> String {
+        guard let bytes = try DataObjectStore.shared.read(hash: hash),
+              var entitlements = try? PropertyListSerialization.propertyList(from: Data(bytes), format: nil) as? [String: Any] else {
+            throw ErrorCondition.inputNotOfForm(port: Self.entitlements, wire: hash, form: .propertyListDictionary)
+        }
+        let added = entitlementsFromProfile.filter { entitlements[$0] == nil && profile?[$0] != nil }
+        guard !added.isEmpty else {
+            return hash
+        }
+        for key in added {
+            entitlements[key] = profile?[key]
+        }
+        let data = try PropertyListSerialization.data(fromPropertyList: entitlements, format: .xml, options: 0)
+        return try [UInt8](data).intern()
     }
 
     /// Whether only a provisioning profile grants an entitlement: Apple's developer

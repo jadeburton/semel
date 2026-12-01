@@ -10,6 +10,10 @@ import SemelNodeKit
 
 public enum SemelApple {
 
+    /// The code signer's settings namespace, whose machine settings `prepare` adds the
+    /// certificate to for a device build (B-172).
+    public static let codeSignerNamespace = CodeSignerConfiguration.settingNamespace
+
     /// Installs this toolchain: its node types, the tools they run and the config
     /// namespaces they read.
     ///

@@ -47,9 +47,14 @@ struct XcodeFormulaEmitter {
     /// Info.plist directly in it.
     struct BundleLayout {
         let isShallow: Bool
+        /// Whether the bundle is assembled as one tree and signed: a Mac's ad-hoc (B-77), a
+        /// device's with a certificate and its provisioning profile (B-172). A simulator's is
+        /// left as the products it is made of, unsigned, since the simulator runs it so.
+        let isSigned: Bool
 
         init(sdk: String) {
             isShallow = !sdk.hasPrefix("macosx")
+            isSigned  = !isShallow || sdk == "iphoneos"
         }
 
         // Each place relative to the bundle, then under a bundle's own path.
@@ -168,13 +173,6 @@ struct XcodeFormulaEmitter {
             folder.isEmpty ? "\(bundle)/" : "\(bundle)/\(folder)/"
         }
 
-        /// A Mac bundle is assembled as one tree and signed (B-77); an iOS one is left as
-        /// the products it is made of, unsigned — the simulator runs an unsigned bundle,
-        /// and a device build would want a real identity, which Semel does not sign with.
-        var isSigned: Bool {
-            !isShallow
-        }
-
         /// Where the executable finds those frameworks at run time: the folder above,
         /// relative to itself, as Xcode's app templates set `LD_RUNPATH_SEARCH_PATHS`.
         var frameworksRunpath: String {
@@ -216,7 +214,7 @@ struct XcodeFormulaEmitter {
             return blocks.joined(separator: "\n\n") + "\n"
         }
 
-        // A Mac bundle is one tree, signed once it is whole: each extension is assembled
+        // A Mac or device bundle is one tree, signed once it is whole: each extension is assembled
         // and signed with its own entitlements, then embedded under the app's `PlugIns/`,
         // and the app is signed over all of it, as Xcode signs what it has embedded.
         var plugIns: [BundleParts.Part] = []
@@ -274,20 +272,27 @@ struct XcodeFormulaEmitter {
     func signedBundle(_ parts: BundleParts, for target: XcodeProject.Target,
                       settings: XcodeBuildSettings) throws -> (blocks: [String], expression: String) {
         let name = FormulaIdentifier.sanitized(target.name)
+        let signed = settings["CODE_SIGNING_ALLOWED"] != "NO"
+        let profile = signed ? provisioningProfile(for: target, settings: settings) : nil
+        var parts = parts
+        if let profile {
+            parts.parts.append(.file(path: CodeSigner.embeddedProfile, expression: " \(profile)"))
+        }
         var blocks = parts.blocks
         blocks.append(parts.tree(named: "bundle_\(name)"))
-        guard settings["CODE_SIGNING_ALLOWED"] != "NO" else {
+        guard signed else {
             return (blocks, "bundle_\(name)().files")
         }
 
         var signer = ""
         let identity = settings["CODE_SIGN_IDENTITY"] ?? ""
-        if !identity.isEmpty, identity != CodeSignerConfiguration.adHocIdentity {
+        if !signsWithCertificate, !identity.isEmpty, identity != CodeSignerConfiguration.adHocIdentity {
             signer += "// CODE_SIGN_IDENTITY is \(Self.quoted(identity)): signed ad-hoc, as Semel signs with no certificate (B-77).\n"
         }
         // The hardened runtime is a fact about the bundle, as its entitlements are: a
-        // literal, which a config file cannot turn off.
-        var signerLiterals = ["identity": CodeSignerConfiguration.adHocIdentity]
+        // literal, which a config file cannot turn off. A certificate is the machine's: its
+        // SHA-1 is in the machine file, where prepare wrote it.
+        var signerLiterals = signsWithCertificate ? [:] : ["identity": CodeSignerConfiguration.adHocIdentity]
         if settings["ENABLE_HARDENED_RUNTIME"] == "YES" {
             signerLiterals[CodeSignerConfiguration.hardenedRuntimeKey] = "true"
         }
@@ -297,7 +302,10 @@ struct XcodeFormulaEmitter {
                   "        configuration: ['config': \(signerConfiguration)],\n" +
                   "        bundle: [\(Self.quoted(target.productFileName)): bundle_\(name)().files]"
         let entitlementsFile = settings["CODE_SIGN_ENTITLEMENTS"].map(Self.projectRelativePath).flatMap { $0.isEmpty ? nil : $0 }
-        let entitlementsFromSettings = Self.entitlements(fromSettings: settings)
+        var entitlementsFromSettings = Self.entitlements(fromSettings: settings)
+        if profile != nil {
+            entitlementsFromSettings.merge(Self.identifierEntitlements(settings: settings)) { _, identifier in identifier }
+        }
         if entitlementsFile != nil || !entitlementsFromSettings.isEmpty {
             signer += ",\n        entitlements: ['entitlements': InfoPlistBuilder(\n"
             if !entitlementsFromSettings.isEmpty {
@@ -328,11 +336,7 @@ struct XcodeFormulaEmitter {
               let file = settings["CODE_SIGN_ENTITLEMENTS"].map(Self.projectRelativePath), !file.isEmpty else {
             return nil
         }
-        var keys: [String: Any] = [:]
-        if let prefix = settings["AppIdentifierPrefix"], !prefix.isEmpty,
-           let bundleIdentifier = settings["PRODUCT_BUNDLE_IDENTIFIER"], !bundleIdentifier.isEmpty {
-            keys[Self.applicationIdentifierEntitlement] = prefix + bundleIdentifier
-        }
+        let keys = Self.identifierEntitlements(settings: settings).filter { $0.key == Self.applicationIdentifierEntitlement }
         let properties   = try Self.infoPlistProperties(identity: identity, settings: settings, targetName: targetName)
         let settingsJSON = properties[InfoPlistBuilder.buildSettingsProperty] ?? "{}"
         var expression = "InfoPlistBuilder(\n"
@@ -347,6 +351,42 @@ struct XcodeFormulaEmitter {
 
     /// The entitlement naming the app to the system: its team's prefix and bundle identifier.
     static let applicationIdentifierEntitlement = "application-identifier"
+    /// The entitlement naming the team a device build is signed for.
+    static let teamIdentifierEntitlement = "com.apple.developer.team-identifier"
+
+    /// The entitlements that name the app and its team, which Xcode adds to the target's
+    /// own when it signs for a team: `application-identifier`, the team's prefix and the
+    /// bundle identifier, and the team on its own. Each left out when what it is made of
+    /// is not set.
+    static func identifierEntitlements(settings: XcodeBuildSettings) -> [String: Any] {
+        var keys: [String: Any] = [:]
+        if let prefix = settings["AppIdentifierPrefix"], !prefix.isEmpty,
+           let bundleIdentifier = settings["PRODUCT_BUNDLE_IDENTIFIER"], !bundleIdentifier.isEmpty {
+            keys[applicationIdentifierEntitlement] = prefix + bundleIdentifier
+        }
+        if let team = settings["DEVELOPMENT_TEAM"], !team.isEmpty {
+            keys[teamIdentifierEntitlement] = team
+        }
+        return keys
+    }
+
+    /// Whether the build is signed with a certificate and a provisioning profile, as one
+    /// for an iOS device is, rather than ad-hoc (B-172).
+    var signsWithCertificate: Bool { build.sdk == "iphoneos" }
+
+    /// The provisioning profile a device build of `target` embeds, as an expression: the
+    /// one `semel-swift prepare --platform ios` chose for its bundle identifier and copied
+    /// into the root's `Dependencies` (`ProvisioningProfiles`). Nil for any other build,
+    /// and for a target that is not an application or an extension.
+    func provisioningProfile(for target: XcodeProject.Target, settings: XcodeBuildSettings) -> String? {
+        let productExtension = (target.productFileName as NSString).pathExtension
+        guard signsWithCertificate, ["app", "appex"].contains(productExtension),
+              let bundleIdentifier = settings["PRODUCT_BUNDLE_IDENTIFIER"], !bundleIdentifier.isEmpty else {
+            return nil
+        }
+        let path = "\(build.root)/\(ProvisioningProfiles.path(forBundleIdentifier: bundleIdentifier))"
+        return "StaticFile(path: \(Self.quoted(path))).output"
+    }
 
     /// A command-line tool's executable, linked as a target's is, and signed by itself with
     /// its own entitlements and hardened runtime: Sequel Ace's `SequelAceTunnelAssistant`,

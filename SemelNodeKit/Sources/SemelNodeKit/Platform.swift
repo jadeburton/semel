@@ -12,6 +12,9 @@
 public enum Platform: String, CaseIterable {
     case macos = "macos"
     case iosSimulator = "ios-simulator"
+    /// An iOS device: arm64, the `iphoneos` SDK, signed with a certificate and a
+    /// provisioning profile to run (B-172).
+    case ios = "ios"
 
     /// The platform whose SDK `xcrun --sdk` calls `sdkName`, when it is one prepare
     /// builds for: how a formula's `sdk:` is read back as a platform.
@@ -24,8 +27,8 @@ public enum Platform: String, CaseIterable {
 
     /// The platform `target` is the triple of, at any deployment version: how a config's
     /// `target` setting is read back, so that what a config already holds is compared as
-    /// a platform rather than as text. Nil for a triple no case writes — another
-    /// architecture, a device rather than the simulator.
+    /// a platform rather than as text. Nil for a triple no case writes, such as another
+    /// architecture's.
     public init?(target: String) {
         guard let platform = Self.allCases.first(where: { $0.deploymentVersion(inTarget: target) != nil }) else {
             return nil
@@ -38,6 +41,7 @@ public enum Platform: String, CaseIterable {
         switch self {
         case .macos:        return "macosx"
         case .iosSimulator: return "iphonesimulator"
+        case .ios:          return "iphoneos"
         }
     }
 
@@ -45,7 +49,7 @@ public enum Platform: String, CaseIterable {
     public var manifestPlatformName: String {
         switch self {
         case .macos:        return "macos"
-        case .iosSimulator: return "ios"
+        case .iosSimulator, .ios: return "ios"
         }
     }
 
@@ -54,7 +58,7 @@ public enum Platform: String, CaseIterable {
     public var targetDevices: String {
         switch self {
         case .macos:        return "mac"
-        case .iosSimulator: return "iphone,ipad"
+        case .iosSimulator, .ios: return "iphone,ipad"
         }
     }
 
@@ -83,7 +87,7 @@ public enum Platform: String, CaseIterable {
     private var targetPrefix: String {
         switch self {
         case .macos:        return "arm64-apple-macosx"
-        case .iosSimulator: return "arm64-apple-ios"
+        case .iosSimulator, .ios: return "arm64-apple-ios"
         }
     }
 
@@ -91,6 +95,7 @@ public enum Platform: String, CaseIterable {
         switch self {
         case .macos:        return ""
         case .iosSimulator: return "-simulator"
+        case .ios:          return ""
         }
     }
 }

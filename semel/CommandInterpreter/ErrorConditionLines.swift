@@ -98,7 +98,7 @@ struct ConditionLines {
                 : "sdkVersion is \(declared), without the SDK's build number; this machine's \(sdk) SDK is \(found)"
             return Drawn(headline: headline)
         case .settingNotSupported(let key, let value, let supported):
-            return Drawn(headline: "\(key) is '\(value)', and '\(supported)' is the one value built with")
+            return Drawn(headline: "\(key) is '\(value)'; it takes \(supported)")
 
         // MARK: Sources
 

@@ -2,7 +2,7 @@
 //  main.swift
 //  semel-clang
 //
-//  semel-clang [<folder>] [--platform macos|ios-simulator] [--force]
+//  semel-clang [<folder>] [--platform macos|ios-simulator|ios] [--force]
 //
 //  The C and C++ counterpart of semel-swift, outside Semel (B-119): writes the clang part of
 //  `semel.machine.config` — the clang this machine has and the SDK for the platform — into

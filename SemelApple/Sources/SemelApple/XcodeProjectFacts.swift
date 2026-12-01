@@ -107,6 +107,35 @@ public enum XcodeProjectFacts {
         return names.sorted()
     }
 
+    /// The bundles of the application and the extensions it embeds that a build for `sdk`
+    /// signs, each by its bundle identifier and team, evaluated as the converter evaluates
+    /// them: what `prepare` finds a provisioning profile for (B-172). Each identifier once,
+    /// sorted. Empty when the project has no application.
+    public static func signedBundles(ofProjectAt project: URL, sdk: String,
+                                     application name: String? = nil) throws -> [ProvisioningProfiles.Bundle] {
+        let data = try Data(contentsOf: project.appendingPathComponent("project.pbxproj"))
+        let read = try XcodeProject(pbxproj: data)
+        guard let application = try application(of: read, in: project.deletingLastPathComponent(), sdk: sdk, named: name) else {
+            return []
+        }
+        let targets = read.bundleTargets(of: application)
+        let expansions = try expansions(of: read.xcconfigPaths(for: targets, configuration: configuration),
+                                        in: project.deletingLastPathComponent())
+        var bundles: [String: ProvisioningProfiles.Bundle] = [:]
+        for target in targets where ["app", "appex"].contains((target.productFileName as NSString).pathExtension) {
+            let settings = try XcodeBuildSettings.resolve(
+                project: read, target: target, configuration: configuration, sdk: sdk,
+                xcconfig: { expansions[$0]?.assignments },
+                extra: ["TARGET_NAME": target.name])
+            guard settings["CODE_SIGNING_ALLOWED"] != "NO",
+                  let identifier = settings["PRODUCT_BUNDLE_IDENTIFIER"], !identifier.isEmpty else {
+                continue
+            }
+            bundles[identifier] = .init(target: target.name, bundleIdentifier: identifier, team: settings["DEVELOPMENT_TEAM"] ?? "")
+        }
+        return bundles.values.sorted { $0.bundleIdentifier < $1.bundleIdentifier }
+    }
+
     /// The application target's deployment target for the SDK named `sdk`
     /// (`iphonesimulator`, `macosx`), evaluated as the converter evaluates settings, with
     /// the xcconfig files read from beside the project when they are there. Nil when the

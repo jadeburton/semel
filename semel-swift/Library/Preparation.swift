@@ -90,6 +90,9 @@ public struct PrepareReport: Equatable {
     /// What the build is for, as the files the build reads say it: set by every run that
     /// gets as far as writing them.
     public var buildsFor: BuildsFor?
+    /// For a build for a device: the certificate it is signed with and the profile each
+    /// bundle embeds (B-172).
+    public var signing: Signing?
 
     /// Whether a file prepare never overwrites was written on this run or was there.
     public enum FileOrigin: Equatable {
@@ -317,21 +320,27 @@ public enum Preparation {
         public var vendor: ([URL], URL, Vendoring.ReadManifestFacts) throws -> [Vendoring.Copied]
         public var vendorProject: (URL, URL, Vendoring.ReadManifestFacts) throws -> [Vendoring.Copied]
         public var facts: () throws -> ToolchainFacts
+        /// The provisioning profiles this machine has downloaded and the identities its
+        /// keychain can sign with, for a build for a device (B-172).
+        public var signingMaterial: () throws -> SigningMaterial
 
         public init(summarize: @escaping (URL) throws -> PackageSummary,
                     vendor: @escaping ([URL], URL, Vendoring.ReadManifestFacts) throws -> [Vendoring.Copied],
                     vendorProject: @escaping (URL, URL, Vendoring.ReadManifestFacts) throws -> [Vendoring.Copied] = { _, _, _ in [] },
-                    facts: @escaping () throws -> ToolchainFacts) {
+                    facts: @escaping () throws -> ToolchainFacts,
+                    signingMaterial: @escaping () throws -> SigningMaterial = { SigningMaterial(profiles: [], identities: []) }) {
             self.summarize     = summarize
             self.vendor        = vendor
             self.vendorProject = vendorProject
             self.facts         = facts
+            self.signingMaterial = signingMaterial
         }
 
         public static let live = Steps(summarize: PackageScan.summary(ofPackageAt:),
                                        vendor: Vendoring.vendor(packageRoots:into:manifestFacts:),
                                        vendorProject: Vendoring.vendor(project:into:manifestFacts:),
-                                       facts: ToolchainFacts.fromMachine)
+                                       facts: ToolchainFacts.fromMachine,
+                                       signingMaterial: SigningMaterial.fromMachine)
     }
 
     /// `xcconfigSources` is the escape hatch for a project whose starting point for an
@@ -354,7 +363,7 @@ public enum Preparation {
         let platform = try Self.platform(requested: requested,
                                          held: heldPlatforms(config: configFile, formula: projectFile == nil ? nil : formulaFile))
         var report = PrepareReport()
-        let facts = try steps.facts()
+        var facts = try steps.facts()
         let sdkVersion = facts.sdkIdentity(platform.sdkName).map(GeneratedFiles.version(fromSDKIdentity:))
         let formula: String
         var namespaces: [String]
@@ -420,6 +429,16 @@ public enum Preparation {
             // what would generate it, since the build can only fail where it is used.
             report.ungeneratedSources = try XcodeProjectFacts.ungeneratedSources(ofProjectAt: project, sdk: platform.sdkName,
                                                                                   application: application)
+            // A device build is signed with a certificate and a profile per bundle, which
+            // only this machine has: chosen here, the profiles copied beside the vendored
+            // packages and the certificate written into the machine file (B-172).
+            if platform == .ios {
+                let signing = try placeProfiles(for: try XcodeProjectFacts.signedBundles(ofProjectAt: project, sdk: platform.sdkName,
+                                                                                         application: application),
+                                                from: try steps.signingMaterial(), into: folder)
+                report.signing = signing
+                facts.namespaces = facts.namespaces.map { $0.adding(signing) }
+            }
         } else {
             let manifestFolders = try PackageScan.manifestFolders(under: folder)
             guard !manifestFolders.isEmpty else {
