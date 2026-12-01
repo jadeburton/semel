@@ -129,12 +129,19 @@ public enum PackageScan {
         return firstLine.contains("swift-tools-version")
     }
 
-    /// Reads one package's manifest with SwiftPM.
+    /// Reads one package's manifest with SwiftPM. SwiftPM makes a scratch folder even to
+    /// read a manifest, `.build` in the package unless told otherwise; a reading writes
+    /// nothing in the tree it reads, a vendored copy above all, so the scratch folder is a
+    /// temporary one.
     public static func summary(ofPackageAt folder: URL) throws -> PackageSummary {
+        let scratch = FileManager.default.temporaryDirectory
+            .appendingPathComponent("semel-dump-package-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
         let process = Process()
         let output  = Pipe()
         process.executableURL   = URL(fileURLWithPath: "/usr/bin/xcrun")
-        process.arguments       = ["swift", "package", "dump-package", "--package-path", folder.path]
+        process.arguments       = ["swift", "package", "--scratch-path", scratch.path,
+                                   "dump-package", "--package-path", folder.path]
         process.standardOutput  = output
         process.standardError   = FileHandle.standardError
         try process.run()
