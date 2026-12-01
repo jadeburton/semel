@@ -54,6 +54,10 @@ final class HermeticityTests: XCTestCase {
         // node input: nothing a node function does depends on it.
         "Jobs.swift":
             "launch-time reading of the concurrency limit",
+        // `SEMEL_MACHINE_JOBS`, how many tools every engine of the user runs at once
+        // (B-172). Like `SEMEL_JOBS` it decides when a tool runs, never what it is given.
+        "MachineSlots.swift":
+            "reading of the machine-wide tool limit",
     ]
 
     /// What reaches outside a node's inputs. `Process(` also matches `Foundation.Process(`.

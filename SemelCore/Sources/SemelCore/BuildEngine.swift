@@ -34,6 +34,7 @@ public final class BuildEngine {
         shared = engine
         do {
             try engine.reconcileVersionMarkers()
+            try engine.rescheduleNodesOfChangedTypes()
             try FormulaPrelude.refreshAll(database: engine.database)
         } catch {
             FatalErrors.check(error)

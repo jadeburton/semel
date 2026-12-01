@@ -32,6 +32,34 @@ final class VersionMarkerTests: SemelCoreTestCase {
         try engine.database.metadata.select(key: BuildEngine.semelVersionKey)
     }
 
+    // MARK: - A node type's version (B-172)
+
+    /// A node whose type's `implementationVersion` is not the one the graph recorded runs
+    /// again, with its outputs pending; a node of a type whose version stayed is left
+    /// alone. Within one Semel release this was a manual `nudge`.
+    func test_aNodeWhoseTypesVersionMovedRunsAgainAndNoOtherDoes() throws {
+        let engine = try makeEngine(try DatabaseLayer())
+        try engine.rescheduleNodesOfChangedTypes()   // the first launch records the versions
+        let (merger, _) = try GraphSpecNode.parse("ConfigMerger(base: ['a': SettingsLiteral(role: 'base').output]).output")
+            .findOrCreateMatchingNode()
+        let (filter, _) = try GraphSpecNode.parse("ConfigFilter(prefix: 'x', input: ['c': SettingsLiteral(role: 'kept').output]).output")
+            .findOrCreateMatchingNode()
+        for id in [try merger.requireID(), try filter.requireID()] {
+            try engine.database.node.select(nodeID: id).setScheduled(false)
+        }
+        let recorded = BuildEngine.implementationVersionsText()
+            .replacingOccurrences(of: "\n\(ConfigMerger.kind)=\(ConfigMerger.implementationVersion)\n", with: "\n\(ConfigMerger.kind)=0\n")
+        XCTAssertNotEqual(recorded, BuildEngine.implementationVersionsText(), "precondition: the recorded version moved")
+        try engine.database.metadata.upsert(key: BuildEngine.implementationVersionsKey, value: recorded)
+
+        try engine.rescheduleNodesOfChangedTypes()
+
+        XCTAssertEqual(try engine.database.node.select(nodeID: try merger.requireID()).scheduled, true)
+        XCTAssertEqual(try engine.database.node.select(nodeID: try filter.requireID()).scheduled, false)
+        XCTAssertEqual(try engine.database.metadata.select(key: BuildEngine.implementationVersionsKey),
+                       BuildEngine.implementationVersionsText())
+    }
+
     // MARK: - Semel version
 
     func test_aFreshDatabaseIsStampedWithTheCurrentVersion() throws {

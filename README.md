@@ -53,7 +53,10 @@ whatever directory it was launched from; the banner prints the database path, an
 directory the session reads the disk from (`base`).
 `SEMEL_HOME` moves that root and `SEMEL_SOCKET` the daemon's socket, which is how the
 tests give each server a home of its own; `SEMEL_JOBS` is how many nodes it computes at
-once — every running tool is a process — and is the core count unless set. The banner
+once — every running tool is a process — and is the core count unless set. `SEMEL_MACHINE_JOBS` is how many
+tools every engine of the user runs at once between them, through lock files in the
+user's temporary folder, and is also the core count unless set: one engine per agent's
+worktree shares the machine rather than each taking all of it. The banner
 prints all three. While `wait`, `build` or `commit` blocks at a terminal, one line shows
 where the settle stands — nodes running, nodes pending, nodes done — redrawn in place and
 erased before the settle summary prints; `watch` shows it after a bare `push` until a

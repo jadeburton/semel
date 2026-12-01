@@ -4048,9 +4048,13 @@ stopped it, in the order met:
 
 Open:
 
-7. **A changed node version wakes nothing.** After a converter's `implementationVersion`
-   moved, a graph already settled kept the older conversion's error until `nudge`: the
-   key moved, but no node was scheduled to look it up.
+7. ~~**A changed node version wakes nothing.**~~ Done (2026-12-01). After a converter's
+   `implementationVersion` moved, a graph already settled kept the older conversion's
+   error until `nudge`: the key moved, but no node was scheduled to look it up, and the
+   engine reset only when Semel's release version changed. The graph now records every
+   node type's version (`implementationVersions` in its metadata), and at start each node
+   of a type whose version moved is made pending and scheduled
+   (`rescheduleNodesOfChangedTypes`). `VersionMarkerTests`.
 8. ~~**The Rust library is prebuilt.**~~ Done (2026-12-01). NearbyChat's
    `nearby_chat_olmFFI.xcframework` and its Swift bindings came from
    `scripts/build-apple.sh` (cargo for five targets, `lipo`, uniffi, `xcodebuild
@@ -4116,6 +4120,35 @@ Open:
     a comment-only edit still compiles every file of the module, where Xcode compiles
     the one; that needs the compiler's dependency state carried from one build to the
     next. And whether batch should be the default for a Debug build.
+13. **Several agents on one Mac.** Done (2026-12-01), mostly outside Semel, in Sparky's
+    `scripts/semel-build.sh`:
+    - **Engines.** Each worktree has an engine of its own, as `SEMEL_HOME` and
+      `SEMEL_SOCKET` allow. One engine has one base and one `input:/sparky`, so two
+      worktrees on one engine would overwrite each other.
+    - **Shared cache.** All engines share one `semel-cache` on 127.0.0.1.
+    - **Same paths.** Each worktree is built through a view folder of links
+      (`sparky`, `nearby-framework`, `nearby-chat`), so its sources have the same
+      paths in every engine. A push follows the links, and keys name paths, so this is
+      what lets one engine's entries hit in another.
+    - **Seeding.** A new worktree's engine is seeded from the newest home of its kind:
+      SQLite's online backup of the graph and an APFS clone of the objects.
+    - **Shared preparation.** A worktree prepared from the same inputs lends its
+      `Dependencies/` and machine config, skipping `prepare`, which spends over a minute
+      in `xcodebuild -resolvePackageDependencies`.
+
+    In Semel itself, `SEMEL_MACHINE_JOBS` (`MachineSlots`) caps the tools every engine
+    of the user runs at once, through lock files in the user's temporary folder. It is
+    the core count, so four engines no longer run four times too many.
+
+    Measured on Sparky, the first build of a new worktree:
+    - an empty home and no shared cache: 436 s, including the first download of every
+      package;
+    - an empty home with the shared cache: 254 s, with no compiler run (81 s `prepare`,
+      75 s pushing 47,617 files, the rest settling 871 nodes from the cache);
+    - seeded and prepared from another worktree: 27 s.
+
+    Open: a push into an empty home costs 75 s, which seeding avoids rather than
+    solves. And one batch compile holds one slot for its eight frontends.
 
 **B-78** `open` — **More Swift packages.**
 

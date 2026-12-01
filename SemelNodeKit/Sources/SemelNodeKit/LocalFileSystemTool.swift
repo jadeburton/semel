@@ -170,11 +170,16 @@ public class LocalFileSystemTool: ToolRunner {
         process.standardOutput = stdoutHandle
         process.standardError  = stderrHandle
 
+        // One of the machine's slots for as long as the tool runs, shared with every other
+        // engine of this user (`MachineSlots`).
+        let slot = MachineSlots.take()
         do { try process.run() } catch {
+            slot?.release()
             throw LocalFileSystemToolError.processLaunchFailed(underlying: error)
         }
 
         process.waitUntilExit()
+        slot?.release()
         try? stdoutHandle.close()
         try? stderrHandle.close()
 
