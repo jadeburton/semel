@@ -1025,3 +1025,42 @@ extension XcodeProjectTests {
         XCTAssertTrue(app.scriptPhases.last?.script.hasPrefix("if [ -f \"${SRCROOT}/IceCubesApp/Secret.plist\" ]") ?? false)
     }
 }
+
+// MARK: - Unit-test bundles (B-172)
+
+extension XcodeProjectTests {
+
+    /// The fixture with a unit-test bundle that depends on the app, which hosts it, and the
+    /// project's Debug configuration enabling testability, as Xcode's template does.
+    static var testFixture: String {
+        fixture
+            .replacingOccurrences(of: "targets = ( T1, T2 );", with: "targets = ( T1, T2, T3 );")
+            .replacingOccurrences(of: "SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG; }; };",
+                                  with: "SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG; ENABLE_TESTABILITY = YES; }; };")
+            .replacingOccurrences(of: #"C5 = { isa = XCBuildConfiguration; name = Debug; buildSettings = { PRODUCT_NAME = "$(TARGET_NAME)"; }; };"#,
+                                  with: #"""
+                C5 = { isa = XCBuildConfiguration; name = Debug; buildSettings = { PRODUCT_NAME = "$(TARGET_NAME)"; }; };
+                                T3 = { isa = PBXNativeTarget; name = IceCubesTests; productType = "com.apple.product-type.bundle.unit-test"; productReference = PR3; buildConfigurationList = CL4; buildPhases = ( ); dependencies = ( TD1 ); fileSystemSynchronizedGroups = ( SG4 ); packageProductDependencies = ( ); };
+                                TD1 = { isa = PBXTargetDependency; target = T1; };
+                                PR3 = { isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = IceCubesTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+                                CL4 = { isa = XCConfigurationList; buildConfigurations = ( C6 ); };
+                                C6 = { isa = XCBuildConfiguration; name = Debug; buildSettings = { PRODUCT_NAME = "$(TARGET_NAME)"; PRODUCT_BUNDLE_IDENTIFIER = com.example.IceCubesTests; GENERATE_INFOPLIST_FILE = YES; TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Ice Cubes.app/Ice Cubes"; }; };
+                                SG4 = { isa = PBXFileSystemSynchronizedRootGroup; path = IceCubesTests; exceptions = ( ); sourceTree = "<group>"; };
+                """#)
+    }
+
+    /// A target's dependencies on the project's own targets are read by name, and a
+    /// unit-test bundle that depends on the app is one the app hosts.
+    func test_aUnitTestBundleThatDependsOnTheAppIsHostedByIt() throws {
+        let project = try XcodeProject(pbxproj: Data(Self.testFixture.utf8))
+        let app = try XCTUnwrap(project.applications.first)
+        let tests = try XCTUnwrap(project.targets.first { $0.name == "IceCubesTests" })
+
+        XCTAssertTrue(tests.isUnitTestBundle)
+        XCTAssertEqual(tests.targetDependencies, ["IceCubesApp"])
+        XCTAssertEqual(project.unitTestBundles(hostedBy: app).map(\.name), ["IceCubesTests"])
+        XCTAssertEqual(project.bundleTargets(of: app).map(\.name), ["IceCubesApp", "IceCubesShareExtension"])
+        XCTAssertEqual(project.bundleTargets(of: app, includingTests: true).map(\.name),
+                       ["IceCubesApp", "IceCubesShareExtension", "IceCubesTests"])
+    }
+}

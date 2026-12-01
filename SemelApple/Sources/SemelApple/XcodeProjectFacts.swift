@@ -27,7 +27,7 @@ public enum XcodeProjectFacts {
     public static func xcconfigPaths(ofProjectAt project: URL) throws -> [String] {
         let data = try Data(contentsOf: project.appendingPathComponent("project.pbxproj"))
         let read = try XcodeProject(pbxproj: data)
-        return read.xcconfigPaths(for: read.applications.flatMap(read.bundleTargets(of:)), configuration: configuration)
+        return read.xcconfigPaths(for: read.applications.flatMap { read.bundleTargets(of: $0) }, configuration: configuration)
     }
 
     /// The application a build for `sdk` builds, as the converter picks it — by the

@@ -4116,7 +4116,29 @@ Open:
     `codesign --verify --deep --strict`, signs what Xcode signs, and every entitlement is
     one its profile grants. Not yet installed on a phone. `ProvisioningProfilesTests`,
     `CodeSignerTests`, `XcodeFormulaEmitterTests`, `PrepareSigningTests`.
-11. **The tests.** `SparkyTests` (unit and snapshot tests) is not built.
+11. **The tests.** Partly done (2026-12-01). `XcodeProjectConverter(…, tests: 'true')`
+    also builds the unit-test bundles the application hosts (a `bundle.unit-test` target
+    that depends on it) into its `PlugIns/`: the app compiled with its module written and
+    `-enable-testing` where `ENABLE_TESTABILITY = YES`, its link a func the bundle names; the
+    bundle compiled against the app's module and every package module the app's was, with
+    `findsTestingModules` (the platform's XCTest and the SDK's own testing frameworks,
+    StoreKitTest among them), and linked with `linkage=bundle` and `-bundle_loader` against
+    the app's executable (`SwiftLinker.bundleLoader`). A package's target finds the testing
+    modules on every platform now (SnapshotTesting imports XCTest on iOS), and the
+    fingerprint covers every platform's. Sparky's `scripts/semel-build.sh --tests` writes
+    that formula beside its own, builds, removes it, and runs the bundle with
+    `xcodebuild test-without-building` and a written `.xctestrun`; `#filePath`, which an
+    incremental compile records under its stable alias, is pointed at the worktree for the
+    run, so snapshot references are found. Running: 1,077 of 1,489 pass; the snapshot
+    failures fail the same way under `xcodebuild` on this simulator. Open:
+    - The tests formula is removed after a run so an app edit does not compile the tests,
+      which drops its incremental states, and an incremental run is never cached: a run
+      with nothing changed recompiles the app's test build and the tests (55 s). Better:
+      the app's one compile writes its module when the project's config asks for tests, so
+      the formula can stay.
+    - `#filePath` reaching the worktree is the runner's link, not the build's; a
+      non-incremental compile records a relative path, which no link reaches.
+    - Running tests in the graph (tier H, cached; tier R, never cached) is not started.
 12. ~~**An edit rebuilt slower than Xcode.**~~ Partly done (2026-12-01). Measured on Sparky
     (simulator, warm, 10-core Mac): a one-line comment in one app file took 80 s with
     Semel and 24 s with `xcodebuild`; a code line 99 s against 72; a code line in

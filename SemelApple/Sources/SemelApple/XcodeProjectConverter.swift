@@ -100,7 +100,11 @@ public struct XcodeProjectConverter: Node {
     /// bundle (B-172).
     /// 29: an application's or an extension's Swift compiles with `emitsModule=false`, unless it
     /// writes an Objective-C interface (B-172).
-    public static let implementationVersion = 29
+    /// 30: `tests: 'true'` also builds the unit-test bundles the application hosts, into its
+    /// `PlugIns/`, and the application for them (B-172).
+    /// 31: what a simulator bundle's run-script phases add joins the tree at the bundle's
+    /// root, where it was a second product of that name (B-172).
+    public static let implementationVersion = 31
 
     // MARK: Ports
 
@@ -234,6 +238,11 @@ public struct XcodeProjectConverter: Node {
     /// The application target to build, by name, when more than one builds for `sdk`;
     /// otherwise the platform picks it (`XcodeProject.application(forSDK:named:settings:)`).
     var applicationName: String? { thisNode.properties["application"] }
+    /// `tests: 'true'`: the unit-test bundles the application hosts are built too, each into
+    /// its `PlugIns/`, and the application is compiled for them — its module written, with
+    /// testing enabled. A formula's choice, apart from the formula that builds the app alone,
+    /// since an edit to the app would otherwise compile every test against it (B-172).
+    var includesTests: Bool { thisNode.properties["tests"] == "true" }
 
     // MARK: Processing
 
@@ -317,13 +326,13 @@ public struct XcodeProjectConverter: Node {
             } else {
                 application = try project.application(forSDK: sdk, named: applicationName, settings: evaluatedSettings)
             }
-            try expand(project.bundleTargets(of: application))
+            try expand(project.bundleTargets(of: application, includingTests: includesTests))
         } catch let failure as XcconfigExpansion.Failure {
             return failed(failure.errorCondition, specs: specs)
         } catch let failure as XcodeProjectError {
             return failed(failure.errorCondition, specs: specs)
         }
-        let bundleTargets = project.bundleTargets(of: application)
+        let bundleTargets = project.bundleTargets(of: application, includingTests: includesTests)
         let embedded = Array(bundleTargets.dropFirst())
 
         // ── the target's folders, as trees ───────────────────────────────────
@@ -485,6 +494,7 @@ public struct XcodeProjectConverter: Node {
         let build = XcodeFormulaEmitter.Build(root: try buildRoot, projectFolder: projectFolder,
                                               configuration: configurationName, sdk: sdk)
         var emitter = XcodeFormulaEmitter(project: project, build: build, localPackagePaths: packageSearch.packagePaths)
+        emitter.includesTests = includesTests
         do {
             emitter.builtFrameworks = try Self.builtFrameworks(of: linkedProducts, in: subprojects, build: build)
         } catch let failure as XcodeProjectError {

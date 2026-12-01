@@ -19,6 +19,10 @@ enum SwiftLinkage: String, CaseIterable {
     /// `lib<name>.a`, via `-emit-library -static`, which has swiftc drive libtool and
     /// write a plain `ar` archive — so the linker stays one tool.
     case staticArchive
+    /// A loadable bundle — a test bundle's executable — via `-Xlinker -bundle`: the driver's
+    /// executable link, told by ld to write an `MH_BUNDLE`. The executable that loads it,
+    /// on `bundleLoader`, is linked against, so the bundle may name its symbols (B-172).
+    case bundle
 }
 
 struct SwiftLinkerConfiguration {
@@ -41,6 +45,10 @@ struct SwiftLinkerConfiguration {
     /// iOS one, `@loader_path` beside a package's own product — passed as an `-rpath` only
     /// when there is a framework to find. A literal of whoever lays the frameworks out.
     let frameworksRunpath: String?
+    /// `findsTestingModules=true`: the platform's testing frameworks and libraries on the
+    /// search paths, for a test bundle that links XCTest (B-172). A literal from the
+    /// converter, like the compiler's.
+    let findsTestingModules: Bool
 
     init(properties: [String: String]) throws {
         var required = RequiredSettings(properties: properties, namespace: Self.settingNamespace)
@@ -61,6 +69,7 @@ struct SwiftLinkerConfiguration {
         arguments = (properties["arguments"] ?? "").split(separator: ",").map(String.init).filter { !$0.isEmpty }
         requirements = LinkRequirements(properties: properties)
         frameworksRunpath = properties[Self.frameworksRunpathKey].flatMap { $0.isEmpty ? nil : $0 }
+        findsTestingModules = properties["findsTestingModules"] == "true"
 
         // `-emit-library -static` drives `libtool` as a child process, which zeroes a
         // member's timestamp, uid and gid when it inherits ZERO_AR_DATE=1 — otherwise the
@@ -97,7 +106,10 @@ struct SwiftLinker: Node {
     /// (B-172).
     /// 8: `input` may be unwired, a link whose objects are all trees on `objectTrees`: a
     /// Swift target's objects arrive as a tree (B-172).
-    public static let implementationVersion = 8
+    /// 9: the `bundle` linkage and its `bundleLoader` port, and `findsTestingModules`
+    /// (B-172).
+    /// 10: the SDK's own testing frameworks among the testing search paths.
+    public static let implementationVersion = 10
 
     // MARK: Ports
 
@@ -136,6 +148,11 @@ struct SwiftLinker: Node {
     static let entitlements = "entitlements"
     /// What the entitlements are called in the sandbox.
     static let entitlementsFile = "entitlements.plist"
+    /// The executable a `bundle` loads into — a hosted test bundle's app — linked against
+    /// with `-bundle_loader`, never into the bundle (B-172).
+    static let bundleLoader = "bundleLoader"
+    /// What the loader is called in the sandbox.
+    static let bundleLoaderFile = "bundle-loader"
     static let output = "output"
     static let infoLog = "infoLog"
     /// Declaring this port is what makes ProjectBuilder wire the linked file's Unix mode
@@ -158,6 +175,7 @@ struct SwiftLinker: Node {
             .optional(linkRequirements, .many),
             .optional(frameworkTrees, .many),
             .optional(entitlements),
+            .optional(bundleLoader),
             .dynamic(libraries),
         ],
         outputPorts: [output, infoLog, fileMetadata]
@@ -177,6 +195,8 @@ struct SwiftLinker: Node {
         let frameworkFiles: [FileNameAndContent]
         /// The entitlements to link into the executable, laid as `entitlementsFile`.
         let entitlementsFile: FileNameAndContent?
+        /// The executable a bundle is linked against, laid as `bundleLoaderFile`.
+        let bundleLoaderFile: FileNameAndContent?
 
         /// `Sparkle` for `frameworks/Sparkle.framework/…`: every framework at the top of the
         /// merged trees, sorted, each once.
@@ -240,6 +260,9 @@ struct SwiftLinker: Node {
             entitlementsFile = try input.onlyWire(onOptionalPort: SwiftLinker.entitlements).map {
                 FileNameAndContent(filePath: SwiftLinker.entitlementsFile, hash: try $0.value.expectValue())
             }
+            bundleLoaderFile = try input.onlyWire(onOptionalPort: SwiftLinker.bundleLoader).map {
+                FileNameAndContent(filePath: SwiftLinker.bundleLoaderFile, hash: try $0.value.expectValue())
+            }
         }
     }
 
@@ -302,6 +325,7 @@ struct SwiftLinker: Node {
         case .dynamicLibrary: arguments.append("-emit-library")
         // libtool writes the archive: no debug map, and no -Xlinker to pass one to.
         case .staticArchive:  arguments.append(contentsOf: ["-emit-library", "-static"])
+        case .bundle:         arguments.append(contentsOf: ["-Xlinker", "-bundle"])
         }
 
         if inputs.configuration.linkage != .staticArchive {
@@ -374,6 +398,17 @@ struct SwiftLinker: Node {
                 arguments.append(contentsOf: ["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT",
                                               "-Xlinker", "__entitlements", "-Xlinker", entitlementsFile.filePath])
             }
+            if let bundleLoaderFile = inputs.bundleLoaderFile {
+                arguments.append(contentsOf: ["-Xlinker", "-bundle_loader", "-Xlinker", bundleLoaderFile.filePath])
+            }
+            // The compiler's `-I` for `XCTest.swiftmodule` is the linker's `-L` for the library
+            // beside it, which the module links automatically.
+            if inputs.configuration.findsTestingModules {
+                for searchPath in SwiftCompiler.testingSearchPaths(sdkPath: sdkPath) {
+                    arguments.append(searchPath.flag == "-I" ? "-L" : searchPath.flag)
+                    arguments.append(searchPath.folder)
+                }
+            }
         }
 
         arguments.append("-o"); arguments.append(outputName)
@@ -388,6 +423,7 @@ struct SwiftLinker: Node {
         if inputs.configuration.linkage != .staticArchive {
             inputFiles.append(contentsOf: inputs.frameworkFiles)
             inputFiles.append(contentsOf: inputs.entitlementsFile.map { [$0] } ?? [])
+            inputFiles.append(contentsOf: inputs.bundleLoaderFile.map { [$0] } ?? [])
         }
 
         let result = try tool.execute(
@@ -396,8 +432,9 @@ struct SwiftLinker: Node {
             inputFiles: inputFiles,
             expectedOutputFileNames: [outputName])
 
-        // A library is loaded or linked, not run, so only an executable needs the x bits.
-        let mode: UInt16 = inputs.configuration.linkage == .executable ? FileMetadata.executableMode : FileMetadata.defaultMode
+        // A library is loaded or linked, not run, so only an executable needs the x bits — and
+        // a bundle's executable, which Xcode writes as one.
+        let mode: UInt16 = [.executable, .bundle].contains(inputs.configuration.linkage) ? FileMetadata.executableMode : FileMetadata.defaultMode
         let metadataJSON = (try? FileMetadata(mode: mode).jsonString()) ?? "{}"
 
         return .init(output: try result.asOutputNodeValue(tool: "swiftc", subject: .product(path: outputName), settings: settings),

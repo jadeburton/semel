@@ -963,11 +963,11 @@ final class SwiftCompilerTests: SemelSwiftTestCase {
         XCTAssertFalse(executor.lastArguments.contains("-package-name"), "\(executor.lastArguments)")
     }
 
-    /// A package target built for the Mac finds the platform's XCTest and Testing, as
-    /// `swift build` gives every target it compiles there: swift-syntax's
-    /// `SwiftSyntaxMacrosTestSupport` is a library importing XCTest (B-80). An app's target
-    /// is not given them, nor is a package target for another platform.
-    func test_aPackageTargetForTheMacFindsThePlatformsTestingModules() throws {
+    /// A package target finds its platform's XCTest and Testing, as `swift build` gives every
+    /// target it compiles: swift-syntax's `SwiftSyntaxMacrosTestSupport` is a library
+    /// importing XCTest (B-80), and SnapshotTesting imports it on iOS. An app's target is not
+    /// given them; a test bundle's is, by `findsTestingModules` (B-172).
+    func test_aPackageTargetFindsThePlatformsTestingModules() throws {
         func searchPaths(_ extra: [String]) throws -> [String] {
             var input = try makeInput(folder: try manifest("input:/ext/Sources", [file("Main.swift")]),
                                       extraConfiguration: extra).inputValues
@@ -984,7 +984,14 @@ final class SwiftCompilerTests: SemelSwiftTestCase {
         XCTAssertTrue(package.contains { $0.hasPrefix("-F ") && $0.hasSuffix("MacOSX.platform/Developer/Library/Frameworks") }, "\(package)")
         XCTAssertTrue(package.contains { $0.hasPrefix("-I ") && $0.hasSuffix("MacOSX.platform/Developer/usr/lib") }, "\(package)")
         XCTAssertEqual(try searchPaths([]), [], "an app's target")
-        XCTAssertEqual(try searchPaths(["packageName=swift-syntax", "sdk=iphonesimulator"]), [], "a target for another platform")
+        let iOSPackage = try searchPaths(["packageName=swift-snapshot-testing", "sdk=iphonesimulator"])
+        XCTAssertTrue(iOSPackage.contains { $0.hasPrefix("-F ") && $0.hasSuffix("iPhoneSimulator.platform/Developer/Library/Frameworks") },
+                      "\(iOSPackage)")
+        let testBundle = try searchPaths(["findsTestingModules=true", "sdk=iphonesimulator"])
+        XCTAssertTrue(testBundle.contains { $0.hasPrefix("-I ") && $0.hasSuffix("iPhoneSimulator.platform/Developer/usr/lib") },
+                      "\(testBundle)")
+        XCTAssertTrue(testBundle.contains { $0.hasPrefix("-F ") && $0.hasSuffix(".sdk/Developer/Library/Frameworks") },
+                      "the SDK's own, where StoreKitTest is: \(testBundle)")
     }
 }
 

@@ -344,6 +344,9 @@ struct XcodeProject {
         /// `SPMySQL.framework` and imports its headers, which Xcode finds in the products
         /// folder every target searches (B-77 item 4).
         var referencedTargetDependencies: [ReferencedTarget] = []
+        /// This project's own targets this target depends on, by name: a unit-test bundle's
+        /// host application among them (B-172).
+        var targetDependencies: [String] = []
         /// Product file names the copy-files phase embeds under `PlugIns`.
         let embeddedExtensions: [String]
         /// File references in the resources phase, relative to the project folder, each
@@ -417,6 +420,9 @@ struct XcodeProject {
         /// A command-line tool: an executable with no bundle around it, which an app may
         /// copy beside its own executable (B-77 item 4).
         var isTool: Bool { productType == "com.apple.product-type.tool" }
+        /// A unit-test bundle, `SparkyTests.xctest`: loaded into its host application, which
+        /// its `TEST_HOST` names, and run by XCTest (B-172).
+        var isUnitTestBundle: Bool { productType == "com.apple.product-type.bundle.unit-test" }
 
         func configuration(named name: String) -> BuildConfiguration? {
             configurations.first { $0.name == name }
@@ -473,10 +479,16 @@ struct XcodeProject {
 
     /// The targets one build of `application` builds: the application, and the extensions
     /// it embeds, in the order it lists them.
-    func bundleTargets(of application: Target) -> [Target] {
+    func bundleTargets(of application: Target, includingTests: Bool = false) -> [Target] {
         [application] + application.embeddedExtensions.compactMap { name in
             targets.first { $0.productFileName == name && $0.isExtension }
-        }
+        } + (includingTests ? unitTestBundles(hostedBy: application) : [])
+    }
+
+    /// The unit-test bundles that depend on `application`, which hosts them: Xcode builds
+    /// each into the application's `PlugIns/` (B-172).
+    func unitTestBundles(hostedBy application: Target) -> [Target] {
+        targets.filter { $0.isUnitTestBundle && $0.targetDependencies.contains(application.name) }
     }
 
     // MARK: - Which application a build is for (B-77)
@@ -1113,6 +1125,9 @@ struct XcodeProject {
             built.productCopies = productCopies
             built.scriptPhases = scriptPhases
             built.referencedTargetDependencies = (target["dependencies"] as? [String] ?? []).compactMap { referencedTarget(ofDependency: $0) }
+            built.targetDependencies = (target["dependencies"] as? [String] ?? []).compactMap { dependencyID -> String? in
+                object(object(dependencyID)?["target"] as? String)?["name"] as? String
+            }.sorted()
             built.publicHeaders = publicHeaders.sorted()
             built.privateHeaders = privateHeaders.sorted()
             // A plugin is a target dependency on a product Xcode names `plugin:<name>`.

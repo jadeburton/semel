@@ -39,6 +39,21 @@ struct XcodeFormulaEmitter {
     /// The framework targets of referenced projects the application links (B-77 item 4),
     /// each with the emitter over its own project.
     var builtFrameworks: [BuiltFramework] = []
+    /// Whether the unit-test bundles the application hosts are built too, into its
+    /// `PlugIns/` (`XcodeProjectConverter.includesTests`, B-172).
+    var includesTests = false
+
+    /// What a unit-test bundle takes from the application that hosts it: the module its
+    /// `@testable import` reads, the package products that module was compiled against, and
+    /// the executable it is linked against and loaded into (B-172).
+    struct TestHost {
+        /// `compiler_Sparky`.
+        let compilerFunction: String
+        let moduleName: String
+        /// `executable_Sparky().output`.
+        let executable: String
+        let packageProducts: [String]
+    }
 
     /// Where the parts of a bundle go, by platform (B-77). An iOS bundle is flat: the
     /// executable, the Info.plist and every resource at its root, extensions under
@@ -196,8 +211,11 @@ struct XcodeFormulaEmitter {
                  settings: (XcodeProject.Target) throws -> XcodeBuildSettings,
                  listing: (String) -> FolderListing?) throws -> String {
         let extensions = Array(project.bundleTargets(of: application).dropFirst())
-        var blocks: [String] = ["// Written by XcodeProjectConverter: \(application.name) and \(extensions.count) embedded extension(s)."]
-        blocks += includes(for: [application] + extensions)
+        // Test bundles run on the simulator; a signed build leaves them out.
+        let tests = includesTests && !layout.isSigned ? project.unitTestBundles(hostedBy: application) : []
+        var blocks: [String] = ["// Written by XcodeProjectConverter: \(application.name) and \(extensions.count) embedded extension(s)."
+                                + (tests.isEmpty ? "" : " With \(tests.count) unit-test bundle(s).")]
+        blocks += includes(for: [application] + extensions + tests)
         // The frameworks of referenced projects, each built once whoever links it.
         for framework in builtFrameworks {
             blocks += try framework.emitter.frameworkBlocks(for: framework)
@@ -214,15 +232,29 @@ struct XcodeFormulaEmitter {
                 let target = bundleToBuild.target
                 let bundlePath = bundleToBuild.path
                 let targetSettings = try settings(target)
-                let parts = try bundle(for: target, settings: targetSettings, listing: listing)
-                blocks += parts.products(in: bundlePath)
+                var parts = try bundle(for: target, settings: targetSettings, listing: listing,
+                                       isTestHost: !tests.isEmpty && target.name == application.name)
                 let identity = try TargetIdentity(target: target, settings: targetSettings, sdk: build.sdk)
                 let name = FormulaIdentifier.sanitized(target.name)
+                // What the scripts add joins the tree at the bundle's root — the resources' on
+                // iOS — since two products of one name would be one of them.
                 if let scripts = try scriptPhases(for: target, parts: parts, bundle: "bundle_\(name)().files", identity: identity) {
                     blocks.append(parts.tree(named: "bundle_\(name)"))
                     blocks += scripts.blocks
-                    blocks.append("product \(Self.quoted(BundleLayout.treeProduct(in: bundlePath, folder: ""))) = \(scripts.added)")
+                    parts.parts = BundleParts.mergingTrees(parts.parts + [.tree(folder: "", inputs: "'scripts': \(scripts.added)")])
                 }
+                blocks += parts.products(in: bundlePath)
+            }
+            // Each unit-test bundle under the application's `PlugIns/`, where Xcode builds it
+            // and XCTest finds it in a hosted run (B-172).
+            let applicationName = FormulaIdentifier.sanitized(application.name)
+            let host = TestHost(compilerFunction: "compiler_\(applicationName)",
+                                moduleName: try TargetIdentity(target: application, settings: applicationSettings, sdk: build.sdk).moduleName,
+                                executable: "executable_\(applicationName)().output",
+                                packageProducts: application.packageProducts.map(\.product))
+            for test in tests {
+                let parts = try bundle(for: test, settings: try settings(test), listing: listing, testHost: host)
+                blocks += parts.products(in: layout.plugIn(in: applicationBundle, named: test.productFileName))
             }
             return blocks.joined(separator: "\n\n") + "\n"
         }
@@ -661,9 +693,15 @@ struct XcodeFormulaEmitter {
 
     /// One target's bundle: `Ice Cubes.app`, or `Share.appex`, which the app embeds under
     /// its `PlugIns/`.
+    ///
+    /// `isTestHost`: the application unit-test bundles are built against, whose module is
+    /// written and whose executable is a func they link against. `testHost`: the bundle is a
+    /// unit-test bundle that application hosts (B-172).
     func bundle(for target: XcodeProject.Target,
                 settings: XcodeBuildSettings,
-                listing: (String) -> FolderListing?) throws -> BundleParts {
+                listing: (String) -> FolderListing?,
+                isTestHost: Bool = false,
+                testHost: TestHost? = nil) throws -> BundleParts {
         let identity = try TargetIdentity(target: target, settings: settings, sdk: build.sdk)
         let name = FormulaIdentifier.sanitized(target.name)
         var blocks: [String] = []
@@ -720,8 +758,20 @@ struct XcodeFormulaEmitter {
         let exceptions = sourceFolders.flatMap { folder, folderPath in
             folder.excludedPaths(folders: (listing(folderPath) ?? FolderListing()).folders)
         }.sorted()
-        let moduleTrees = target.packageProducts.map(\.product).sorted().map {
+        // A test bundle compiles against its host's module and so against every module that
+        // one was compiled against: the host's package products' too, each once.
+        let compiledProducts = (target.packageProducts.map(\.product) + (testHost?.packageProducts ?? [])).sorted()
+            .reduce(into: [String]()) { unique, product in
+                if unique.last != product {
+                    unique.append(product)
+                }
+            }
+        var moduleTrees = compiledProducts.map {
             "        '\($0)': \(FormulaIdentifier.modulesFunc(forProduct: $0))().files"
+        }
+        if let testHost {
+            moduleTrees.append("        \(Self.quoted("\(testHost.moduleName) module")): TreeBuilder(input: ["
+                               + "\(Self.quoted("\(testHost.moduleName).swiftmodule")): \(testHost.compilerFunction)().swiftmodule]).files")
         }
         let objectTrees = target.packageProducts.map(\.product).sorted().map {
             "        '\($0)': \(FormulaIdentifier.objectsFunc(forProduct: $0))().files"
@@ -736,6 +786,11 @@ struct XcodeFormulaEmitter {
         // framework is linked in and loaded from nowhere (B-77 item 12); both empty for a
         // product that reaches none.
         let frameworkTrees = target.packageProducts.map(\.product).sorted().map {
+            "        '\($0)': \(FormulaIdentifier.frameworksFunc(forProduct: $0))().files"
+        }
+        // What the host's module was compiled against, which a test bundle compiles against and
+        // does not link: the host has those in it, and the bundle is loaded into the host.
+        let hostFrameworkTrees = Set(testHost?.packageProducts ?? []).subtracting(target.packageProducts.map(\.product)).sorted().map {
             "        '\($0)': \(FormulaIdentifier.frameworksFunc(forProduct: $0))().files"
         }
         let embeddedFrameworkTrees = target.packageProducts.map(\.product).sorted().map {
@@ -758,6 +813,15 @@ struct XcodeFormulaEmitter {
         if target.isExtension {
             compilerArguments.append("-application-extension")
         }
+        // A test bundle's `@testable import` reads the host's internal declarations, which the
+        // host's module carries only when compiled with testing enabled, as Xcode's Debug
+        // configuration compiles it.
+        if isTestHost && settings["ENABLE_TESTABILITY"] == "YES" {
+            compilerArguments.append("-enable-testing")
+        }
+        if testHost != nil {
+            compilerLiterals["findsTestingModules"] = "true"
+        }
         let objectiveC = objectiveCSources(of: target, identity: identity, in: sourceFolders, settings: settings,
                                            listing: listing, listed: listedCFamily, lex: listedLex)
         // The importer parses the bridging header as the target's C-family sources are
@@ -777,10 +841,12 @@ struct XcodeFormulaEmitter {
             : (settings["SWIFT_OBJC_INTERFACE_HEADER_NAME"].flatMap { $0.isEmpty ? nil : $0 } ?? "\(identity.moduleName)-Swift.h")
         if let objectiveCHeaderName {
             compilerLiterals["objectiveCHeaderName"] = objectiveCHeaderName
-        } else {
-            // Nothing imports an application's or an extension's module, and writing it is a
-            // type-check of the whole module on one core, which an edit to one file paid in
-            // full (B-172). The Objective-C interface needs it.
+        }
+        // Nothing imports an application's or an extension's module, and writing it is a
+        // type-check of the whole module on one core, which an edit to one file paid in full
+        // (B-172). The Objective-C interface needs it, and so do the test bundles a host's
+        // is imported by.
+        if objectiveCHeaderName == nil && !isTestHost {
             compilerLiterals["emitsModule"] = "false"
         }
         // What the target takes from another target's folder: sources one by one on the
@@ -999,7 +1065,7 @@ struct XcodeFormulaEmitter {
             (folderWires.isEmpty ? "" : ",\n        inputFolder: [\n" + folderWires.joined(separator: ",\n") + "\n        ]") +
             (borrowedSources.isEmpty ? "" : ",\n        extraSourceFiles: [\n" + borrowedSources.joined(separator: ",\n") + "\n        ]") +
             (moduleTrees.isEmpty ? "" : ",\n        moduleTrees: [\n" + moduleTrees.joined(separator: ",\n") + "\n        ]") +
-            Self.wires("frameworkTrees", frameworkTrees + compiledFrameworkTrees) +
+            Self.wires("frameworkTrees", frameworkTrees + hostFrameworkTrees + compiledFrameworkTrees) +
             bridgingWires +
             "\n    )")
 
@@ -1102,6 +1168,15 @@ struct XcodeFormulaEmitter {
             linkerArguments += ["-Xlinker", "-e", "-Xlinker", "_NSExtensionMain", "-Xlinker", "-application_extension"]
         }
         var linkerLiterals = ["linkage": "executable", "outputName": identity.productName, "target": identity.target]
+        // A test bundle is a loadable bundle linked against its host's executable, which it is
+        // loaded into, with XCTest; and it finds the frameworks of the app it is in, or its own.
+        if testHost != nil {
+            linkerLiterals["linkage"] = "bundle"
+            linkerLiterals["findsTestingModules"] = "true"
+            linkerArguments += ["-framework", "XCTest",
+                                "-Xlinker", "-rpath", "-Xlinker", "@executable_path/Frameworks",
+                                "-Xlinker", "-rpath", "-Xlinker", "@loader_path/Frameworks"]
+        }
         if !linkerArguments.isEmpty {
             linkerLiterals["arguments"] = linkerArguments.joined(separator: ",")
         }
@@ -1125,10 +1200,9 @@ struct XcodeFormulaEmitter {
         let linkerInput = objectEntries.count == 1
             ? "[\(objectEntries[0])]"
             : "[\n" + objectEntries.map { "            \($0)" }.joined(separator: ",\n") + "\n        ]"
-        let entitlements = try simulatedEntitlements(identity: identity, settings: settings, targetName: target.name)
-        products.append(.file(
-            path: layout.executablePath(named: identity.productName),
-            expression: "\n" +
+        // A test bundle has no entitlements of its own: it runs in its host, with the host's.
+        let entitlements = testHost != nil ? nil : try simulatedEntitlements(identity: identity, settings: settings, targetName: target.name)
+        let linker =
             "    SwiftLinker(\n" +
             "        configuration: ['config': \(configuration(namespace: Self.swiftLinkerNamespace, literals: linkerLiterals))],\n" +
             (objectEntries.isEmpty ? "" : "        input: \(linkerInput)") +
@@ -1136,7 +1210,15 @@ struct XcodeFormulaEmitter {
             (linkRequirements.isEmpty ? "" : ",\n        linkRequirements: [\n" + linkRequirements.joined(separator: ",\n") + "\n        ]") +
             Self.wires("frameworkTrees", linkedFrameworkTrees) +
             (entitlements.map { ",\n        entitlements: ['entitlements': \($0)]" } ?? "") +
-            "\n    ).output"))
+            (testHost.map { ",\n        bundleLoader: ['loader': \($0.executable)]" } ?? "") +
+            "\n    )"
+        if isTestHost {
+            // Named, so the test bundles can link against it.
+            blocks.append("func executable_\(name)() =\n" + linker)
+            products.append(.file(path: layout.executablePath(named: identity.productName), expression: " executable_\(name)().output"))
+        } else {
+            products.append(.file(path: layout.executablePath(named: identity.productName), expression: "\n" + linker + ".output"))
+        }
         // The dynamic ones embedded where the executable's runpath finds them, and signed
         // with the bundle on the Mac; and each of the project's own a copy-files phase
         // embeds, as the tree the project holds.

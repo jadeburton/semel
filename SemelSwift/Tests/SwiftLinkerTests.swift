@@ -31,7 +31,8 @@ final class SwiftLinkerTests: SemelSwiftTestCase {
                            libraries: [String] = [],
                            linkage: String = "executable",
                            extraConfiguration: [String] = [],
-                           entitlements: String? = nil) throws -> ProcessInput {
+                           entitlements: String? = nil,
+                           bundleLoader: String? = nil) throws -> ProcessInput {
         let configuration = ([
             "toolDescriptor.name=\(descriptor.name)",
             "toolDescriptor.version=\(descriptor.version)",
@@ -52,11 +53,54 @@ final class SwiftLinkerTests: SemelSwiftTestCase {
             SwiftLinker.input: objects,
             SwiftLinker.libraries: libraryValues,
             SwiftLinker.entitlements: [:],
+            SwiftLinker.bundleLoader: [:],
         ]
         if let entitlements {
             inputValues[SwiftLinker.entitlements] = ["entitlements": .value(try entitlements.intern())]
         }
+        if let bundleLoader {
+            inputValues[SwiftLinker.bundleLoader] = ["loader": .value(try bundleLoader.intern())]
+        }
         return ProcessInput(inputValues: inputValues)
+    }
+
+    // MARK: - Test bundles
+
+    /// A bundle is the driver's executable link, told by ld to write an `MH_BUNDLE`, linked
+    /// against the executable on `bundleLoader`, which is laid in the sandbox; it is given
+    /// the executable's mode, as Xcode writes a test bundle's.
+    func test_aBundleIsLinkedAgainstTheExecutableThatLoadsIt() throws {
+        let output = try makeTool().process(input: try makeInput(objectFiles: ["Tests.o"], linkage: "bundle",
+                                                                 bundleLoader: "the host app"))
+
+        let arguments = executor.lastArguments
+        let bundle = try XCTUnwrap(arguments.firstIndex(of: "-bundle"), "\(arguments)")
+        XCTAssertEqual(arguments[bundle - 1], "-Xlinker")
+        XCTAssertFalse(arguments.contains("-emit-library"), "\(arguments)")
+        let loader = try XCTUnwrap(arguments.firstIndex(of: "-bundle_loader"), "\(arguments)")
+        XCTAssertEqual(Array(arguments[(loader - 1)...(loader + 2)]),
+                       ["-Xlinker", "-bundle_loader", "-Xlinker", SwiftLinker.bundleLoaderFile])
+        XCTAssertTrue(executor.invocations.last?.inputFileNames.contains(SwiftLinker.bundleLoaderFile) ?? false)
+        let metadataValue = try XCTUnwrap(output.outputValues[SwiftLinker.fileMetadata])
+        let metadata = FileMetadata.decode(from: try metadataValue.expectValue().resolveAsString())
+        XCTAssertEqual(metadata?.mode, FileMetadata.executableMode)
+    }
+
+    /// `findsTestingModules=true` puts the platform's testing frameworks and libraries on the
+    /// link's search paths, for XCTest and the library its module links; without it, none.
+    func test_findsTestingModulesSearchesThePlatformsTestingFolders() throws {
+        _ = try makeTool().process(input: try makeInput(objectFiles: ["Tests.o"], linkage: "bundle",
+                                                        extraConfiguration: ["sdk=iphonesimulator"]))
+        XCTAssertFalse(executor.lastArguments.contains { $0.hasSuffix("Developer/Library/Frameworks") })
+
+        _ = try makeTool().process(input: try makeInput(objectFiles: ["Tests.o"], linkage: "bundle",
+                                                        extraConfiguration: ["sdk=iphonesimulator", "findsTestingModules=true"]))
+        let arguments = executor.lastArguments
+        let frameworks = try XCTUnwrap(arguments.firstIndex { $0.hasSuffix("iPhoneSimulator.platform/Developer/Library/Frameworks") },
+                                       "\(arguments)")
+        XCTAssertEqual(arguments[frameworks - 1], "-F")
+        let libraries = try XCTUnwrap(arguments.firstIndex { $0.hasSuffix("iPhoneSimulator.platform/Developer/usr/lib") }, "\(arguments)")
+        XCTAssertEqual(arguments[libraries - 1], "-L")
     }
 
     // MARK: - Entitlements
@@ -342,6 +386,7 @@ final class SwiftLinkerTests: SemelSwiftTestCase {
             SwiftLinker.libraries:       [:],
             SwiftLinker.libraryFolders:  ["GRDBSQLite": try manifestValue("input:/pkg/Sources/GRDBSQLite", entries)],
             SwiftLinker.entitlements:    [:],
+            SwiftLinker.bundleLoader:    [:],
         ])
     }
 

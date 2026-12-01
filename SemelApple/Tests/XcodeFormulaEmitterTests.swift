@@ -369,7 +369,9 @@ final class XcodeFormulaEmitterTests: XCTestCase {
                       script)
         XCTAssertTrue(script.contains(#""SRCROOT":"input:\/repo""#), script)
         XCTAssertTrue(script.contains("\"UNLOCALIZED_RESOURCES_FOLDER_PATH\":\"Ice Cubes.app\""), script)
-        XCTAssertTrue(formula.contains("product 'Ice Cubes.app/' = TreeMerger(input: ['0': script_IceCubesApp_0().added]).files"), formula)
+        // One product for the bundle's root: the resources' tree, with what the script adds.
+        XCTAssertEqual(formula.components(separatedBy: "product 'Ice Cubes.app/' =").count, 2, formula)
+        XCTAssertTrue(formula.contains("'scripts': TreeMerger(input: ['0': script_IceCubesApp_0().added]).files"), formula)
         XCTAssertTrue(formula.contains("func bundle_IceCubesApp() = TreeMerger(input: ["), formula)
     }
 
@@ -1284,5 +1286,72 @@ final class XcodeFormulaEmitterTests: XCTestCase {
         let pattern = try NSRegularExpression(pattern: "ConfigFilter\\(prefix: '([^']+)'")
         let matches = pattern.matches(in: formula, range: NSRange(formula.startIndex..., in: formula))
         return Set(matches.compactMap { Range($0.range(at: 1), in: formula).map { String(formula[$0]) } })
+    }
+}
+
+// MARK: - Unit-test bundles (B-172)
+
+extension XcodeFormulaEmitterTests {
+
+    private func testFormula(includesTests: Bool) throws -> String {
+        var emitter = XcodeFormulaEmitter(project: try XcodeProject(pbxproj: Data(XcodeProjectTests.testFixture.utf8)),
+                                          build: .init(root: "input:/repo", projectFolder: "input:/repo",
+                                                       configuration: "Debug", sdk: "iphonesimulator"))
+        emitter.includesTests = includesTests
+        return try emitter.formula(
+            for: try XCTUnwrap(emitter.project.applications.first),
+            settings: { target in
+                try XcodeBuildSettings.resolve(project: emitter.project, target: target, configuration: "Debug", sdk: "iphonesimulator",
+                                               xcconfig: { _ in Xcconfig.assignments("BUNDLE_ID_PREFIX = com.example\n") },
+                                               extra: ["TARGET_NAME": target.name])
+            },
+            listing: { folder in
+                switch folder {
+                case "input:/repo/IceCubesApp":   return .init(files: ["App.swift"], folders: [])
+                case "input:/repo/IceCubesTests": return .init(files: ["AppTests.swift", "Products.storekit"], folders: [])
+                default:                          return nil
+                }
+            })
+    }
+
+    /// With the tests, the app's module is written with testing enabled and its executable
+    /// is a func; the test bundle compiles against that module and the app's packages, finds
+    /// XCTest, and is linked as a bundle against the executable, under the app's `PlugIns/`
+    /// with its resources beside it.
+    func test_aUnitTestBundleIsBuiltIntoItsHostsPlugInsAgainstItsHost() throws {
+        let formula = try testFormula(includesTests: true)
+
+        let appCompiler = try block("func compiler_IceCubesApp() =", in: formula)
+        XCTAssertFalse(appCompiler.contains("emitsModule"), appCompiler)
+        XCTAssertTrue(appCompiler.contains("-enable-testing"), appCompiler)
+        let executable = try block("func executable_IceCubesApp() =", in: formula)
+        XCTAssertTrue(executable.contains("linkage: 'executable'"), executable)
+        XCTAssertTrue(formula.contains("product 'Ice Cubes.app/Ice Cubes' = executable_IceCubesApp().output"), formula)
+
+        let testCompiler = try block("func compiler_IceCubesTests() =", in: formula)
+        XCTAssertTrue(testCompiler.contains("findsTestingModules: 'true'"), testCompiler)
+        XCTAssertTrue(testCompiler.contains("emitsModule: 'false'"), testCompiler)
+        XCTAssertTrue(testCompiler.contains("compiler_IceCubesApp().swiftmodule"), testCompiler)
+        XCTAssertTrue(testCompiler.contains("'Timeline': modules_Timeline().files"), testCompiler)
+        XCTAssertFalse(testCompiler.contains("-enable-testing"), testCompiler)
+
+        let testLink = try block("product 'Ice Cubes.app/PlugIns/IceCubesTests.xctest/IceCubesTests' =", in: formula)
+        XCTAssertTrue(testLink.contains("linkage: 'bundle'"), testLink)
+        XCTAssertTrue(testLink.contains("findsTestingModules: 'true'"), testLink)
+        XCTAssertTrue(testLink.contains("bundleLoader: ['loader': executable_IceCubesApp().output]"), testLink)
+        XCTAssertFalse(testLink.contains("objects_Timeline"), "the host links its packages, the bundle does not: \(testLink)")
+        XCTAssertFalse(testLink.contains("entitlements:"), testLink)
+        XCTAssertTrue(formula.contains("product 'Ice Cubes.app/PlugIns/IceCubesTests.xctest/Products.storekit' ="), formula)
+        XCTAssertTrue(formula.contains("product 'Ice Cubes.app/PlugIns/IceCubesTests.xctest/Info.plist' ="), formula)
+        XCTAssertTrue(formula.contains("\"CFBundlePackageType\":\"BNDL\""), formula)
+    }
+
+    /// Without them nothing changes: no test bundle, and the app writes no module.
+    func test_withoutTheTestsTheTestBundleIsNotBuilt() throws {
+        let formula = try testFormula(includesTests: false)
+
+        XCTAssertFalse(formula.contains("IceCubesTests"), formula)
+        XCTAssertFalse(formula.contains("executable_IceCubesApp"), formula)
+        XCTAssertTrue(try block("func compiler_IceCubesApp() =", in: formula).contains("emitsModule: 'false'"))
     }
 }

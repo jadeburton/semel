@@ -88,6 +88,10 @@ struct SwiftCompilerConfiguration {
     /// an extension — whose module the driver would type-check the whole of on one core to
     /// write (B-172). A literal from the converter; true when not stated.
     let emitsModule: Bool
+    /// `findsTestingModules=true`: the platform's testing modules on the search paths, as
+    /// Xcode gives them to a test bundle's target, which imports XCTest (B-172). A literal
+    /// from the converter. A package's target finds them without it.
+    let findsTestingModules: Bool
 
     init(properties: [String: String]) throws {
         var required = RequiredSettings(properties: properties, namespace: Self.settingNamespace)
@@ -136,6 +140,7 @@ struct SwiftCompilerConfiguration {
         }
         incrementalCleanEvery = cleanEvery
         emitsModule = properties["emitsModule"] != "false"
+        findsTestingModules = properties["findsTestingModules"] == "true"
     }
 
     /// The source SwiftPM generates for a target with resources, as this build lays the
@@ -320,7 +325,10 @@ struct SwiftCompiler: Node {
     /// 17: a state is taken only from this version, and a run from one that throws runs again
     /// clean; past what 15 and 16 recorded while 15 still merged its module from partial
     /// modules, which wrote none.
-    public static let implementationVersion = 17
+    /// 18: a package's target finds the testing modules on every platform, where only on
+    /// the Mac, and `findsTestingModules=true` gives them to a test bundle's (B-172).
+    /// 19: the SDK's own testing frameworks among them, where StoreKitTest is on iOS.
+    public static let implementationVersion = 19
 
     /// The implicit module cache, a folder of the sandbox, as clang's is
     /// (`ClangLanguageFeatures.moduleCachePath`): the Clang modules and the SDK's modules a
@@ -714,18 +722,22 @@ struct SwiftCompiler: Node {
     /// Frameworks` and `-I <platform>/Developer/usr/lib`, for the platform holding the SDK
     /// at `sdkPath`; those of the two folders that exist.
     ///
-    /// Given to a package's target on the Mac, as `swift build` gives them to every target
-    /// it compiles there: a library may import XCTest or Testing — swift-syntax's
-    /// `SwiftSyntaxMacrosTestSupport` imports both — and without the paths it fails with
-    /// `no such module 'XCTest'` where SwiftPM builds it. An app's target is not given them,
-    /// as Xcode does not give them to one unless its settings enable testing search paths,
-    /// and neither is a target for another platform, which `swift build` does not build.
-    /// What the folders hold is part of the compiler's fingerprint (`SwiftCompilerPlugins`).
+    /// Given to a package's target, as `swift build` gives them to every target it compiles
+    /// and Xcode to a package target that links XCTest: a library may import XCTest or
+    /// Testing — swift-syntax's `SwiftSyntaxMacrosTestSupport` imports both, SnapshotTesting
+    /// imports XCTest on iOS — and without the paths it fails with `no such module 'XCTest'`.
+    /// An app's target is not given them, as Xcode does not give them to one unless its
+    /// settings enable testing search paths; a test bundle's target is
+    /// (`findsTestingModules`). What the folders hold is part of the compiler's
+    /// fingerprint (`SwiftCompilerPlugins`).
     static func testingSearchPaths(sdkPath: String) -> [(flag: String, folder: String)] {
         let developer = URL(fileURLWithPath: sdkPath)
             .deletingLastPathComponent()   // SDKs
             .deletingLastPathComponent()   // Developer
+        // The SDK's own testing frameworks too — StoreKitTest is there on iOS — which the SDK's
+        // fingerprint covers.
         let candidates = [("-F", developer.appendingPathComponent("Library/Frameworks").path),
+                          ("-F", URL(fileURLWithPath: sdkPath).appendingPathComponent("Developer/Library/Frameworks").path),
                           ("-I", developer.appendingPathComponent("usr/lib").path)]
         return candidates.filter { FileManager.default.fileExists(atPath: $0.1) }.map { (flag: $0.0, folder: $0.1) }
     }
@@ -770,7 +782,7 @@ struct SwiftCompiler: Node {
         }
         arguments.append("-sdk");                            arguments.append(sdkPath)
         settings.append(.swiftSDK(key: "\(namespace).sdk", value: sdk))
-        if inputs.configuration.packageName != nil, sdk == defaultSDKName {
+        if inputs.configuration.packageName != nil || inputs.configuration.findsTestingModules {
             for searchPath in Self.testingSearchPaths(sdkPath: sdkPath) {
                 arguments.append(searchPath.flag);           arguments.append(searchPath.folder)
             }

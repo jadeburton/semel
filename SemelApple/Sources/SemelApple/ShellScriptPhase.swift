@@ -84,7 +84,10 @@ public struct ShellScriptPhase: Node {
 
     public static let descriptor = NodeDescriptor(
         inputPorts: [.required(configuration), .required(bundle), .optional(files, .many)],
-        outputPorts: [added, infoLog, errorLog]
+        outputPorts: [added, infoLog, errorLog],
+        // A file the script names may be one this checkout lacks — a gitignored
+        // configuration the script copies when it is there — and the script runs without it.
+        inputPortsToleratingAbsentValue: [files]
     )
 
     public func cacheKeyMaterial(input: ProcessInput) throws -> String? {

@@ -62,6 +62,13 @@ final class ShellScriptPhaseTests: XCTestCase {
         XCTAssertEqual(try run(withSecret: false).added.entries, [])
     }
 
+    /// The engine runs the phase without such a file, rather than holding it as an input
+    /// that has no value: Sparky's gitignored `GoogleService-Info.plist` is not in an
+    /// agent's worktree.
+    func test_thePhaseRunsWithoutAFileTheCheckoutLacks() {
+        XCTAssertTrue(ShellScriptPhase.descriptor.toleratesAbsentValue(onInputPort: ShellScriptPhase.files))
+    }
+
     /// A project that has not said its scripts may run builds as it did: nothing added,
     /// the log saying why.
     func test_aScriptRunsOnlyWhereTheProjectSaysItMay() throws {
