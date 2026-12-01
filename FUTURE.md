@@ -4120,6 +4120,18 @@ Open:
     a comment-only edit still compiles every file of the module, where Xcode compiles
     the one; that needs the compiler's dependency state carried from one build to the
     next. And whether batch should be the default for a Debug build.
+
+    Measured, and not needed: a separate interface compile per target. An edit inside a
+    SparkyKit function body rebuilt in 23 s, and `explain` showed the app's compile came
+    from the cache. SparkyKit's `.swiftmodule` came out byte-identical, so its key did not
+    move: early cutoff by content does what an interface split is for.
+
+    Tried, and slower: emitting the module ahead of the objects (`-emit-module` with
+    non-inlinable bodies skipped, whose module is byte-identical to a full compile's) and
+    wiring dependents to it, so they compile beside the target's objects as Xcode's
+    emit-module job lets them. A SparkyKit edit that adds a declaration went from 65 s to
+    72 s. That interface compile is one single-threaded whole-module type-check, which a
+    batch compile's eight frontends finish about as soon, so it only adds work. Reverted.
 13. **Several agents on one Mac.** Done (2026-12-01), mostly outside Semel, in Sparky's
     `scripts/semel-build.sh`:
     - **Engines.** Each worktree has an engine of its own, as `SEMEL_HOME` and
