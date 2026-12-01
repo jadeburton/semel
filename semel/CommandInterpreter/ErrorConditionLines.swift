@@ -98,7 +98,7 @@ struct ConditionLines {
                 : "sdkVersion is \(declared), without the SDK's build number; this machine's \(sdk) SDK is \(found)"
             return Drawn(headline: headline)
         case .settingNotSupported(let key, let value, let supported):
-            return Drawn(headline: "\(key) is '\(value)', and '\(supported)' is the one value built with")
+            return Drawn(headline: "\(key) is '\(value)'; it takes \(supported)")
 
         // MARK: Sources
 
@@ -391,6 +391,13 @@ struct ConditionLines {
         case .nibNotCanonical(let file, let problem):
             return Drawn(path: path(file), headline: " has no canonical form that reads as the nib ibtool wrote",
                          details: [Detail(label: "problem", value: sentence(problem))])
+
+        // MARK: Rust
+
+        case .wireOutsideFolder(let port, let wire, let folder):
+            return Drawn(path: path(wire), headline: " is wired to \(port), and is not below \(path(folder))")
+        case .noRustTarget(let appleTarget):
+            return Drawn(headline: "no Rust target builds for \(appleTarget)")
 
         // MARK: Everything else
 

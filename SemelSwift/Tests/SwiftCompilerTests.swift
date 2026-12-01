@@ -313,6 +313,233 @@ final class SwiftCompilerTests: SemelSwiftTestCase {
 
     // MARK: - Extra sources
 
+    // MARK: - Compilation mode (B-172)
+
+    private func compileTwoFiles(configuration: [String]) throws -> ProcessOutput {
+        var input = try makeInput(folder: try manifest("input:/app/Sources", [file("A.swift"), file("B.swift")]),
+                                  extraConfiguration: configuration).inputValues
+        input[SwiftCompiler.inputSourceFiles] = ["input:/app/Sources/A.swift": .value(try "// a".intern()),
+                                                 "input:/app/Sources/B.swift": .value(try "// b".intern())]
+        return try makeTool().process(input: ProcessInput(inputValues: input))
+    }
+
+    private func objects(_ output: ProcessOutput) throws -> TreeManifest {
+        try TypeRegistry.decodeAndCast(encodedJSON: try XCTUnwrap(output.outputValues[SwiftCompiler.outputObjects]).expectValue()
+            .resolveAsString())
+    }
+
+    /// A whole-module compile writes the module's one object, on `object` and as the one
+    /// entry of `objects`.
+    func test_aWholeModuleCompileWritesOneObjectAndPublishesItAsATree() throws {
+        executor.producedFiles["GRDB.o"] = Array("object".utf8)
+
+        let output = try compileTwoFiles(configuration: [])
+
+        XCTAssertTrue(executor.lastArguments.contains("-whole-module-optimization"), "\(executor.lastArguments)")
+        XCTAssertEqual(try objects(output).entries.map(\.path), ["GRDB.o"])
+        XCTAssertEqual(try XCTUnwrap(output.outputValues[SwiftCompiler.outputObject]).expectValue(), try "object".intern())
+    }
+
+    /// A batch compile runs `batchJobs` frontends over the files, one object each where the
+    /// output file map says, and publishes them as a tree.
+    func test_aBatchCompileWritesAnObjectPerFileWhereTheMapSays() throws {
+        executor.producedTrees["objects"] = ["input:/app/Sources/A.swift.o": Array("a".utf8),
+                                             "input:/app/Sources/B.swift.o": Array("b".utf8)]
+
+        let output = try compileTwoFiles(configuration: ["compilationMode=batch", "batchJobs=4"])
+
+        let arguments = executor.lastArguments
+        XCTAssertFalse(arguments.contains("-whole-module-optimization"), "\(arguments)")
+        XCTAssertFalse(arguments.contains("-o"), "\(arguments)")
+        let batch = try XCTUnwrap(arguments.firstIndex(of: "-enable-batch-mode"))
+        XCTAssertEqual(Array(arguments[batch...(batch + 4)]), ["-enable-batch-mode", "-j", "4", "-output-file-map", "output-file-map.json"])
+        XCTAssertEqual(executor.invocations.last?.expectedOutputFolders, ["objects"])
+        XCTAssertEqual(try objects(output).entries.map(\.path), ["input:/app/Sources/A.swift.o", "input:/app/Sources/B.swift.o"])
+        XCTAssertEqual(try SwiftCompiler.outputFileMap(sources: ["input:/app/Sources/B.swift", "input:/app/Sources/A.swift"]),
+                       #"{"input:/app/Sources/A.swift":{"object":"objects/input:/app/Sources/A.swift.o"},"#
+                       + #""input:/app/Sources/B.swift":{"object":"objects/input:/app/Sources/B.swift.o"}}"#)
+    }
+
+    // MARK: - Incremental (B-172)
+
+    /// Two sources, a module they import whose bytes a test chooses, incremental, from the
+    /// state given.
+    private func compileIncrementally(from previous: NodeValue?, module: String = "dependency v1",
+                                      configuration: [String] = [], writesModule: Bool = true) throws -> ProcessOutput {
+        var input = try makeInput(folder: try manifest("input:/app/Sources", [file("A.swift"), file("B.swift")]),
+                                  extraConfiguration: ["incremental=true"] + configuration).inputValues
+        input[SwiftCompiler.inputSourceFiles] = ["input:/app/Sources/A.swift": .value(try "// a".intern()),
+                                                 "input:/app/Sources/B.swift": .value(try "// b".intern())]
+        input[SwiftCompiler.inputModules] = ["Dependency": .value(try module.intern())]
+        executor.producedTrees["objects"] = ["input:/app/Sources/A.swift.o": Array("a".utf8),
+                                             "input:/app/Sources/B.swift.o": Array("b".utf8)]
+        executor.producedTrees["incremental"] = ["module.priors": Array("priors".utf8),
+                                                 "input:/app/Sources/A.swift.swiftdeps": Array("deps a".utf8)]
+        executor.producedFiles["GRDB.swiftmodule"] = writesModule ? Array("module".utf8) : nil
+        return try makeTool().process(input: ProcessInput(inputValues: input, previousState: previous))
+    }
+
+    private func state(_ output: ProcessOutput) throws -> SwiftIncrementalState {
+        try XCTUnwrap(SwiftIncrementalState(value: output.outputValues[SwiftCompiler.outputIncrementalState]))
+    }
+
+    private func infoLog(_ output: ProcessOutput) throws -> String {
+        try XCTUnwrap(output.outputValues[SwiftCompiler.infoLog]).expectValue().resolveAsString()
+    }
+
+    /// A first run compiles clean, incrementally, records per file, and publishes its
+    /// state: what it compiled, run 0. Cached as any clean run is.
+    func test_anIncrementalCompileWithNoStateCompilesCleanAndPublishesOne() throws {
+        let output = try compileIncrementally(from: nil)
+
+        let arguments = executor.lastArguments
+        XCTAssertTrue(arguments.contains("-incremental") && arguments.contains("-enable-incremental-file-hashing"), "\(arguments)")
+        XCTAssertTrue(arguments.contains("-enable-batch-mode"), "incremental is a batch compile: \(arguments)")
+        let workingDirectory = try XCTUnwrap(arguments.firstIndex(of: "-working-directory"))
+        XCTAssertEqual(arguments[workingDirectory + 1], ToolSandbox.stableAliasToken, "every path through the stable alias")
+        XCTAssertNotNil(executor.invocations.last?.environment[ToolSandbox.stableAliasNameKey])
+        XCTAssertEqual(executor.invocations.last?.expectedOutputFolders, ["objects", "incremental"])
+        let state = try state(output)
+        XCTAssertEqual(state.runs, 0)
+        XCTAssertEqual(state.objects.keys.sorted(), ["input:/app/Sources/A.swift.o", "input:/app/Sources/B.swift.o"])
+        XCTAssertEqual(state.records.keys.sorted(), ["input:/app/Sources/A.swift.swiftdeps", "module-outputs/GRDB.swiftmodule", "module.priors"],
+                       "the records, and the module, which a run that compiles nothing leaves where it finds it")
+        XCTAssertTrue(output.reproducible)
+    }
+
+    /// The next run lays the state where the map says and is one run further; what it
+    /// compiled is not reproducible, so not cached.
+    func test_theNextRunStartsFromTheStateAndIsNotCached() throws {
+        let first = try compileIncrementally(from: nil)
+
+        let second = try compileIncrementally(from: first.outputValues[SwiftCompiler.outputIncrementalState])
+
+        let laid = try XCTUnwrap(executor.invocations.last).inputFileNames
+        XCTAssertTrue(laid.contains("objects/input:/app/Sources/A.swift.o"), "\(laid)")
+        XCTAssertTrue(laid.contains("incremental/module.priors"), "\(laid)")
+        XCTAssertEqual(executor.invocations.last?.inputFileModes["incremental/module.priors"], FileMetadata.defaultMode,
+                       "laid writable: the driver writes over its records")
+        XCTAssertEqual(try state(second).runs, 1)
+        XCTAssertFalse(second.reproducible)
+        XCTAssertEqual(try infoLog(second), "Incremental: compiled 0 of 2 files from the state.\n")
+    }
+
+    /// A module the compile imports that is not the one the state was made with: clean,
+    /// and the log says what differs.
+    func test_aStateMadeWithAnotherModuleIsNotUsedAndTheLogSaysWhy() throws {
+        let first = try compileIncrementally(from: nil, module: "dependency v1")
+
+        let second = try compileIncrementally(from: first.outputValues[SwiftCompiler.outputIncrementalState], module: "dependency v2")
+
+        XCTAssertFalse(try XCTUnwrap(executor.invocations.last).inputFileNames.contains { $0.hasPrefix("incremental/") })
+        XCTAssertEqual(try state(second).runs, 0)
+        XCTAssertTrue(second.reproducible)
+        XCTAssertTrue(try infoLog(second).hasPrefix("Compiled clean: what the module reads besides its sources"))
+        XCTAssertTrue(try infoLog(second).contains("Dependency"))
+    }
+
+    /// After `incrementalCleanEvery` runs from a state, the next is clean.
+    func test_afterTheRunsAStateMayLastTheNextIsClean() throws {
+        var output = try compileIncrementally(from: nil, configuration: ["incrementalCleanEvery=2"])
+        output = try compileIncrementally(from: output.outputValues[SwiftCompiler.outputIncrementalState], configuration: ["incrementalCleanEvery=2"])
+        output = try compileIncrementally(from: output.outputValues[SwiftCompiler.outputIncrementalState], configuration: ["incrementalCleanEvery=2"])
+        XCTAssertEqual(try state(output).runs, 2)
+
+        output = try compileIncrementally(from: output.outputValues[SwiftCompiler.outputIncrementalState], configuration: ["incrementalCleanEvery=2"])
+
+        XCTAssertEqual(try state(output).runs, 0)
+        XCTAssertTrue(try infoLog(output).hasPrefix("Compiled clean after 2 incremental runs"))
+    }
+
+    /// A run from a state that fails with no diagnostic in a source may have failed for the
+    /// state: it runs again, clean, and says so.
+    func test_aFailureFromAStateWithNoSourceDiagnosticIsRetriedClean() throws {
+        let first = try compileIncrementally(from: nil)
+        executor.nextExitCodes = [1, 0]
+        executor.errorOutput = "error: malformed dependency graph"
+
+        let second = try compileIncrementally(from: first.outputValues[SwiftCompiler.outputIncrementalState])
+
+        XCTAssertEqual(executor.invocations.count, 3)
+        XCTAssertFalse(executor.invocations[2].inputFileNames.contains { $0.hasPrefix("incremental/") }, "the retry is clean")
+        XCTAssertEqual(try state(second).runs, 0)
+        XCTAssertTrue(try infoLog(second).hasPrefix("The incremental compile failed with no diagnostic in a source"))
+    }
+
+    /// The module's own outputs are laid where the compile writes them: a driver that has
+    /// nothing to compile merges nothing, and leaves the module it finds. A run from a state
+    /// that ends with no module anyway is compiled again, clean, before its dependents read
+    /// an empty one.
+    func test_theModuleIsLaidFromTheStateAndARunThatLeavesItOutIsRetriedClean() throws {
+        let first = try compileIncrementally(from: nil)
+
+        let second = try compileIncrementally(from: first.outputValues[SwiftCompiler.outputIncrementalState], writesModule: false)
+
+        XCTAssertTrue(executor.invocations[1].inputFileNames.contains("GRDB.swiftmodule"), "\(executor.invocations[1].inputFileNames)")
+        XCTAssertEqual(executor.invocations.count, 3, "the recording runner writes no module, so the run from the state is retried")
+        XCTAssertTrue(try infoLog(second).hasPrefix("The incremental compile left out GRDB.swiftmodule"))
+    }
+
+    /// A run from a state that cannot be completed — its outputs cannot be read, say — runs
+    /// again, clean, as a failed one does.
+    func test_aRunFromAStateThatCannotBeCompletedIsRetriedClean() throws {
+        struct Unreadable: Error {}
+        let first = try compileIncrementally(from: nil)
+        executor.nextThrows = [Unreadable()]
+
+        let second = try compileIncrementally(from: first.outputValues[SwiftCompiler.outputIncrementalState])
+
+        XCTAssertEqual(executor.invocations.count, 3)
+        let log = try infoLog(second)
+        XCTAssertTrue(log.hasPrefix("The incremental compile could not be completed"), log)
+        XCTAssertEqual(try state(second).runs, 0, "the clean run's state")
+    }
+
+    /// The compiler node's version is in the fingerprint: a state another version made is
+    /// not used, whatever else matches.
+    func test_theStateIsTakenOnlyFromThisVersionOfTheCompiler() throws {
+        let output = try compileIncrementally(from: nil)
+
+        let inputs = try state(output).inputs
+        XCTAssertTrue(inputs.hasPrefix("implementation \(SwiftCompiler.implementationVersion)\n"), inputs)
+    }
+
+    /// A diagnostic in a source is the source's: no retry, and the state is kept for the
+    /// run after the fix.
+    func test_aSourceErrorIsNotRetriedAndTheStateIsKept() throws {
+        let first = try compileIncrementally(from: nil)
+        let handed = try XCTUnwrap(first.outputValues[SwiftCompiler.outputIncrementalState])
+        executor.exitCode = 1
+        executor.errorOutput = "input:/app/Sources/A.swift:3:7: error: cannot find 'x' in scope"
+
+        let second = try compileIncrementally(from: handed)
+
+        XCTAssertEqual(executor.invocations.count, 2)
+        XCTAssertNotNil(second.outputValues[SwiftCompiler.outputObject]?.errorDocument)
+        XCTAssertEqual(second.outputValues[SwiftCompiler.outputIncrementalState], handed)
+    }
+
+    /// The log counts the files the driver queued, each once however many remarks name it.
+    func test_theSummaryCountsTheFilesTheDriverQueued() {
+        let remarks = """
+            remark: Incremental compilation: Queuing (initial):  {compile: A.swift.o <= input:/app/A.swift}
+            remark: Incremental compilation: Queuing because of dependencies discovered later:  {compile: B.swift.o <= input:/app/B.swift}
+            remark: Incremental compilation: Queuing (initial):  {compile: A.swift.o <= input:/app/A.swift}
+            remark: Incremental compilation: Skipping input:  {compile: C.swift.o <= input:/app/C.swift}
+            """
+        XCTAssertEqual(SwiftIncrementalState.summary(driverRemarks: remarks, sources: 3, fromState: true),
+                       "Incremental: compiled 2 of 3 files from the state.\n")
+        XCTAssertEqual(SwiftIncrementalState.summary(driverRemarks: "", sources: 3, fromState: false),
+                       "Incremental: compiled 3 of 3 files clean.\n")
+    }
+
+    func test_aCompilationModeOtherThanTheTwoIsRefused() {
+        XCTAssertThrowsError(try compileTwoFiles(configuration: ["compilationMode=incremental"])) { error in
+            XCTAssertEqual(error as? ErrorCondition, .settingNotAccepted(key: "swift.compiler.compilationMode", value: "incremental",
+                                                                         accepted: ["wholeModule", "batch"]))
+        }
+    }
+
     /// A file a target takes from another target's folder is named one by one on the
     /// compiler and compiled beside the folder's own, under `extra/`.
     /// `objectiveCHeaderName` (B-77 item 4): the compiler writes the module's Objective-C
@@ -736,11 +963,11 @@ final class SwiftCompilerTests: SemelSwiftTestCase {
         XCTAssertFalse(executor.lastArguments.contains("-package-name"), "\(executor.lastArguments)")
     }
 
-    /// A package target built for the Mac finds the platform's XCTest and Testing, as
-    /// `swift build` gives every target it compiles there: swift-syntax's
-    /// `SwiftSyntaxMacrosTestSupport` is a library importing XCTest (B-80). An app's target
-    /// is not given them, nor is a package target for another platform.
-    func test_aPackageTargetForTheMacFindsThePlatformsTestingModules() throws {
+    /// A package target finds its platform's XCTest and Testing, as `swift build` gives every
+    /// target it compiles: swift-syntax's `SwiftSyntaxMacrosTestSupport` is a library
+    /// importing XCTest (B-80), and SnapshotTesting imports it on iOS. An app's target is not
+    /// given them; a test bundle's is, by `findsTestingModules` (B-172).
+    func test_aPackageTargetFindsThePlatformsTestingModules() throws {
         func searchPaths(_ extra: [String]) throws -> [String] {
             var input = try makeInput(folder: try manifest("input:/ext/Sources", [file("Main.swift")]),
                                       extraConfiguration: extra).inputValues
@@ -757,7 +984,14 @@ final class SwiftCompilerTests: SemelSwiftTestCase {
         XCTAssertTrue(package.contains { $0.hasPrefix("-F ") && $0.hasSuffix("MacOSX.platform/Developer/Library/Frameworks") }, "\(package)")
         XCTAssertTrue(package.contains { $0.hasPrefix("-I ") && $0.hasSuffix("MacOSX.platform/Developer/usr/lib") }, "\(package)")
         XCTAssertEqual(try searchPaths([]), [], "an app's target")
-        XCTAssertEqual(try searchPaths(["packageName=swift-syntax", "sdk=iphonesimulator"]), [], "a target for another platform")
+        let iOSPackage = try searchPaths(["packageName=swift-snapshot-testing", "sdk=iphonesimulator"])
+        XCTAssertTrue(iOSPackage.contains { $0.hasPrefix("-F ") && $0.hasSuffix("iPhoneSimulator.platform/Developer/Library/Frameworks") },
+                      "\(iOSPackage)")
+        let testBundle = try searchPaths(["findsTestingModules=true", "sdk=iphonesimulator"])
+        XCTAssertTrue(testBundle.contains { $0.hasPrefix("-I ") && $0.hasSuffix("iPhoneSimulator.platform/Developer/usr/lib") },
+                      "\(testBundle)")
+        XCTAssertTrue(testBundle.contains { $0.hasPrefix("-F ") && $0.hasSuffix(".sdk/Developer/Library/Frameworks") },
+                      "the SDK's own, where StoreKitTest is: \(testBundle)")
     }
 }
 

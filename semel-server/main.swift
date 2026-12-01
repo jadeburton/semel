@@ -15,6 +15,7 @@ import SemelCore
 import SemelExamples
 import SemelNodeKit
 import SemelProtocol
+import SemelRust
 import SemelServer
 import SemelSwift
 
@@ -92,6 +93,7 @@ do {
     try SemelSwift.register()
     try SemelClang.register()
     try SemelApple.register()
+    try SemelRust.register()
     try SemelExamples.register()
     try BuildEngine.start(cacheLimit: engineConfiguration.cacheLimit)
     engineStarted = true

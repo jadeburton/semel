@@ -267,4 +267,20 @@ final class ProductReachTests: SemelCoreTestCase {
         XCTAssertEqual(try ProductReach.tally(database: database), ProductReach.Tally(products: 4, upToDate: 1),
                        "readme up to date; bin, the Res tree and the Other tree not")
     }
+
+    /// A tree with a value and no entries publishes no file — Sparky's `Frameworks/`, with
+    /// every package linked statically — and is up to date, not waiting for files that
+    /// will never come. One with no value is still not.
+    func test_anEmptyTreeWithItsValueIsUpToDate() throws {
+        let empty     = try make(step("frameworks"))
+        let pending   = try make(step("plugins"))
+        let builderID = try make(builder(reading: "input:/app/app.fmla"))
+        try database.node.select(nodeID: empty).writeToOutputPort("output", value: .value(try TreeManifest(entries: []).toJSON().intern()))
+        try wire(empty, port: "output", toBuilder: builderID, port: ProjectBuilder.treesInputPort,
+                 named: "output:/app/Frameworks")
+        try wire(pending, port: "output", toBuilder: builderID, port: ProjectBuilder.treesInputPort,
+                 named: "output:/app/PlugIns")
+
+        XCTAssertEqual(try ProductReach.tally(database: database), ProductReach.Tally(products: 2, upToDate: 1))
+    }
 }

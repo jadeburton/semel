@@ -70,16 +70,44 @@ enum ClangToolDiscovery {
     }
 
     /// The version the lex at `path` reports, or nil if it reports nothing recognisable.
+    /// The `flex` beside the script is what runs, so its project stamp supplies Apple's
+    /// build when `--version` leaves it out.
     static func lexVersion(ofToolAt path: String) -> String? {
-        MachineQuery.output(of: path, ["--version"]).flatMap(parseLexVersion(from:))
+        let flexPath = URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent("flex").path
+        let flexBinary = FileManager.default.contents(atPath: flexPath)
+        return MachineQuery.output(of: path, ["--version"]).flatMap { parseLexVersion(from: $0, flexBinary: flexBinary) }
     }
 
     /// lex's own version out of its `--version` output, one line of the form `flex 2.6.4
     /// Apple(flex-35)`: flex's release and Apple's build of it, both kept, as two builds of
-    /// one release are different binaries.
-    static func parseLexVersion(from output: String) -> String? {
+    /// one release are different binaries. A flex that answers `flex 2.6.4` alone still
+    /// carries its build as a project stamp, `@(#)PROGRAM:flex  PROJECT:flex-37`, what
+    /// `what` prints; that is rendered as the build `--version` would have named.
+    static func parseLexVersion(from output: String, flexBinary: Data? = nil) -> String? {
         let pattern = #"flex [0-9]+(\.[0-9]+)*( Apple\([^)]*\))?"#
-        return output.range(of: pattern, options: .regularExpression).map { String(output[$0]) }
+        guard let range = output.range(of: pattern, options: .regularExpression) else {
+            return nil
+        }
+        let reported = String(output[range])
+        guard !reported.contains("Apple("),
+              let build = flexBinary.flatMap(flexProject(fromBinary:)) else {
+            return reported
+        }
+        return reported + " Apple(" + build + ")"
+    }
+
+    /// The `flex-37` out of the `PROJECT:flex-37` stamp in a flex binary, or nil if it has none.
+    static func flexProject(fromBinary data: Data) -> String? {
+        let marker = Data("PROJECT:".utf8)
+        guard let range = data.range(of: marker) else {
+            return nil
+        }
+        let projectCharacters = Set("abcdefghijklmnopqrstuvwxyz0123456789.-_".utf8)
+        let project = data[range.upperBound...].prefix { projectCharacters.contains($0) }
+        guard project.starts(with: Data("flex-".utf8)), project.count > "flex-".utf8.count else {
+            return nil
+        }
+        return String(decoding: project, as: UTF8.self)
     }
 
     /// The version the libtool at `path` reports, or nil if it reports nothing recognisable.

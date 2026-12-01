@@ -4,7 +4,7 @@
 //
 
 @testable import SemelCore
-import SemelDatabaseModels
+@testable import SemelDatabaseModels
 import SemelNodeKit
 import XCTest
 
@@ -102,6 +102,20 @@ final class HeldTreeTests: SemelCoreTestCase {
         for folder in held {
             XCTAssertEqual(folder.contentRoot, disk[folder.path.string] ?? nil, folder.path.string)
         }
+    }
+
+    /// An engine started over a graph it did not build has looked up no names yet, and the
+    /// roots are read in a read-only snapshot: a name made an ID inside it is written to
+    /// the symbol table, and the snapshot refused it — a restarted engine over Sparky's
+    /// graph stopped on `output` (B-172). The locks are read the same way.
+    func test_theRootsAndLocksAreReadByAnEngineThatHasLookedUpNoNameYet() throws {
+        try frameworkTree()
+        try push("app")
+        resetSymbolCache()
+
+        XCTAssertFalse(try HeldTree.folderRoots(below: Path("app")).isEmpty)
+        resetSymbolCache()
+        XCTAssertNoThrow(try LockBarrier.lockedFolders(touchedBy: [Path("app/Sources")]))
     }
 
     /// The same, for a push recorded as a request records one — every file in one

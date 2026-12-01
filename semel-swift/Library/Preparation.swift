@@ -16,6 +16,7 @@ import Foundation
 import SemelApple
 import SemelMachineFile
 import SemelNodeKit
+import SemelRust
 
 public struct PrepareReport: Equatable {
     /// The `.xcodeproj` the folder holds, when it is a project rather than packages.
@@ -90,6 +91,12 @@ public struct PrepareReport: Equatable {
     /// What the build is for, as the files the build reads say it: set by every run that
     /// gets as far as writing them.
     public var buildsFor: BuildsFor?
+    /// For a build for a device: the certificate it is signed with and the profile each
+    /// bundle embeds (B-172).
+    public var signing: Signing?
+    /// The crates the packages declare, and where their dependencies were vendored (B-172).
+    public var crates: [DeclaredCrate] = []
+    public var vendoredCrates: URL?
 
     /// Whether a file prepare never overwrites was written on this run or was there.
     public enum FileOrigin: Equatable {
@@ -317,21 +324,32 @@ public enum Preparation {
         public var vendor: ([URL], URL, Vendoring.ReadManifestFacts) throws -> [Vendoring.Copied]
         public var vendorProject: (URL, URL, Vendoring.ReadManifestFacts) throws -> [Vendoring.Copied]
         public var facts: () throws -> ToolchainFacts
+        /// The provisioning profiles this machine has downloaded and the identities its
+        /// keychain can sign with, for a build for a device (B-172).
+        public var signingMaterial: () throws -> SigningMaterial
+        /// Vendors the crates the packages declare into the dependencies folder (B-172).
+        public var vendorCrates: ([DeclaredCrate], URL) throws -> URL?
 
         public init(summarize: @escaping (URL) throws -> PackageSummary,
                     vendor: @escaping ([URL], URL, Vendoring.ReadManifestFacts) throws -> [Vendoring.Copied],
                     vendorProject: @escaping (URL, URL, Vendoring.ReadManifestFacts) throws -> [Vendoring.Copied] = { _, _, _ in [] },
-                    facts: @escaping () throws -> ToolchainFacts) {
+                    facts: @escaping () throws -> ToolchainFacts,
+                    signingMaterial: @escaping () throws -> SigningMaterial = { SigningMaterial(profiles: [], identities: []) },
+                    vendorCrates: @escaping ([DeclaredCrate], URL) throws -> URL? = { _, _ in nil }) {
             self.summarize     = summarize
             self.vendor        = vendor
             self.vendorProject = vendorProject
             self.facts         = facts
+            self.signingMaterial = signingMaterial
+            self.vendorCrates    = vendorCrates
         }
 
         public static let live = Steps(summarize: PackageScan.summary(ofPackageAt:),
                                        vendor: Vendoring.vendor(packageRoots:into:manifestFacts:),
                                        vendorProject: Vendoring.vendor(project:into:manifestFacts:),
-                                       facts: ToolchainFacts.fromMachine)
+                                       facts: ToolchainFacts.fromMachine,
+                                       signingMaterial: SigningMaterial.fromMachine,
+                                       vendorCrates: Preparation.vendorCrates(_:into:))
     }
 
     /// `xcconfigSources` is the escape hatch for a project whose starting point for an
@@ -354,7 +372,7 @@ public enum Preparation {
         let platform = try Self.platform(requested: requested,
                                          held: heldPlatforms(config: configFile, formula: projectFile == nil ? nil : formulaFile))
         var report = PrepareReport()
-        let facts = try steps.facts()
+        var facts = try steps.facts()
         let sdkVersion = facts.sdkIdentity(platform.sdkName).map(GeneratedFiles.version(fromSDKIdentity:))
         let formula: String
         var namespaces: [String]
@@ -386,6 +404,15 @@ public enum Preparation {
         // namespaces the formula's converters read, and no other.
         if let project = projectFile {
             report.project = project.lastPathComponent
+            // SwiftPM refuses to resolve a `path:` binary target with no artifact, and a
+            // crate's has none until Semel builds it: a placeholder stands there while it
+            // resolves (B-172).
+            let localManifests = try XcodeProjectFacts.localPackagePaths(ofProjectAt: project)
+                .map { folder.appendingPathComponent($0, isDirectory: true).standardizedFileURL }
+                .filter { FileManager.default.fileExists(atPath: $0.appendingPathComponent("Package.swift").path) }
+            let placeholders = try placeArtifactPlaceholders(for: declaredCrates(reachedFrom: localManifests.map(steps.summarize),
+                                                                                 summarize: steps.summarize))
+            defer { removeArtifactPlaceholders(placeholders) }
             report.vendored = try steps.vendorProject(project, dependencies, manifestFacts)
             forgetReplacedCopies()
             // Before the project is read for its deployment target: an xcconfig is a
@@ -420,6 +447,16 @@ public enum Preparation {
             // what would generate it, since the build can only fail where it is used.
             report.ungeneratedSources = try XcodeProjectFacts.ungeneratedSources(ofProjectAt: project, sdk: platform.sdkName,
                                                                                   application: application)
+            // A device build is signed with a certificate and a profile per bundle, which
+            // only this machine has: chosen here, the profiles copied beside the vendored
+            // packages and the certificate written into the machine file (B-172).
+            if platform == .ios {
+                let signing = try placeProfiles(for: try XcodeProjectFacts.signedBundles(ofProjectAt: project, sdk: platform.sdkName,
+                                                                                         application: application),
+                                                from: try steps.signingMaterial(), into: folder)
+                report.signing = signing
+                facts.namespaces = facts.namespaces.map { $0.adding(signing) }
+            }
         } else {
             let manifestFolders = try PackageScan.manifestFolders(under: folder)
             guard !manifestFolders.isEmpty else {
@@ -427,6 +464,8 @@ public enum Preparation {
             }
             let summaries = try manifestFolders.map(steps.summarize)
             report.roots = PackageScan.roots(of: summaries)
+            let placeholders = try placeArtifactPlaceholders(for: declaredCrates(reachedFrom: summaries, summarize: steps.summarize))
+            defer { removeArtifactPlaceholders(placeholders) }
             report.vendored = try steps.vendor(report.roots.map(\.folder), dependencies, manifestFacts)
             forgetReplacedCopies()
             declaredVersion = GeneratedFiles.deploymentVersion(for: platform, in: summaries)
@@ -464,6 +503,14 @@ public enum Preparation {
         })
         report.artifacts = artifactFolders(of: allSummaries)
         report.locks = try writeLocks(for: report.vendored, summaries: allSummaries)
+
+        // The Rust crates the packages declare, their dependencies vendored for cargo to
+        // build from offline, and cargo's namespace in the config (B-172).
+        report.crates = try declaredCrates(reachedFrom: allSummaries, summarize: steps.summarize)
+        report.vendoredCrates = try steps.vendorCrates(report.crates, dependencies)
+        if !report.crates.isEmpty {
+            namespaces = Array(Set(namespaces).union([SemelRust.cargoNamespace])).sorted()
+        }
 
         // A formula already there is kept, and it may select namespaces the one written
         // here would not — a hand-written app formula compiles catalogs. What it selects

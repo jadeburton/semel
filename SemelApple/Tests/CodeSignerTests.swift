@@ -116,6 +116,35 @@ final class CodeSignerTests: SemelAppleTestCase {
                        + "com.apple.developer.aps-environment, com.apple.developer.icloud-services, keychain-access-groups\n")
     }
 
+    /// A certificate signs with every entitlement, since the profile the bundle embeds
+    /// grants them, and with the profile's `get-task-allow` when the target's leave it out,
+    /// as Xcode signs a development build for a device. The profile's other keys stay out.
+    func test_aCertificateSignsWithEveryEntitlementAndTheProfilesGetTaskAllow() throws {
+        let profile = "\u{30}\u{80}envelope" + Self.entitlements(["get-task-allow", "aps-environment"])
+                    .replacingOccurrences(of: "<dict>", with: "<dict><key>Entitlements</key><dict>")
+                    .replacingOccurrences(of: "</dict></plist>", with: "</dict></dict></plist>") + "signature"
+        let certificate = String(repeating: "AB12", count: 10)
+        _ = try process(bundle: "Tiny.app", tree: try tree(["Tiny": "binary", "embedded.mobileprovision": profile]),
+                        entitlements: Self.entitlements(["keychain-access-groups"]),
+                        configuration: configuration(identity: certificate) + "\nkeychain=/Keychains/login.keychain-db")
+
+        XCTAssertEqual(executor.lastArguments, ["--force", "--keychain", "/Keychains/login.keychain-db", "--sign", certificate,
+                                                "--timestamp=none", "--entitlements", "entitlements.plist", "signed/Tiny.app"])
+        let signedWith = try XCTUnwrap(executor.lastInputHashes.last)
+        let plist = try XCTUnwrap(PropertyListSerialization.propertyList(from: Data(try XCTUnwrap(DataObjectStore.shared.read(hash: signedWith))),
+                                                                         format: nil) as? [String: Any])
+        XCTAssertEqual(plist.keys.sorted(), ["get-task-allow", "keychain-access-groups"])
+    }
+
+    /// A tool's `HOME` is its sandbox, where `codesign` finds no keychain, so a certificate
+    /// is signed with only when the keychain holding it is named.
+    func test_aCertificateNeedsItsKeychain() throws {
+        XCTAssertThrowsError(try process(tree: try tree(["Tiny": "binary"]),
+                                         configuration: configuration(identity: String(repeating: "AB12", count: 10)))) { error in
+            XCTAssertTrue("\(error)".contains("apple.codeSigner.keychain"), "\(error)")
+        }
+    }
+
     func test_withoutEntitlementsNoneArePassed() throws {
         _ = try process(tree: try tree(["Contents/MacOS/Tiny": "binary"]))
 
@@ -211,12 +240,13 @@ final class CodeSignerTests: SemelAppleTestCase {
 
     // MARK: - Settings and failures
 
-    /// A named identity is a certificate in a keychain; ad-hoc is the one signed with.
+    /// A certificate is named by its SHA-1; a name can match several.
     func test_aNamedIdentityIsRefused() throws {
         XCTAssertThrowsError(try process(tree: try tree(["Contents/MacOS/Tiny": "binary"]),
                                          configuration: configuration(identity: "Apple Development"))) { error in
             XCTAssertEqual(error as? ErrorCondition,
-                           .settingNotSupported(key: "apple.codeSigner.identity", value: "Apple Development", supported: "-"))
+                           .settingNotSupported(key: "apple.codeSigner.identity", value: "Apple Development",
+                                                supported: CodeSignerConfiguration.supportedIdentities))
         }
     }
 

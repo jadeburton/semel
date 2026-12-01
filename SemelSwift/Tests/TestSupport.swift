@@ -61,6 +61,12 @@ final class RecordingToolRunner: ToolRunner {
     /// Trees the fake tool "produces": folder -> relative path -> bytes.
     var producedTrees: [String: [String: [UInt8]]] = [:]
     var exitCode: Int32 = 0
+    /// The exit codes of the next runs, in order, each taken by one run and then the
+    /// next; `exitCode` once they are spent. What a test of a retry needs.
+    var nextExitCodes: [Int32] = []
+    /// Errors the next runs throw, in order, each taken by one run; nil for a run that
+    /// completes. What a test of a run that could not be completed needs.
+    var nextThrows: [Error?] = []
     /// What the fake tool writes to its error stream, for a test about what a node makes
     /// of a tool's own diagnostics.
     var errorOutput: String = ""
@@ -83,6 +89,10 @@ final class RecordingToolRunner: ToolRunner {
                                  expectedOutputFileNames: expectedOutputFileNames,
                                  expectedOutputFolders: expectedOutputFolders))
 
+        if !nextThrows.isEmpty, let error = nextThrows.removeFirst() {
+            throw error
+        }
+
         if !errorOutput.isEmpty {
             output.logError(errorOutput)
         }
@@ -96,7 +106,8 @@ final class RecordingToolRunner: ToolRunner {
             }
         }
 
-        return ToolExecuteResult(exitCode: exitCode, resolvedSandboxPath: "/tmp/recording-tool-sandbox")
+        let code = nextExitCodes.isEmpty ? exitCode : nextExitCodes.removeFirst()
+        return ToolExecuteResult(exitCode: code, resolvedSandboxPath: "/tmp/recording-tool-sandbox")
     }
 }
 

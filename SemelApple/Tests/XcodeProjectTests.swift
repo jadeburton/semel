@@ -224,6 +224,20 @@ final class XcodeProjectTests: XCTestCase {
         XCTAssertEqual(project.xcconfigPaths(for: try app(), configuration: "Release"), [])
     }
 
+    /// XcodeGen puts an xcconfig beside the project in a group no other group holds, with
+    /// the path of the folder it was generated in (Sparky's `sparky-merge-presence`, a
+    /// worktree). Xcode reads the file from the project's folder; so does the converter.
+    func test_aGroupNoGroupHoldsAddsNothingToThePathsBelowIt() throws {
+        let detached = Self.fixture.replacingOccurrences(
+            of: "G1 = { isa = PBXGroup;",
+            with: "DG1 = { isa = PBXGroup; children = ( XC1 ); path = \"old-worktree\"; sourceTree = \"<group>\"; };\n            G1 = { isa = PBXGroup;")
+        XCTAssertNotEqual(detached, Self.fixture)
+        let project = try XcodeProject(pbxproj: Data(detached.utf8))
+        let app = try XCTUnwrap(project.targets.first { $0.name == "IceCubesApp" })
+
+        XCTAssertEqual(project.xcconfigPaths(for: app, configuration: "Debug"), ["App.xcconfig"])
+    }
+
     func test_theFactsListTheXcconfigFilesOfAProjectOnDisk() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("semel-xcodeproject-facts-\(UUID().uuidString)")
         let project = folder.appendingPathComponent("App.xcodeproj")
@@ -507,6 +521,38 @@ final class XcodeProjectTests: XCTestCase {
         XCTAssertEqual(settings["PRODUCT_BUNDLE_IDENTIFIER"], "com.example.IceCubesApp")
         XCTAssertEqual(settings["PRODUCT_NAME"], "Ice Cubes")
         XCTAssertEqual(settings["PRODUCT_MODULE_NAME"], "Ice_Cubes", "the default module name is the product name as an identifier")
+    }
+
+    /// An iOS build of a target with a team has the team's prefixes, as Xcode signs it
+    /// with the team or to run locally; a Mac build, signed ad-hoc, and a target that may not be signed have
+    /// none.
+    func test_theIdentifierPrefixesAreTheTeamsOnlyForAnIOSBuildWithOne() throws {
+        let simulator = try settings()
+        XCTAssertEqual(simulator["AppIdentifierPrefix"], "TEAM.")
+        XCTAssertEqual(simulator["TeamIdentifierPrefix"], "TEAM.")
+        XCTAssertEqual(try settings(sdk: "iphoneos")["AppIdentifierPrefix"], "TEAM.")
+        XCTAssertEqual(try settings(sdk: "macosx")["AppIdentifierPrefix"], "")
+        XCTAssertEqual(try settings(xcconfig: ["App.xcconfig": "BUNDLE_ID_PREFIX = com.example"])["AppIdentifierPrefix"], "")
+        XCTAssertEqual(try settings(xcconfig: ["App.xcconfig": "DEVELOPMENT_TEAM = TEAM\nCODE_SIGNING_ALLOWED = NO"])["AppIdentifierPrefix"], "")
+    }
+
+    /// A setting's name may be built from another's value, as Sparky's xcconfig chooses
+    /// its compilation condition by configuration: the inner reference is replaced first,
+    /// and the name it completes after it, as Xcode does.
+    func test_resolvesAReferenceWhoseNameIsBuiltFromAnother() throws {
+        let xcconfig = """
+            BUNDLE_ID_PREFIX = com.example
+            TESTER_BUILD = NO
+            TESTER_BUILD[config=Debug] = YES
+            TEST_TOOLS_YES = TEST_TOOLS
+            TEST_TOOLS_NO =
+            CONDITIONS = $(TEST_TOOLS_$(TESTER_BUILD)) MORE
+            """
+        let debug = try settings(xcconfig: ["App.xcconfig": xcconfig])
+
+        XCTAssertEqual(debug["CONDITIONS"], "TEST_TOOLS MORE")
+        XCTAssertEqual(debug.unresolvedReferences, [])
+        XCTAssertEqual(XcodeBuildSettings.resolveReferences(in: ["A": "$(B_$(C))", "B_x": "found", "C": "x"])["A"], "found")
     }
 
     /// The xcconfig the project names may not exist in a fresh clone; its references then
@@ -939,12 +985,82 @@ final class XcodeProjectTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: folder) }
         let project = folder.appendingPathComponent("NetNewsWire.xcodeproj")
 
-        XCTAssertEqual(try XcodeProjectFacts.compiledSources(ofProjectAt: project, sdk: "macosx"),
-                       .init(hasCFamilySources: true, hasInterfaceBuilderDocuments: true))
+        // NetNewsWire's run-script phases run on its bundles (B-172).
+        var expected = XcodeProjectFacts.CompiledSources(hasCFamilySources: true, hasInterfaceBuilderDocuments: true)
+        expected.hasScriptPhases = true
+        XCTAssertEqual(try XcodeProjectFacts.compiledSources(ofProjectAt: project, sdk: "macosx"), expected)
 
         try FileManager.default.removeItem(at: folder.appendingPathComponent("Mac/NSOpenPanel+Extras.m"))
         try FileManager.default.removeItem(at: folder.appendingPathComponent("Mac/MainWindow"))
-        XCTAssertEqual(try XcodeProjectFacts.compiledSources(ofProjectAt: project, sdk: "macosx"),
-                       .init(hasCFamilySources: false, hasInterfaceBuilderDocuments: false))
+        expected = XcodeProjectFacts.CompiledSources(hasCFamilySources: false, hasInterfaceBuilderDocuments: false)
+        expected.hasScriptPhases = true
+        XCTAssertEqual(try XcodeProjectFacts.compiledSources(ofProjectAt: project, sdk: "macosx"), expected)
+    }
+}
+
+// MARK: - Run-script phases (B-172)
+
+extension XcodeProjectTests {
+
+    /// The fixture with two run-script phases on the app: one before its sources, which
+    /// generates them, and one after its resources, which copies a gitignored file into
+    /// the bundle when it is there, as Sparky's copies its Firebase configuration.
+    static var scriptFixture: String {
+        fixture
+            .replacingOccurrences(of: "buildPhases = ( BP1, BP2, BP3 );", with: "buildPhases = ( SP0, BP1, BP2, BP3, SP1 );")
+            .replacingOccurrences(of: "BF4 = { isa = PBXBuildFile; fileRef = PR2; };", with: """
+                BF4 = { isa = PBXBuildFile; fileRef = PR2; };
+                                SP0 = { isa = PBXShellScriptBuildPhase; name = "Generate"; shellPath = /bin/sh; inputPaths = ( ); outputPaths = ( ); shellScript = "make-sources\\n"; };
+                                SP1 = { isa = PBXShellScriptBuildPhase; name = "Copy configuration"; shellPath = /bin/sh; inputPaths = ( "$(SRCROOT)/Declared.txt" ); outputPaths = ( ); shellScript = "if [ -f \\"${SRCROOT}/IceCubesApp/Secret.plist\\" ]; then\\n  cp \\"${SRCROOT}/IceCubesApp/Secret.plist\\" \\"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/\\"\\nfi\\n"; };
+                """)
+    }
+
+    func test_readsTheRunScriptPhasesAndWhetherEachRunsOnTheBundle() throws {
+        let project = try XcodeProject(pbxproj: Data(Self.scriptFixture.utf8))
+        let app = try XCTUnwrap(project.applications.first)
+
+        XCTAssertEqual(app.scriptPhases.map(\.name), ["Generate", "Copy configuration"])
+        XCTAssertEqual(app.scriptPhases.map(\.runsOnTheBundle), [false, true])
+        XCTAssertEqual(app.scriptPhases.last?.inputPaths, ["$(SRCROOT)/Declared.txt"])
+        XCTAssertTrue(app.scriptPhases.last?.script.hasPrefix("if [ -f \"${SRCROOT}/IceCubesApp/Secret.plist\" ]") ?? false)
+    }
+}
+
+// MARK: - Unit-test bundles (B-172)
+
+extension XcodeProjectTests {
+
+    /// The fixture with a unit-test bundle that depends on the app, which hosts it, and the
+    /// project's Debug configuration enabling testability, as Xcode's template does.
+    static var testFixture: String {
+        fixture
+            .replacingOccurrences(of: "targets = ( T1, T2 );", with: "targets = ( T1, T2, T3 );")
+            .replacingOccurrences(of: "SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG; }; };",
+                                  with: "SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG; ENABLE_TESTABILITY = YES; }; };")
+            .replacingOccurrences(of: #"C5 = { isa = XCBuildConfiguration; name = Debug; buildSettings = { PRODUCT_NAME = "$(TARGET_NAME)"; }; };"#,
+                                  with: #"""
+                C5 = { isa = XCBuildConfiguration; name = Debug; buildSettings = { PRODUCT_NAME = "$(TARGET_NAME)"; }; };
+                                T3 = { isa = PBXNativeTarget; name = IceCubesTests; productType = "com.apple.product-type.bundle.unit-test"; productReference = PR3; buildConfigurationList = CL4; buildPhases = ( ); dependencies = ( TD1 ); fileSystemSynchronizedGroups = ( SG4 ); packageProductDependencies = ( ); };
+                                TD1 = { isa = PBXTargetDependency; target = T1; };
+                                PR3 = { isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = IceCubesTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+                                CL4 = { isa = XCConfigurationList; buildConfigurations = ( C6 ); };
+                                C6 = { isa = XCBuildConfiguration; name = Debug; buildSettings = { PRODUCT_NAME = "$(TARGET_NAME)"; PRODUCT_BUNDLE_IDENTIFIER = com.example.IceCubesTests; GENERATE_INFOPLIST_FILE = YES; TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Ice Cubes.app/Ice Cubes"; }; };
+                                SG4 = { isa = PBXFileSystemSynchronizedRootGroup; path = IceCubesTests; exceptions = ( ); sourceTree = "<group>"; };
+                """#)
+    }
+
+    /// A target's dependencies on the project's own targets are read by name, and a
+    /// unit-test bundle that depends on the app is one the app hosts.
+    func test_aUnitTestBundleThatDependsOnTheAppIsHostedByIt() throws {
+        let project = try XcodeProject(pbxproj: Data(Self.testFixture.utf8))
+        let app = try XCTUnwrap(project.applications.first)
+        let tests = try XCTUnwrap(project.targets.first { $0.name == "IceCubesTests" })
+
+        XCTAssertTrue(tests.isUnitTestBundle)
+        XCTAssertEqual(tests.targetDependencies, ["IceCubesApp"])
+        XCTAssertEqual(project.unitTestBundles(hostedBy: app).map(\.name), ["IceCubesTests"])
+        XCTAssertEqual(project.bundleTargets(of: app).map(\.name), ["IceCubesApp", "IceCubesShareExtension"])
+        XCTAssertEqual(project.bundleTargets(of: app, includingTests: true).map(\.name),
+                       ["IceCubesApp", "IceCubesShareExtension", "IceCubesTests"])
     }
 }

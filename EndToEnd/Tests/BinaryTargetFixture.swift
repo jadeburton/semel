@@ -72,7 +72,7 @@ enum BinaryTargetFixture {
     static func checkApp(in out: URL) throws {
         let executable = out.appendingPathComponent("Greeter.app/Contents/MacOS/Greeter")
         try AppInspection.checkLoadsEmbeddedFramework(executable: executable, installName: installName)
-        let printed = try run([executable.path], viaXcrun: false)
+        let printed = try AppInspection.standardOutput(ofRunning: executable)
         let expected = printedLines.joined(separator: "\n")
         guard printed.trimmingCharacters(in: .whitespacesAndNewlines) == expected else {
             throw EndToEndFailure(step: "run the app", message: "printed '\(printed)', not '\(expected)'")

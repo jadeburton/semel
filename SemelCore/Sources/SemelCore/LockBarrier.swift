@@ -105,12 +105,16 @@ public enum LockBarrier {
     /// each of the hundreds of reads a re-vendor makes expires every prepared statement,
     /// and on GRDB's eight hundred files either costs more than the fold.
     static func lockedFolders(touchedBy paths: [Path]) throws -> [(folder: Path, lock: DataObjectHash)] {
-        try DatabaseLayer.shared.withReadSnapshot {
-            try readLockedFolders(touchedBy: paths)
+        // Made an ID before the read: interning a name the engine has not looked up since it
+        // started writes the symbol table, which the snapshot refuses.
+        let contentPort = StaticFile.outputPort.asSymbolID()
+        return try DatabaseLayer.shared.withReadSnapshot {
+            try readLockedFolders(touchedBy: paths, contentPort: contentPort)
         }
     }
 
-    private static func readLockedFolders(touchedBy paths: [Path]) throws -> [(folder: Path, lock: DataObjectHash)] {
+    private static func readLockedFolders(touchedBy paths: [Path],
+                                          contentPort: ObjectID) throws -> [(folder: Path, lock: DataObjectHash)] {
         var locksByParent: [Path: [String: DataObjectHash]] = [:]
         func lockHash(of folder: Path) throws -> DataObjectHash? {
             guard let name = folder.lastComponent else {
@@ -118,7 +122,7 @@ public enum LockBarrier {
             }
             let parent = folder.deletingLastComponent ?? .empty
             if locksByParent[parent] == nil {
-                locksByParent[parent] = try heldLocks(in: parent)
+                locksByParent[parent] = try heldLocks(in: parent, contentPort: contentPort)
             }
             return locksByParent[parent]?[DependencyLock.lockPath(forDependencyAt: name)]
         }
@@ -164,14 +168,13 @@ public enum LockBarrier {
     /// The children's names first, in one light query, and a port read only for a name
     /// that is a lock's: a folder of a vendored package holds hundreds of files and, as a
     /// rule, no lock at all.
-    private static func heldLocks(in folder: Path) throws -> [String: DataObjectHash] {
+    private static func heldLocks(in folder: Path, contentPort: ObjectID) throws -> [String: DataObjectHash] {
         let database: DatabaseLayer = DatabaseLayer.shared
         let suffix = ".\(DependencyLock.fileExtension)"
         guard let folderRecord = try Folder.inputFileSystem.childNode(path: folder), folderRecord.kind == Folder.kind else {
             return [:]
         }
         var locks: [String: DataObjectHash] = [:]
-        let contentPort = StaticFile.outputPort.asSymbolID()
         for child in try database.node.selectChildSummaries(parentNodeID: try folderRecord.requireID())
             where child.kind == StaticFile.kind && child.name?.hasSuffix(suffix) == true {
             guard let name = child.name,

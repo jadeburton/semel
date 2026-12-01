@@ -97,7 +97,32 @@ struct XcodeBuildSettings {
         assignments += Self.assignments(from: extra)
 
         let context = XcodeSettingContext(sdk: sdk, configuration: name)
-        return XcodeBuildSettings(values: resolveReferences(in: evaluate(assignments, in: context)))
+        var evaluated = evaluate(assignments, in: context)
+        let resolved  = resolveReferences(in: evaluated)
+        guard let prefix = iosIdentifierPrefix(sdk: sdk, settings: resolved) else {
+            return XcodeBuildSettings(values: resolved)
+        }
+        for key in identifierPrefixKeys where resolved[key]?.isEmpty ?? true {
+            evaluated[key] = prefix
+        }
+        return XcodeBuildSettings(values: resolveReferences(in: evaluated))
+    }
+
+    /// `AppIdentifierPrefix` and `TeamIdentifierPrefix`, which the project may set itself.
+    private static let identifierPrefixKeys = ["AppIdentifierPrefix", "TeamIdentifierPrefix"]
+
+    /// The team's identifier and a dot, for an iOS build of a target with a team that may
+    /// be signed: Xcode signs a device build with the team's certificate, and a simulator
+    /// build "to run locally", and gives both prefixes the team, so the Keychain group an
+    /// Info.plist names (`$(AppIdentifierPrefix)com.example.shared`)
+    /// is the one the entitlements grant. Nil for every other build, where the
+    /// prefixes stay empty (`defaults`).
+    static func iosIdentifierPrefix(sdk: String, settings: [String: String]) -> String? {
+        guard sdk.hasPrefix("iphone"), settings["CODE_SIGNING_ALLOWED"] != "NO",
+              let team = settings["DEVELOPMENT_TEAM"], !team.isEmpty else {
+            return nil
+        }
+        return team + "."
     }
 
     /// A level held as a dictionary, as assignments in key order. Sorted, so the result
@@ -171,7 +196,27 @@ struct XcodeBuildSettings {
     /// name, `:rfc1034identifier` for a bundle identifier — applied to what `lookup`
     /// returns. A nil lookup leaves the reference as it is, for `InfoPlistBuilder` to
     /// report if it reaches a plist.
+    ///
+    /// A reference may be built from another: `$(SPARKY_TEST_TOOLS_$(SPARKY_TESTER_BUILD))`
+    /// is `$(SPARKY_TEST_TOOLS_YES)` once the inner one is replaced, and that is then
+    /// replaced in turn, as Xcode does. The pattern matches only a reference with no other
+    /// inside it, so each round replaces the innermost; the rounds stop when one changes
+    /// nothing, or after `nestingLimit`, which no real setting reaches.
     private static func substitute(_ value: String, lookup: (String) -> String?) -> String {
+        var result = value
+        for _ in 0..<nestingLimit {
+            let next = substituteInnermost(result, lookup: lookup)
+            guard next != result else {
+                break
+            }
+            result = next
+        }
+        return result
+    }
+
+    private static let nestingLimit = 8
+
+    private static func substituteInnermost(_ value: String, lookup: (String) -> String?) -> String {
         guard let reference = reference else {
             return value
         }
@@ -239,9 +284,11 @@ struct XcodeBuildSettings {
     /// `AppIdentifierPrefix` and `TeamIdentifierPrefix` are the signing team's identifier
     /// and a dot, which Xcode takes from the team the target signs with; an Info.plist or
     /// an entitlements file names them (`$(AppIdentifierPrefix)$(APP_GROUP_ID)`). Semel
-    /// signs ad-hoc, with no team (B-77 item 11), so there is no team to take them from,
+    /// signs a Mac build ad-hoc, with no team (B-77 item 11), so there is no team to take them from,
     /// and empty is what Xcode gives them too when it does not sign: `CODE_SIGNING_ALLOWED=NO` turns
     /// `[$(AppIdentifierPrefix)][$(TeamIdentifierPrefix)]` in a plist into `[][]` (26.6).
+    /// An iOS build of a target with a team is the exception, as it is in Xcode
+    /// (`iosIdentifierPrefix`).
     ///
     /// The Swift language settings Xcode's compiler specification defaults to something
     /// other than off are here with those defaults (Xcode 26.6's `Swift.xcspec`), since the
@@ -272,15 +319,17 @@ struct XcodeBuildSettings {
 
     /// What Xcode itself sets from the project and the kind of target, beneath every level
     /// the project writes: the development language, the package type a product type
-    /// carries — `APPL` for an application, `XPC!` for an extension, `FMWK` for a framework — and, for an
-    /// application, that its bundle gets a `PkgInfo` (the application package type's
-    /// `GENERATE_PKGINFO_FILE = YES`; no extension's has one).
+    /// carries — `APPL` for an application, `XPC!` for an extension, `FMWK` for a framework,
+    /// `BNDL` for a unit-test bundle — and, for an application, that its bundle gets a
+    /// `PkgInfo` (the application package type's `GENERATE_PKGINFO_FILE = YES`; no
+    /// extension's has one).
     private static func providedByXcode(project: XcodeProject, target: XcodeProject.Target) -> [String: String] {
         let packageType: String
-        switch (target.isExtension, target.isFramework) {
-        case (true, _):     packageType = "XPC!"
-        case (false, true): packageType = "FMWK"
-        default:            packageType = "APPL"
+        switch (target.isExtension, target.isFramework, target.isUnitTestBundle) {
+        case (true, _, _):         packageType = "XPC!"
+        case (false, true, _):     packageType = "FMWK"
+        case (false, false, true): packageType = "BNDL"
+        default:                   packageType = "APPL"
         }
         return ["DEVELOPMENT_LANGUAGE": project.developmentRegion,
                 "PRODUCT_BUNDLE_PACKAGE_TYPE": packageType,

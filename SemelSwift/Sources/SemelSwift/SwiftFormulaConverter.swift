@@ -71,6 +71,9 @@ struct SwiftFormulaConverter: Node {
     /// package that is not there would be a ghost its content root folds, failing the lock
     /// (B-133), and a tree is read, not demanded, below the folder it is asked of (B-135).
     static let binaryArtifactFolders  = "binaryArtifactFolders"
+    /// The `semel.rust` beside each package, keyed by path (B-172): one that is there says a
+    /// binary target is a Rust crate cargo builds; one nobody pushed says none is.
+    static let crateDeclarations      = "crateDeclarations"
 
     /// The folder in a package where `semel-swift prepare` puts a binary target's artifact,
     /// one folder per target.
@@ -169,7 +172,15 @@ struct SwiftFormulaConverter: Node {
     /// `SWIFTPM_MODULE_BUNDLE` is defined (B-55 item 8).
     /// 29: the accessor's two files are under the input root's `.DerivedSources`, outside
     /// every target's folder, so no umbrella directory takes the header into a module (B-165).
-    public static let implementationVersion = 29
+    /// 30: of a package depended on — vendored, or reached from the converted one — only
+    /// the targets its products reach name the packages to wait for, so Firebase's OCMock,
+    /// used by regular targets no product holds, is not (B-172).
+    /// 31: it demands a `semel.rust` beside every package, and a binary target one declares
+    /// a crate is built by `CargoLibrary` in the slice selector's place, its UniFFI bindings
+    /// by `UniffiBindgen` and compiled into the target that holds them (B-172).
+    /// 32: a Swift target's objects are linked as its compiler's tree, on `objectTrees`, and
+    /// a product's objects tree holds each target's (B-172).
+    public static let implementationVersion = 32
 
     /// The config namespaces a formula this converter emits selects from. `prepare`
     /// writes a block for each of these and no other, because a block nothing reads is
@@ -213,11 +224,12 @@ struct SwiftFormulaConverter: Node {
             .dynamic(targetFolderParents),
             .dynamic(linkerConfiguration),
             .dynamic(binaryArtifactFolders),
+            .dynamic(crateDeclarations),
         ],
         outputPorts: [formulaOutput, infoLog],
         // A lock nobody wrote is a state the converter reads — it says so in a notice and
         // builds — so the report does not name the unpushed file as a failure.
-        inputPortsToleratingAbsentValue: [dependencyLocks],
+        inputPortsToleratingAbsentValue: [dependencyLocks, crateDeclarations],
         formulaFolderProperty: rootProperty
     )
 
@@ -254,6 +266,12 @@ struct SwiftFormulaConverter: Node {
     /// and takes its package's folder.
     private func buildRoot(defaultingTo packageFolder: String) -> String {
         thisNode.properties[Self.rootProperty] ?? packageFolder
+    }
+
+    /// Whether `packageFolder` is a vendored copy, under the build root's Dependencies
+    /// folder, where `semel-swift prepare` puts what SwiftPM fetched.
+    private func isVendored(_ packageFolder: String, root: String) -> Bool {
+        packageFolder.hasPrefix("\(root)/\(Self.dependenciesFolderName)/")
     }
 
     /// The property `buildRoot` reads.
@@ -331,7 +349,14 @@ struct SwiftFormulaConverter: Node {
         while bfsIndex < bfsQueue.count {
             let (manifestPath, manifest) = bfsQueue[bfsIndex]; bfsIndex += 1
 
-            for dependency in manifest.referencedDependencies() {
+            // A package converted for itself builds every target, as SwiftPM builds a root
+            // package's; one depended on — reached from it, or vendored under the root's
+            // Dependencies and converted on its own, as an Xcode project converts each
+            // package it links — only what its products reach (`productsToBuild`).
+            let isDependedOn = manifestPath != rootPackageFolder
+                || isVendored(rootPackageFolder, root: buildRoot(defaultingTo: rootPackageFolder))
+            let builtTargets = isDependedOn ? productsToBuild(in: manifest).flatMap(\.targets) : nil
+            for dependency in manifest.referencedDependencies(reachedFrom: builtTargets) {
                 // A local path is relative to the manifest that declared it, which may
                 // itself be a dependency several levels down. A vendored package is under
                 // the root's Dependencies folder whoever declared it: one copy per package.
@@ -374,6 +399,11 @@ struct SwiftFormulaConverter: Node {
                               locks: lockCheck.lockSpecs,
                               contentRoots: lockCheck.contentRootSpecs(locks: lockValues),
                               wholeContentRoots: lockCheck.wholeContentRootSpecs(locks: lockValues))
+        // A `semel.rust` beside every package, asked for with the manifests (B-172).
+        for folder in [rootPackageFolder] + specs.keys.sorted() {
+            let declaration = "\(folder)/\(RustCrateDeclaration.fileName)"
+            demands.crateDeclarations[declaration] = .staticFile(at: declaration)
+        }
 
         // ── where each target that names no folder keeps its sources (B-143) ──────
         // A package's folder is asked for as soon as its manifest is in, alongside the
@@ -450,11 +480,30 @@ struct SwiftFormulaConverter: Node {
         }
         demands.targetFolders = targetFolderSpecs
 
+        // ── each package's semel.rust (B-172) ──────────────────────────────────
+        // Asked for with the manifests, and not waited for: one nobody pushed, or not yet
+        // here, is a package with no crate, and one that arrives runs the conversion again.
+        let declarationValues = input.inputValues[Self.crateDeclarations] ?? [:]
+        var crates: [String: RustCrateDeclaration] = [:]
+        for path in demands.crateDeclarations.keys.sorted() {
+            guard case .value(let hash)? = declarationValues[path] else {
+                continue
+            }
+            let packageFolder = String(path.dropLast(RustCrateDeclaration.fileName.count + 1))
+            do {
+                let declaration = try RustCrateDeclaration(text: try hash.resolveAsString())
+                crates["\(packageFolder)/\(declaration.binaryTarget)"] = declaration
+            } catch {
+                return try pendingOutput(.manifestUnreadable(path: path, reason: "\(error)"), demands: demands)
+            }
+        }
+
         // ── every binary target's .xcframework (B-77) ─────────────────────────
         // Asked for with the target folders, as the trees of the packages that hold them.
         let binaryWalk = try BinaryArtifactWalk(
             packages: [(rootPackageFolder, rootManifest)] + availableManifests.sorted(by: { $0.key < $1.key }).map { ($0.key, $0.value) },
-            trees: FolderTreeWalk.trees(in: input, port: Self.binaryArtifactFolders))
+            trees: FolderTreeWalk.trees(in: input, port: Self.binaryArtifactFolders),
+            crates: crates)
         demands.binaryArtifactFolders = binaryWalk.specs
 
         let targetTrees = FolderTreeWalk.trees(in: input, port: Self.targetFolders)
@@ -574,6 +623,7 @@ struct SwiftFormulaConverter: Node {
         var targetFolders:         [String: GraphSpecNode] = [:]
         var linkerConfiguration:   [String: GraphSpecNode] = [:]
         var binaryArtifactFolders: [String: GraphSpecNode] = [:]
+        var crateDeclarations:     [String: GraphSpecNode] = [:]
 
         /// The specs by port, with the node's own package wires, which a formula naming
         /// the package by `path` stands for.
@@ -586,7 +636,8 @@ struct SwiftFormulaConverter: Node {
                                 SwiftFormulaConverter.targetFolders:          targetFolders,
                                 SwiftFormulaConverter.awaitedPackageFolders:  awaitedPackageFolders,
                                 SwiftFormulaConverter.linkerConfiguration:    linkerConfiguration,
-                                SwiftFormulaConverter.binaryArtifactFolders:  binaryArtifactFolders]) { _, new in new }
+                                SwiftFormulaConverter.binaryArtifactFolders:  binaryArtifactFolders,
+                                SwiftFormulaConverter.crateDeclarations:      crateDeclarations]) { _, new in new }
         }
     }
 
@@ -698,6 +749,8 @@ struct SwiftFormulaConverter: Node {
         /// executable for a plugin — or the manifest names something that could not be
         /// one: the path, and what the folder holds when there is a folder.
         case notAnXCFramework(String, contents: [String])
+        /// A Rust crate the package's `semel.rust` declares, which cargo builds (B-172).
+        case crate(packageFolder: String, RustCrateDeclaration)
     }
 
     /// The trees every binary target's `.xcframework` is found in, and where each one is once
@@ -715,7 +768,8 @@ struct SwiftFormulaConverter: Node {
         var waiting: [String] = []
         var locations: [String: BinaryArtifactLocation] = [:]
 
-        init(packages: [(folder: String, manifest: SPMManifest)], trees: [String: FolderSubtreeManifest]) throws {
+        init(packages: [(folder: String, manifest: SPMManifest)], trees: [String: FolderSubtreeManifest],
+             crates: [String: RustCrateDeclaration] = [:]) throws {
             var unanswered = Set<String>()
             for (packageFolder, manifest) in packages {
                 for target in manifest.targets {
@@ -723,6 +777,11 @@ struct SwiftFormulaConverter: Node {
                         continue
                     }
                     let key = "\(packageFolder)/\(target.name)"
+                    // A crate a `semel.rust` declares is built, and no artifact is looked for.
+                    if let crate = crates[key] {
+                        locations[key] = .crate(packageFolder: packageFolder, crate)
+                        continue
+                    }
                     if case .local(let path) = artifact, !artifact.isVendoredIntoArtifactsFolder {
                         let folder = target.folder(in: packageFolder)
                         guard path.hasSuffix(".xcframework") else {
@@ -791,7 +850,7 @@ struct SwiftFormulaConverter: Node {
             switch self.location {
             case .missing(let folder):                       location = .missing(folder: folder)
             case .notAnXCFramework(let path, let contents):  location = .notAnXCFramework(path: path, contents: contents)
-            case .xcframework:                               return nil
+            case .xcframework, .crate:                       return nil
             }
             return SemelNodeKit.UnbuiltBinaryTarget(package: package, packageFolder: packageFolder, target: target,
                                                     artifact: artifact, location: location, products: products)
@@ -1066,13 +1125,19 @@ struct SwiftFormulaConverter: Node {
         /// followed: waiting for one too many is a stall the user can see; dropping one
         /// that was needed is a compile failure that explains nothing. One behind a trait
         /// the build does not enable is not here to follow (`enabledTraits`).
-        func referencedDependencies() -> [SPMPackageDependency] {
+        ///
+        /// A test target never counts: what only it uses — RevenueCat's Nimble — is not
+        /// fetched by a consumer's resolution either. Of a package depended on, only the
+        /// targets reached from `builtTargets` count — what the products it emits hold, and
+        /// their local dependencies — as in SwiftPM's resolution for a consumer: Firebase's
+        /// `SharedTestUtilities` and `RemoteConfigFakeConsoleObjC` are regular targets that
+        /// use OCMock, and an app linking Crashlytics never has it fetched. Nil counts every
+        /// other target, as for a package converted for itself.
+        func referencedDependencies(reachedFrom builtTargets: [String]?) -> [SPMPackageDependency] {
             let localTargets = Set(targets.map(\.name))
             var referenced   = Set<String>()
-            // A test target is not built here, so what only it depends on — RevenueCat's
-            // Nimble and snapshot testing — is not fetched by a consumer's resolution
-            // either, and waiting for it would wait forever.
-            for target in targets where target.type != "test" {
+            let reached      = builtTargets.map(targetsReached(from:)) ?? localTargets
+            for target in targets where target.type != "test" && reached.contains(target.name) {
                 for dependency in target.dependencies {
                     if let package = dependency.packageName {
                         referenced.insert(package.lowercased())
@@ -1085,6 +1150,23 @@ struct SwiftFormulaConverter: Node {
                 }
             }
             return packageDependencies.filter { referenced.contains($0.identity.lowercased()) }
+        }
+
+        /// `builtTargets` and every local target they depend on, through `target` and
+        /// `byName` dependencies alike.
+        func targetsReached(from builtTargets: [String]) -> Set<String> {
+            let targetsByName = Dictionary(targets.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+            var reached = Set<String>()
+            var pending = builtTargets
+            while let name = pending.popLast() {
+                guard let target = targetsByName[name], reached.insert(name).inserted else {
+                    continue
+                }
+                pending += target.dependencies.compactMap { dependency in
+                    dependency.packageName == nil ? dependency.targetName : nil
+                }
+            }
+            return reached
         }
     }
 
@@ -2004,7 +2086,14 @@ struct SwiftFormulaConverter: Node {
         // The binary targets reachable from `root` whose `.xcframework` is there, which is
         // what a compile or a link of what reaches them is given.
         func usableBinaryTargets(from root: SPMTarget) -> [SPMTarget] {
-            collectReachableBinaryTargets(root: root, lookupAll: allTargetsNamed).filter { xcframework(of: $0) != nil }
+            collectReachableBinaryTargets(root: root, lookupAll: allTargetsNamed).filter(isUsable)
+        }
+        // A binary target whose `.xcframework` is there, or whose crate cargo builds.
+        func isUsable(_ target: SPMTarget) -> Bool {
+            switch binaryLocation(target) {
+            case .xcframework, .crate:      return true
+            case .missing, .notAnXCFramework: return false
+            }
         }
 
         for product in productsToBuild(in: rootManifest) {
@@ -2017,15 +2106,22 @@ struct SwiftFormulaConverter: Node {
                 for rootTarget in allTargetsNamed(productTargetName) {
                     for target in collectReachableBinaryTargets(root: rootTarget, lookupAll: allTargetsNamed) {
                         let key = binaryKey(target)
-                        guard let xcframework = xcframework(of: target) else {
+                        guard isUsable(target) else {
                             unbuiltBinaryTargets[key, default: (target, binaryLocation(target), [])].reachingProducts.insert(product.name)
                             continue
                         }
                         guard collectedBinary.insert(key).inserted else { continue }
                         binaryTargets.append(target)
                         let fn = sliceFuncName(for: target.name)
-                        if emittedFuncs.insert(fn).inserted {
+                        guard emittedFuncs.insert(fn).inserted else { continue }
+                        switch binaryLocation(target) {
+                        case .xcframework(let xcframework):
                             blocks.append(sliceFuncDef(target: target, xcframework: xcframework, rootPackageFolder: rootPackageFolder))
+                        case .crate(let packageFolder, let crate):
+                            blocks += crateFuncDefs(target: target, crate: crate, packageFolder: packageFolder,
+                                                    rootPackageFolder: rootPackageFolder)
+                        case .missing, .notAnXCFramework:
+                            continue
                         }
                     }
                 }
@@ -2118,6 +2214,8 @@ struct SwiftFormulaConverter: Node {
                                                platform: platform,
                                                lookupAll: allTargetsNamed,
                                                binaryTargets: usableBinaryTargets(from: target),
+                                               generatedSwift: generatedSwift(for: target, packageFolder: rootPackageFolder,
+                                                                              binaryArtifacts: binaryArtifacts),
                                                writesObjectiveCInterface: importedByObjectiveC.contains(target.name)))
                 emittedFuncs.insert(fn)
             }
@@ -2187,13 +2285,15 @@ struct SwiftFormulaConverter: Node {
                 packageFolder: buildRoot(defaultingTo: rootPackageFolder),
                 literals: linkerLiterals)
 
-            // One object-file wire per compiled Swift target (all transitive deps
-            // included), and one object per source file of every C target reached: the
-            // for-each expands over the target folder's manifest, which ProjectBuilder
-            // wires for exactly that.
-            var objectWires = allTargets.map { t in
-                "        '\(t.name).o': \(compilerFuncName(for: t.name))().object"
+            // One object per source file of every C target reached: the for-each expands
+            // over the target folder's manifest, which ProjectBuilder wires for exactly
+            // that. And the tree of objects of every compiled Swift target, all transitive
+            // deps included: one object from a whole-module compile, one per file from a
+            // batch one (B-172).
+            let swiftObjectTrees = allTargets.map { t in
+                "'\(t.name)': \(compilerFuncName(for: t.name))().objects"
             }
+            var objectWires: [String] = []
             for target in clangTargets {
                 objectWires += clangObjectEntries(target: target, packageFolder: rootPackageFolder, lookupAll: allTargetsNamed)
             }
@@ -2213,11 +2313,10 @@ struct SwiftFormulaConverter: Node {
                 }
             }
 
-            var linkerArgs =
-                "        configuration: ['config': \(linkerConfig)],\n" +
-                "        input: [\n" +
-                objectWires.joined(separator: ",\n") + "\n" +
-                "        ]"
+            var linkerArgs = "        configuration: ['config': \(linkerConfig)]"
+            if !objectWires.isEmpty {
+                linkerArgs += ",\n        input: [\n" + objectWires.joined(separator: ",\n") + "\n        ]"
+            }
             if !systemLibraryFolderWires.isEmpty {
                 linkerArgs += ",\n        libraryFolders: [\n" + systemLibraryFolderWires.joined(separator: ",\n") + "\n        ]"
             }
@@ -2255,8 +2354,11 @@ struct SwiftFormulaConverter: Node {
             blocks.append(sliceTreeFunc(named: FormulaIdentifier.embeddedFrameworksFunc(forProduct: product.name),
                                         port: "embeddedFrameworks"))
             let libraryWires = binaryTargets.map { "'\($0.name)': \(sliceFuncName(for: $0.name))().libraries" }
+            let linkedTrees = swiftObjectTrees + (linksBinaryTargets ? libraryWires : [])
+            if !linkedTrees.isEmpty {
+                linkerArgs += ",\n        objectTrees: [\n" + linkedTrees.map { "            " + $0 }.joined(separator: ",\n") + "\n        ]"
+            }
             if linksBinaryTargets {
-                linkerArgs += ",\n        objectTrees: [\n" + libraryWires.map { "            " + $0 }.joined(separator: ",\n") + "\n        ]"
                 linkerArgs += ",\n        frameworkTrees: ['\(product.name)': \(frameworksFunc)().files]"
             }
 
@@ -2302,24 +2404,20 @@ struct SwiftFormulaConverter: Node {
                 "    TreeMerger(input: [\n" +
                 "        " + ([swiftModulesTree] + moduleMapTrees).joined(separator: ",\n        ") + "\n" +
                 "    ]).files")
-            if binaryTargets.isEmpty {
-                blocks.append(
-                    "func \(FormulaIdentifier.objectsFunc(forProduct: product.name))() =\n" +
-                    "    TreeBuilder(input: [\n" +
-                    objectWires.joined(separator: ",\n") + "\n" +
-                    "    ]).files")
-            } else {
-                // With every static library slice's archive beside the objects, which an app
-                // links as it links them.
-                let objectsTree = objectWires.isEmpty
-                    ? "'objects': TreeBuilder(input: []).files"
-                    : "'objects': TreeBuilder(input: [\n" + objectWires.map { "    " + $0 }.joined(separator: ",\n") + "\n        ]).files"
-                blocks.append(
-                    "func \(FormulaIdentifier.objectsFunc(forProduct: product.name))() =\n" +
-                    "    TreeMerger(input: [\n" +
-                    "        " + ([objectsTree] + libraryWires).joined(separator: ",\n        ") + "\n" +
-                    "    ]).files")
+            // The C objects, each Swift target's tree of objects under the target's name — two
+            // targets' batch compiles each write `resource_bundle_accessor.swift.o` — and every
+            // static library slice's archive beside them, which an app links as it links them.
+            let swiftObjectsUnderTargets = allTargets.map { t in
+                "'\(t.name)': TreeMerger(under: '\(t.name)', input: ['objects': \(compilerFuncName(for: t.name))().objects]).files"
             }
+            let objectsTree = objectWires.isEmpty
+                ? "'objects': TreeBuilder(input: []).files"
+                : "'objects': TreeBuilder(input: [\n" + objectWires.map { "    " + $0 }.joined(separator: ",\n") + "\n        ]).files"
+            blocks.append(
+                "func \(FormulaIdentifier.objectsFunc(forProduct: product.name))() =\n" +
+                "    TreeMerger(input: [\n" +
+                "        " + ([objectsTree] + swiftObjectsUnderTargets + libraryWires).joined(separator: ",\n        ") + "\n" +
+                "    ]).files")
 
             guard compiles else { continue }
             let block =
@@ -2626,15 +2724,19 @@ struct SwiftFormulaConverter: Node {
             namespace: SwiftLinkerConfiguration.settingNamespace,
             packageFolder: buildRoot(defaultingTo: packageFolder),
             literals: ["linkage": SwiftLinkage.executable.rawValue, "outputName": macro.moduleName])
-        var objectWires = swiftTargets.map {
-            "        '\($0.name).o': \(compilerFuncName(for: $0.name))().object"
-        }
+        var objectWires: [String] = []
         for target in clangTargets {
             objectWires += clangObjectEntries(target: target, packageFolder: packageFolder, lookupAll: lookupAll)
         }
-        var linkerArgs =
-            "        configuration: ['config': \(linkerConfig)],\n" +
-            "        input: [\n" + objectWires.joined(separator: ",\n") + "\n        ]"
+        var linkerArgs = "        configuration: ['config': \(linkerConfig)]"
+        if !objectWires.isEmpty {
+            linkerArgs += ",\n        input: [\n" + objectWires.joined(separator: ",\n") + "\n        ]"
+        }
+        if !swiftTargets.isEmpty {
+            linkerArgs += ",\n        objectTrees: [\n" + swiftTargets.map {
+                "            '\($0.name)': \(compilerFuncName(for: $0.name))().objects"
+            }.joined(separator: ",\n") + "\n        ]"
+        }
         if !systemLibraries.isEmpty {
             let folderWires = systemLibraries.map { systemLibrary in
                 let folder = systemLibrary.folder(in: systemLibrary.overridePackageFolder ?? packageFolder)
@@ -2788,6 +2890,86 @@ struct SwiftFormulaConverter: Node {
                "        configuration: ['config': \(configuration)],\n" +
                "        infoPlist: ['Info.plist': StaticFile(path: '\(xcframework)/Info.plist').output]\n" +
                "    )"
+    }
+
+    // MARK: - Rust crates (B-172)
+
+    /// The nodes a binary target its package's `semel.rust` declares a crate is built by,
+    /// named by the formula as the toolchain registers them: this package does not depend
+    /// on SemelRust.
+    static let cargoLibraryNode = "CargoLibrary"
+    static let uniffiBindgenNode = "UniffiBindgen"
+    static let cargoNamespace = "rust.cargo"
+    /// Where `semel-swift prepare` vendors the crates every crate of the build depends on,
+    /// under the root's `Dependencies`.
+    static let cargoVendorFolderName = "Cargo"
+
+    private func bindingsFuncName(for targetName: String) -> String {
+        "bindings\(sanitizedIdentifier(targetName))"
+    }
+
+    /// The crate's library in the slice selector's place, under the slice's func name, so
+    /// whatever links or imports the target is wired as it would be to a slice; and before
+    /// it, when the crate generates UniFFI bindings, the node that generates them, whose
+    /// headers the library publishes and whose Swift the target holding `swiftBindings`
+    /// compiles (`generatedSwift`).
+    private func crateFuncDefs(target: SPMTarget, crate: RustCrateDeclaration, packageFolder: String,
+                               rootPackageFolder: String) -> [String] {
+        let root = buildRoot(defaultingTo: rootPackageFolder)
+        let crateFolder = "\(packageFolder)/\(crate.crate)"
+        let vendorFolder = "\(root)/\(Self.dependenciesFolderName)/\(Self.cargoVendorFolderName)"
+        let crateWires = crate.sources.map { source in
+            source.isFolder
+                ? "        {f: '\(crateFolder)/\(source.path)/**'} \"%%f%%\": StaticFile(path: f).output"
+                : "        '\(crateFolder)/\(source.path)': StaticFile(path: '\(crateFolder)/\(source.path)').output"
+        }.joined(separator: ",\n")
+        let folders = "    crateFolder: '\(crateFolder)',\n    vendorFolder: '\(vendorFolder)',\n"
+        let files = "    crate: [\n\(crateWires)\n    ],\n" +
+                    "    vendor: [\n        {f: '\(vendorFolder)/**'} \"%%f%%\": StaticFile(path: f).output\n    ]"
+        var blocks: [String] = []
+        var headers = ""
+        if let bindgen = crate.bindgen {
+            var literals = ["library": crate.library, "bindgen": bindgen]
+            if !crate.bindgenFeatures.isEmpty {
+                literals["features"] = crate.bindgenFeatures.joined(separator: ",")
+            }
+            let configuration = Self.configurationExpression(namespace: Self.cargoNamespace, packageFolder: root, literals: literals)
+            blocks.append("func \(bindingsFuncName(for: target.name))() =\n    \(Self.uniffiBindgenNode)(\n" + folders +
+                          "    configuration: ['config': \(configuration)],\n" + files + "\n    )")
+            headers = ",\n    headers: ['headers': \(bindingsFuncName(for: target.name))().headers]"
+        }
+        let configuration = Self.configurationExpression(namespace: Self.cargoNamespace, packageFolder: root,
+                                                         literals: ["library": crate.library])
+        let platform = Self.configurationExpression(namespace: SwiftLinkerConfiguration.settingNamespace, packageFolder: root,
+                                                    literals: [:])
+        blocks.append("func \(sliceFuncName(for: target.name))() =\n    \(Self.cargoLibraryNode)(\n" + folders +
+                      "    configuration: ['config': \(configuration)],\n    platform: ['config': \(platform)],\n" + files +
+                      headers + "\n    )")
+        return blocks
+    }
+
+    /// The Swift a crate's bindings add to the target whose folder holds `swiftBindings`,
+    /// as `inputExtraSourceFiles` wires, and the folder, relative to the target's, that the
+    /// target's own sources leave out: what a script generated there before is the same
+    /// file, and compiled twice its declarations would clash.
+    private func generatedSwift(for target: SPMTarget, packageFolder: String,
+                                binaryArtifacts: [String: BinaryArtifactLocation]) -> (wires: [String], excluded: [String]) {
+        let targetFolder = target.folder(in: target.overridePackageFolder ?? packageFolder)
+        var wires: [String] = []
+        var excluded: [String] = []
+        for (_, location) in binaryArtifacts.sorted(by: { $0.key < $1.key }) {
+            guard case .crate(let cratePackage, let crate) = location, crate.bindgen != nil,
+                  let bindings = crate.swiftBindings else {
+                continue
+            }
+            let bindingsFolder = "\(cratePackage)/\(bindings)"
+            guard bindingsFolder.hasPrefix(targetFolder + "/") else {
+                continue
+            }
+            wires.append("            '\(crate.library).swift': \(bindingsFuncName(for: crate.binaryTarget))().swift")
+            excluded.append(String(bindingsFolder.dropFirst(targetFolder.count + 1)))
+        }
+        return (wires, excluded)
     }
 
     private func sanitizedIdentifier(_ name: String) -> String {
@@ -3047,6 +3229,7 @@ struct SwiftFormulaConverter: Node {
                               platform: String?,
                               lookupAll: (String) -> [SPMTarget],
                               binaryTargets: [SPMTarget] = [],
+                              generatedSwift: (wires: [String], excluded: [String]) = ([], []),
                               writesObjectiveCInterface: Bool = false) throws -> String {
         let pkgRoot     = target.overridePackageFolder ?? packageFolder
         let sourcesPath = target.folder(in: pkgRoot)
@@ -3098,8 +3281,8 @@ struct SwiftFormulaConverter: Node {
         if !target.sources.isEmpty {
             derived["sourcePaths"] = target.sources.joined(separator: ",")
         }
-        if !target.exclude.isEmpty {
-            derived["excludedPaths"] = target.exclude.joined(separator: ",")
+        if !(target.exclude + generatedSwift.excluded).isEmpty {
+            derived["excludedPaths"] = (target.exclude + generatedSwift.excluded).joined(separator: ",")
         }
 
         // The root package's own folder, not `pkgRoot`: configuration is a property of the
@@ -3183,9 +3366,14 @@ struct SwiftFormulaConverter: Node {
         }
         // The Swift actool writes for the target's catalogs, compiled with its sources as
         // Xcode compiles a package target's `GeneratedAssetSymbols.swift`.
+        // And the Swift a crate's UniFFI bindings generate for the target (B-172).
+        var extraSources = generatedSwift.wires
         if target.hasAssetCatalog {
-            args += ",\n    \(SwiftCompiler.inputExtraSourceFiles): [\n" +
-                    "            '\(Self.assetSymbolsFile)': \(assetCatalogFuncName(for: target.name))().\(Self.assetSymbolsPort)\n    ]"
+            extraSources.insert("            '\(Self.assetSymbolsFile)': \(assetCatalogFuncName(for: target.name))().\(Self.assetSymbolsPort)",
+                                at: 0)
+        }
+        if !extraSources.isEmpty {
+            args += ",\n    \(SwiftCompiler.inputExtraSourceFiles): [\n" + extraSources.joined(separator: ",\n") + "\n    ]"
         }
         return "func \(compilerFuncName(for: target.name))() =\n    SwiftCompiler(\n\(args)\n    )"
     }

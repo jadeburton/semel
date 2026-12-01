@@ -86,7 +86,25 @@ public struct XcodeProjectConverter: Node {
     /// itself and copied where the phase says (B-77 item 4).
     /// 24: the accent and widget background colors reach actool, an `INFOPLIST_KEY_…_iPhone`
     /// setting is its `~iphone` key, and one defined empty is no key (B-77, Backyard Birds).
-    public static let implementationVersion = 24
+    /// 25: a group no other group holds adds nothing to the paths below it, as in Xcode:
+    /// XcodeGen's group for an xcconfig beside the project; a reference whose name is
+    /// built from another, `$(A_$(B))`, is resolved; and a simulator build of a target with
+    /// a team links its entitlements into the executable, with the team's identifier
+    /// prefixes, as Xcode does (B-172, Sparky).
+    /// 26: a device build (`iphoneos`) is one tree signed with the machine's certificate,
+    /// each bundle embedding the provisioning profile prepare placed for it, with the
+    /// entitlements naming the app and the team (B-172).
+    /// 27: a target's Swift objects are linked as its compiler's tree (B-172).
+    /// 28: a run-script phase on a bundle is a `ShellScriptPhase` over it, which runs where the
+    /// project's config says `apple.shellScript.enabled=true`, and what it adds joins the
+    /// bundle (B-172).
+    /// 29: an application's or an extension's Swift compiles with `emitsModule=false`, unless it
+    /// writes an Objective-C interface (B-172).
+    /// 30: `tests: 'true'` also builds the unit-test bundles the application hosts, into its
+    /// `PlugIns/`, and the application for them (B-172).
+    /// 31: what a simulator bundle's run-script phases add joins the tree at the bundle's
+    /// root, where it was a second product of that name (B-172).
+    public static let implementationVersion = 31
 
     // MARK: Ports
 
@@ -113,7 +131,7 @@ public struct XcodeProjectConverter: Node {
     /// `SwiftFormulaConverter`'s.
     public static let configNamespaces: [String] =
         configNamespaces(compilingCFamilySources: true, compilingInterfaceBuilderDocuments: true, signingBundles: true,
-                         generatingScanners: true, compilingDataModels: true)
+                         generatingScanners: true, compilingDataModels: true, runningScripts: true)
 
     /// The ones a project's formula selects from, by what its targets hold: the clang
     /// tools only for a target with C-family sources, ibtool only for one with a xib or
@@ -124,7 +142,7 @@ public struct XcodeProjectConverter: Node {
     /// keys on every build.
     public static func configNamespaces(compilingCFamilySources: Bool, compilingInterfaceBuilderDocuments: Bool,
                                         signingBundles: Bool, generatingScanners: Bool,
-                                        compilingDataModels: Bool) -> [String] {
+                                        compilingDataModels: Bool, runningScripts: Bool = false) -> [String] {
         var namespaces = [
             XcodeFormulaEmitter.swiftCompilerNamespace,
             XcodeFormulaEmitter.swiftLinkerNamespace,
@@ -145,6 +163,9 @@ public struct XcodeProjectConverter: Node {
         }
         if compilingDataModels {
             namespaces.append(CoreDataModelCompilerConfiguration.settingNamespace)
+        }
+        if runningScripts {
+            namespaces.append(ShellScriptPhaseConfiguration.settingNamespace)
         }
         return namespaces
     }
@@ -217,6 +238,11 @@ public struct XcodeProjectConverter: Node {
     /// The application target to build, by name, when more than one builds for `sdk`;
     /// otherwise the platform picks it (`XcodeProject.application(forSDK:named:settings:)`).
     var applicationName: String? { thisNode.properties["application"] }
+    /// `tests: 'true'`: the unit-test bundles the application hosts are built too, each into
+    /// its `PlugIns/`, and the application is compiled for them — its module written, with
+    /// testing enabled. A formula's choice, apart from the formula that builds the app alone,
+    /// since an edit to the app would otherwise compile every test against it (B-172).
+    var includesTests: Bool { thisNode.properties["tests"] == "true" }
 
     // MARK: Processing
 
@@ -300,13 +326,13 @@ public struct XcodeProjectConverter: Node {
             } else {
                 application = try project.application(forSDK: sdk, named: applicationName, settings: evaluatedSettings)
             }
-            try expand(project.bundleTargets(of: application))
+            try expand(project.bundleTargets(of: application, includingTests: includesTests))
         } catch let failure as XcconfigExpansion.Failure {
             return failed(failure.errorCondition, specs: specs)
         } catch let failure as XcodeProjectError {
             return failed(failure.errorCondition, specs: specs)
         }
-        let bundleTargets = project.bundleTargets(of: application)
+        let bundleTargets = project.bundleTargets(of: application, includingTests: includesTests)
         let embedded = Array(bundleTargets.dropFirst())
 
         // ── the target's folders, as trees ───────────────────────────────────
@@ -468,6 +494,7 @@ public struct XcodeProjectConverter: Node {
         let build = XcodeFormulaEmitter.Build(root: try buildRoot, projectFolder: projectFolder,
                                               configuration: configurationName, sdk: sdk)
         var emitter = XcodeFormulaEmitter(project: project, build: build, localPackagePaths: packageSearch.packagePaths)
+        emitter.includesTests = includesTests
         do {
             emitter.builtFrameworks = try Self.builtFrameworks(of: linkedProducts, in: subprojects, build: build)
         } catch let failure as XcodeProjectError {

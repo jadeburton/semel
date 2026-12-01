@@ -125,9 +125,32 @@ public class LocalFileSystemTool: ToolRunner {
         }
 
         // 3. Configure and launch the process.
+        // A stable alias of the sandbox, when the node names one (`ToolSandbox.stableAliasToken`):
+        // a link pointed at this sandbox for the run, and taken away after it.
+        var alias: String?
+        if let name = environment[ToolSandbox.stableAliasNameKey], !name.isEmpty, !name.contains("/") {
+            let link = ToolSandbox.stableAliasFolder.appendingPathComponent(name)
+            try? fileManager.createDirectory(at: ToolSandbox.stableAliasFolder, withIntermediateDirectories: true)
+            try? fileManager.removeItem(at: link)
+            do {
+                try fileManager.createSymbolicLink(atPath: link.path, withDestinationPath: canonicalSandboxPath)
+                alias = link.path
+            } catch {
+                throw SandboxCreationError(underlying: error)
+            }
+        }
+        defer {
+            if let alias {
+                try? fileManager.removeItem(atPath: alias)
+            }
+        }
+        let aliased = { (value: String) -> String in
+            alias.map { value.replacingOccurrences(of: ToolSandbox.stableAliasToken, with: $0) } ?? value
+        }
+
         let process = Foundation.Process()
         process.executableURL = Foundation.URL(fileURLWithPath: localPath)
-        process.arguments = arguments
+        process.arguments = arguments.map(aliased)
         process.currentDirectoryURL = Foundation.URL(fileURLWithPath: sandboxPath)
 
         var processEnvironment: [String: String] = [
@@ -139,8 +162,10 @@ public class LocalFileSystemTool: ToolRunner {
             processEnvironment["DEVELOPER_DIR"] = developerDirectory
         }
 
-        for (key, value) in environment {
-            processEnvironment[key] = value
+        // A value may name the sandbox by `ToolSandbox.realRootToken`, for a tool that can
+        // only be told to record `/semel` by naming the folder it would record instead.
+        for (key, value) in environment where key != ToolSandbox.stableAliasNameKey {
+            processEnvironment[key] = aliased(value.replacingOccurrences(of: ToolSandbox.realRootToken, with: canonicalSandboxPath))
         }
 
         process.environment = processEnvironment
@@ -168,11 +193,16 @@ public class LocalFileSystemTool: ToolRunner {
         process.standardOutput = stdoutHandle
         process.standardError  = stderrHandle
 
+        // One of the machine's slots for as long as the tool runs, shared with every other
+        // engine of this user (`MachineSlots`).
+        let slot = MachineSlots.take()
         do { try process.run() } catch {
+            slot?.release()
             throw LocalFileSystemToolError.processLaunchFailed(underlying: error)
         }
 
         process.waitUntilExit()
+        slot?.release()
         try? stdoutHandle.close()
         try? stderrHandle.close()
 

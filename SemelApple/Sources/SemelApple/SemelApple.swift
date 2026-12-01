@@ -10,6 +10,10 @@ import SemelNodeKit
 
 public enum SemelApple {
 
+    /// The code signer's settings namespace, whose machine settings `prepare` adds the
+    /// certificate to for a device build (B-172).
+    public static let codeSignerNamespace = CodeSignerConfiguration.settingNamespace
+
     /// Installs this toolchain: its node types, the tools they run and the config
     /// namespaces they read.
     ///
@@ -24,11 +28,14 @@ public enum SemelApple {
             IBToolCompiler.self,
             CodeSigner.self,
             CoreDataModelCompiler.self,
+            ShellScriptPhase.self,
         ])
 
         // How actool, ibtool, xcstringstool, codesign and momc are found on this machine and versioned.
         // Declared here, located when the engine starts.
         AppleToolDiscovery.finders.forEach(ToolDiscovery.register)
+        // The shell a run-script phase runs in (B-172).
+        ToolDiscovery.register(ShellScriptPhase.finder)
 
         // What `tools` prints under each namespace, and the machine file `semel-swift
         // prepare` writes for an app (B-119). The plist builder runs no tool. Prepare
@@ -37,6 +44,10 @@ public enum SemelApple {
         // (B-109), which prepare writes as it writes the clang tools' `sdkPath` — with the
         // fingerprint of the tree beside it, so a changed SDK wakes the compiles (B-47).
         let prepare = MachineFileWriter(command: "semel-swift prepare")
+        ToolNamespaceRegistry.register(.init(namespace: ShellScriptPhaseConfiguration.settingNamespace, toolName: "sh",
+                                             machineSettingKeys: [HostOperatingSystem.buildMachineSettingKey],
+                                             machineSettings: { _ in HostOperatingSystem.machineSettings },
+                                             machineFileWriter: prepare))
         // The asset catalog compiler is told which assetutil checks its canonical Assets.car
         // (B-89), a fact about the machine as the SDK is.
         //

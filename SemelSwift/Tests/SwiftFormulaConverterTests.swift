@@ -16,8 +16,9 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
 
     // MARK: - Helpers
 
-    private func makeConverter() throws -> SwiftFormulaConverter {
-        try SwiftFormulaConverter(thisNode: NodeRecord(id: 1, kind: SwiftFormulaConverter.kind))
+    private func makeConverter(root: String? = nil) throws -> SwiftFormulaConverter {
+        try SwiftFormulaConverter(thisNode: NodeRecord(id: 1, kind: SwiftFormulaConverter.kind,
+                                                       properties: root.map { [SwiftFormulaConverter.rootProperty: $0] } ?? [:]))
     }
 
     /// The converter asks for every compilable target's folder as a tree before generating
@@ -62,7 +63,9 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
                          contentRoots: [String: DataObjectHash] = [:],
                          wholeContentRoots: [String: DataObjectHash] = [:],
                          linkerSettings: String? = nil,
-                         supplyTargetFolders: Bool = true) throws -> ProcessOutput {
+                         supplyTargetFolders: Bool = true,
+                         root: String? = nil,
+                         crates: [String: String] = [:]) throws -> ProcessOutput {
         let manifest = FolderManifest(baseFolderPath: packageFolder, entries: folderContents[packageFolder] ?? [])
         var externalValues = [String: NodeValue]()
         for (path, externalJSON) in externalManifests {
@@ -78,6 +81,11 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
                 : [:],
             SwiftFormulaConverter.dependencyLocks:        [:],
             SwiftFormulaConverter.dependencyContentRoots: [:],
+            // Every package's `semel.rust`, from `crates` or as a file nobody pushed (B-172).
+            SwiftFormulaConverter.crateDeclarations: try Dictionary(uniqueKeysWithValues: ([packageFolder] + externalManifests.keys).map {
+                let path = "\($0)/\(RustCrateDeclaration.fileName)"
+                return (path, try crates[path].map { .value(try $0.intern()) } ?? NodeValue.noValue(reason: .initializing))
+            }),
         ]
         // Every tree the converter asks for holding binary targets' artifacts (B-77) is
         // answered from `folderContents`, or as empty. Every vendored package's lock (B-06)
@@ -85,7 +93,7 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
         // of each package whose lock is there, from `contentRoots`. The linker's settings,
         // asked for when a linker setting is conditional on a platform (B-55), from
         // `linkerSettings`, and left unanswered without it.
-        let converter = try makeConverter()
+        let converter = try makeConverter(root: root)
         for _ in 0..<8 {
             let output = try converter.process(input: ProcessInput(inputValues: inputValues))
             func asked(_ port: String) -> [String] {
@@ -96,11 +104,18 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
             let wholeRoots    = asked(SwiftFormulaConverter.dependencyWholeContentRoots)
             let linkerConfigs = linkerSettings == nil ? [] : asked(SwiftFormulaConverter.linkerConfiguration)
             let binaryFolders = asked(SwiftFormulaConverter.binaryArtifactFolders)
+            let declarations  = asked(SwiftFormulaConverter.crateDeclarations)
             let parents       = asked(SwiftFormulaConverter.targetFolderParents)
             let targetFolders = supplyTargetFolders ? asked(SwiftFormulaConverter.targetFolders) : []
             guard !lockFiles.isEmpty || !lockedFolders.isEmpty || !wholeRoots.isEmpty || !linkerConfigs.isEmpty
-                    || !binaryFolders.isEmpty || !parents.isEmpty || !targetFolders.isEmpty else {
+                    || !binaryFolders.isEmpty || !parents.isEmpty || !targetFolders.isEmpty || !declarations.isEmpty else {
                 return output
+            }
+            // A package's `semel.rust` from `crates` by its path, or as a file nobody pushed
+            // (B-172).
+            for declaration in declarations {
+                inputValues[SwiftFormulaConverter.crateDeclarations, default: [:]][declaration] =
+                    try crates[declaration].map { .value(try $0.intern()) } ?? .noValue(reason: .initializing)
             }
             // A target folder found somewhere other than `Sources/<Target>`, from
             // `folderContents`.
@@ -387,8 +402,8 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
             }
             """)
 
-        XCTAssertTrue(result.contains("'Alpha.o': compilerAlpha().object"), "missing Alpha, got:\n\(result)")
-        XCTAssertTrue(result.contains("'Beta.o': compilerBeta().object"),   "missing Beta, got:\n\(result)")
+        XCTAssertTrue(result.contains("'Alpha': compilerAlpha().objects"), "missing Alpha, got:\n\(result)")
+        XCTAssertTrue(result.contains("'Beta': compilerBeta().objects"),   "missing Beta, got:\n\(result)")
         XCTAssertFalse(result.contains("SysLib.o"), "a system library has no object file, got:\n\(result)")
     }
 
@@ -413,8 +428,8 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
         XCTAssertTrue(result.contains("func modules_Multi_Kit() =\n    TreeMerger(input: [\n        'swift': TreeBuilder(input: ["), "got:\n\(result)")
         XCTAssertTrue(result.contains("'Alpha.swiftmodule': compilerAlpha().swiftmodule"), "got:\n\(result)")
         XCTAssertTrue(result.contains("'Beta.swiftmodule': compilerBeta().swiftmodule"), "got:\n\(result)")
-        XCTAssertTrue(result.contains("func objects_Multi_Kit() =\n    TreeBuilder(input: ["), "got:\n\(result)")
-        XCTAssertTrue(result.contains("'Beta.o': compilerBeta().object"), "got:\n\(result)")
+        XCTAssertTrue(result.contains("func objects_Multi_Kit() =\n    TreeMerger(input: [\n        'objects': TreeBuilder(input: []).files,\n"), "got:\n\(result)")
+        XCTAssertTrue(result.contains("'Beta': TreeMerger(under: 'Beta', input: ['objects': compilerBeta().objects]).files"), "got:\n\(result)")
         XCTAssertEqual(FormulaIdentifier.modulesFunc(forProduct: "Multi-Kit"), "modules_Multi_Kit")
     }
 
@@ -765,8 +780,8 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
         let result = try rootFormula()
 
         XCTAssertTrue(result.contains("product 'semel' ="), "got:\n\(result)")
-        XCTAssertTrue(result.contains("'semel.o': compilersemel().object"), "got:\n\(result)")
-        XCTAssertTrue(result.contains("'SemelCLI.o': compilerSemelCLI().object"), "got:\n\(result)")
+        XCTAssertTrue(result.contains("'semel': compilersemel().objects"), "got:\n\(result)")
+        XCTAssertTrue(result.contains("'SemelCLI': compilerSemelCLI().objects"), "got:\n\(result)")
     }
 
     /// The executable's folder also holds SemelCLI's sources and the XCTest target,
@@ -1313,11 +1328,65 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
         let linker = try productBlock("Updater", in: formula)
         XCTAssertTrue(linker.contains("frameworksRunpath: '@loader_path'"), linker)
         XCTAssertTrue(linker.contains("frameworkTrees: ['Updater': frameworks_Updater().files]"), linker)
-        XCTAssertTrue(linker.contains("objectTrees: [\n            'Sparkle': sliceSparkle().libraries\n        ]"), linker)
+        XCTAssertTrue(linker.contains("objectTrees: [\n            'Updater': compilerUpdater().objects,\n            'Sparkle': sliceSparkle().libraries\n        ]"), linker)
     }
 
     /// A binary target no product reaches is not needed: the formula is made, and nothing
     /// is compiled from it.
+    /// A binary target the package's `semel.rust` declares a crate is built by cargo in
+    /// the slice selector's place, no artifact looked for, and the bindings it generates
+    /// are compiled into the target whose folder holds `swiftBindings`, which leaves out
+    /// what a script put there (B-172).
+    func test_aBinaryTargetDeclaredACrateIsBuiltByCargoAndItsBindingsCompiled() throws {
+        let olm = #"{"name": "Olm", "type": "regular", "path": "Sources/Olm", "dependencies": [{"byName": ["Sparkle", null]}]}"#
+        let json = sparkle(targets: [olm, localBinaryTarget],
+                           products: #"{"name": "Olm", "targets": ["Olm"], "type": {"library": ["automatic"]}}"#)
+        let declaration = """
+            // The crate behind Sparkle's binary target.
+            binaryTarget=Sparkle
+            crate=rust
+            sources=Cargo.toml,Cargo.lock,src/
+            library=sparkle_olm
+            bindgen=uniffi-bindgen
+            bindgenFeatures=bindgen
+            swiftBindings=Sources/Olm/Generated
+            """
+
+        let output = try convert(json: json, crates: ["input:/pkg/semel.rust": declaration])
+        let formula = try XCTUnwrap(output.outputValues[SwiftFormulaConverter.formulaOutput]).expectValue().resolveAsString()
+
+        XCTAssertEqual(output.inputWireSpecs[SwiftFormulaConverter.binaryArtifactFolders] ?? [:], [:], "no artifact is looked for")
+        let slice = try funcDefinition("sliceSparkle", in: formula)
+        XCTAssertTrue(slice.hasPrefix("func sliceSparkle() =\n    CargoLibrary(\n    crateFolder: 'input:/pkg/rust',\n"
+                                      + "    vendorFolder: 'input:/pkg/Dependencies/Cargo',\n"), slice)
+        XCTAssertTrue(slice.contains("ConfigFilter(prefix: 'rust.cargo'"), slice)
+        XCTAssertTrue(slice.contains("SettingsLiteral(library: 'sparkle_olm')"), slice)
+        XCTAssertTrue(slice.contains("    platform: ['config': ConfigFilter(prefix: 'swift.linker'"), slice)
+        XCTAssertTrue(slice.contains("        'input:/pkg/rust/Cargo.toml': StaticFile(path: 'input:/pkg/rust/Cargo.toml').output,\n"), slice)
+        XCTAssertTrue(slice.contains("        {f: 'input:/pkg/rust/src/**'} \"%%f%%\": StaticFile(path: f).output\n"), slice)
+        XCTAssertTrue(slice.contains("        {f: 'input:/pkg/Dependencies/Cargo/**'} \"%%f%%\": StaticFile(path: f).output\n"), slice)
+        XCTAssertTrue(slice.hasSuffix("    headers: ['headers': bindingsSparkle().headers]\n    )"), slice)
+        let bindings = try funcDefinition("bindingsSparkle", in: formula)
+        XCTAssertTrue(bindings.contains("UniffiBindgen("), bindings)
+        XCTAssertTrue(bindings.contains("SettingsLiteral(bindgen: 'uniffi-bindgen', features: 'bindgen', library: 'sparkle_olm')"), bindings)
+
+        let compiler = try funcDefinition("compilerOlm", in: formula)
+        XCTAssertTrue(compiler.contains("extraSourceFiles: [\n            'sparkle_olm.swift': bindingsSparkle().swift\n    ]"), compiler)
+        XCTAssertTrue(compiler.contains("excludedPaths: 'Generated'"), compiler)
+        XCTAssertTrue(compiler.contains("'Sparkle': TreeMerger(under: 'Sparkle', input: ['headers': sliceSparkle().headers]).files"), compiler)
+    }
+
+    /// The declaration's own form: a folder by its trailing slash; what it must say, said.
+    func test_aCrateDeclarationReadsItsSourcesAndNamesWhatItLacks() throws {
+        let read = try RustCrateDeclaration(text: "binaryTarget=T\ncrate=./rust/\nsources=Cargo.toml, src/\nlibrary=t")
+        XCTAssertEqual(read.crate, "rust")
+        XCTAssertEqual(read.sources, [.init(path: "Cargo.toml", isFolder: false), .init(path: "src", isFolder: true)])
+        XCTAssertNil(read.bindgen)
+        XCTAssertThrowsError(try RustCrateDeclaration(text: "binaryTarget=T\n// crate=rust\nlibrary=t")) { error in
+            XCTAssertEqual(error as? RustCrateDeclaration.Invalid, .init(missing: ["crate", "sources"]))
+        }
+    }
+
     func test_aBinaryTargetNoProductReachesIsLeftOut() throws {
         let json = sparkle(targets: [#"{"name": "Updater", "type": "regular", "path": "Sources/Updater", "dependencies": []}"#,
                                      localBinaryTarget],
@@ -1789,9 +1858,9 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
         XCTAssertTrue(executable.contains("SwiftLinker("), "got:\n\(executable)")
         XCTAssertTrue(executable.contains("linkage: 'executable'"), "got:\n\(executable)")
         XCTAssertTrue(executable.contains("outputName: 'StringifyMacros'"), "got:\n\(executable)")
-        for object in ["'StringifyMacros.o': compilerStringifyMacros().object", "'SwiftSyntax.o': compilerSwiftSyntax().object",
-                       "'SwiftSyntaxMacros.o': compilerSwiftSyntaxMacros().object",
-                       "'SwiftCompilerPlugin.o': compilerSwiftCompilerPlugin().object",
+        for object in ["'StringifyMacros': compilerStringifyMacros().objects", "'SwiftSyntax': compilerSwiftSyntax().objects",
+                       "'SwiftSyntaxMacros': compilerSwiftSyntaxMacros().objects",
+                       "'SwiftCompilerPlugin': compilerSwiftCompilerPlugin().objects",
                        "{f: 'input:/repo/swift-syntax/Sources/_SwiftSyntaxCShims/**/*.c'} \"%%f%%.o\": ClangCompiler("] {
             XCTAssertTrue(executable.contains(object), "\(object) is linked into the macro, got:\n\(executable)")
         }
@@ -1833,8 +1902,8 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
         let result = try macroFormula()
 
         let product = try productBlock("App", in: result)
-        XCTAssertTrue(product.contains("'App.o': compilerApp().object"), "got:\n\(product)")
-        XCTAssertTrue(product.contains("'Stringify.o': compilerStringify().object"), "got:\n\(product)")
+        XCTAssertTrue(product.contains("'App': compilerApp().objects"), "got:\n\(product)")
+        XCTAssertTrue(product.contains("'Stringify': compilerStringify().objects"), "got:\n\(product)")
         for absent in ["StringifyMacros.o", "SwiftSyntax", "ClangCompiler("] {
             XCTAssertFalse(product.contains(absent), "\(absent) is the macro's, got:\n\(product)")
         }
@@ -1962,6 +2031,59 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
 
         XCTAssertEqual(try externalSpecs(output).keys.sorted(), ["input:/repo/RC/Dependencies/swift-cmark"])
     }
+
+    /// Of a package depended on, what its products reach names the packages to wait for:
+    /// Firebase's `SharedTestUtilities` is a regular target that uses OCMock, no product
+    /// holds it, and SwiftPM never fetches OCMock for an app linking Crashlytics. Whether
+    /// Firebase is vendored and converted on its own — as an Xcode project converts each
+    /// package it links — or reached from the package converted, the build does not wait
+    /// for OCMock. A package converted for itself still counts every target.
+    func test_doesNotWaitForWhatOnlyADependencysTargetNoProductReachesUses() throws {
+        let ocmock = """
+            {"sourceControl": [{"identity": "ocmock", "location": {"remote": [{"urlString": "https://github.com/erikdoe/ocmock.git"}]}}]}
+            """
+        let nanopb = """
+            {"sourceControl": [{"identity": "nanopb", "location": {"remote": [{"urlString": "https://github.com/firebase/nanopb.git"}]}}]}
+            """
+        let firebase = """
+            {
+              "name": "Firebase",
+              "dependencies": [\(nanopb), \(ocmock)],
+              "products": [{"name": "FirebaseCrashlytics", "targets": ["FirebaseCrashlytics"], "type": {"library": ["automatic"]}}],
+              "targets": [
+                {"name": "FirebaseCrashlytics", "type": "regular", "path": "Crashlytics",
+                 "dependencies": [{"byName": ["FirebaseCore", null]}]},
+                {"name": "FirebaseCore", "type": "regular", "path": "FirebaseCore",
+                 "dependencies": [{"product": ["nanopb", "nanopb", null, null]}]},
+                {"name": "SharedTestUtilities", "type": "regular", "path": "SharedTestUtilities",
+                 "dependencies": [{"product": ["OCMock", "ocmock", null, null]}]}
+              ]
+            }
+            """
+        let converted = try convert(packageFolder: "input:/repo/Dependencies/firebase-ios-sdk", json: firebase,
+                                    root: "input:/repo")
+
+        XCTAssertEqual(try externalSpecs(converted).keys.sorted(), ["input:/repo/Dependencies/nanopb"])
+
+        let ownPackage = try convert(packageFolder: "input:/repo/Firebase", json: firebase)
+        XCTAssertEqual(try externalSpecs(ownPackage).keys.sorted(),
+                       ["input:/repo/Firebase/Dependencies/nanopb", "input:/repo/Firebase/Dependencies/ocmock"],
+                       "a package converted for itself builds every target, as SwiftPM builds a root package's")
+
+        let app = try convert(packageFolder: "input:/repo/App", json: """
+            {
+              "name": "App",
+              "dependencies": [{"sourceControl": [{"identity": "firebase-ios-sdk", "location": {"remote": [{"urlString": "https://github.com/firebase/firebase-ios-sdk"}]}}]}],
+              "products": [{"name": "App", "targets": ["App"], "type": {"library": ["automatic"]}}],
+              "targets": [{"name": "App", "type": "regular", "path": "Sources/App",
+                           "dependencies": [{"product": ["FirebaseCrashlytics", "firebase-ios-sdk", null, null]}]}]
+            }
+            """, externalManifests: ["input:/repo/App/Dependencies/firebase-ios-sdk": firebase])
+
+        XCTAssertEqual(try externalSpecs(app).keys.sorted(),
+                       ["input:/repo/App/Dependencies/firebase-ios-sdk", "input:/repo/App/Dependencies/nanopb"])
+    }
+
 
     /// A `byName` that names no local target could be a product of any dependency, so
     /// nothing can be dropped: a wait the user can see beats a compile failure that
@@ -2190,6 +2312,8 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
                     case FileSystemNodes.folderSubtreeManifestPort:
                         inputValues[port, default: [:]][key] =
                             .value(try FolderSubtreeManifest.folding(at: key, listings: listings).toJSON().intern())
+                    case _ where key.hasSuffix("/\(RustCrateDeclaration.fileName)"):
+                        inputValues[port, default: [:]][key] = .noValue(reason: .initializing)
                     default:
                         // The package's manifest, read by its reader.
                         inputValues[port, default: [:]][key] = .value(try json.intern())
@@ -2242,7 +2366,7 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
         XCTAssertTrue(product.contains("{f: 'input:/pkg/src/**/*.c'} \"%%f%%.o\": ClangCompiler("), "got:\n\(product)")
         XCTAssertTrue(product.contains("preprocessCLib(path: f)"), "got:\n\(product)")
         XCTAssertTrue(product.contains("ConfigFilter(prefix: 'clang.compiler'"), "got:\n\(product)")
-        XCTAssertTrue(product.contains("'App.o': compilerApp().object"), "the Swift objects still link, got:\n\(product)")
+        XCTAssertTrue(product.contains("'App': compilerApp().objects"), "the Swift objects still link, got:\n\(product)")
     }
 
     /// `prepare` writes a config block for each namespace the converter declares and no
@@ -2463,7 +2587,7 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
         XCTAssertTrue(try funcDefinition("compilerCore", in: result).contains("objectiveCHeaderName: 'Core-Swift.h'"), result)
         XCTAssertFalse(try funcDefinition("compilerApp", in: result).contains("objectiveCHeaderName"), result)
         let product = try productBlock("App", in: result)
-        XCTAssertTrue(product.contains("'Core.o': compilerCore().object"), product)
+        XCTAssertTrue(product.contains("'Core': compilerCore().objects"), product)
         let interface = "TreeBuilder(input: ['Core-Swift.h': compilerCore().objectiveCHeader, "
                       + "'module.modulemap': ModuleMapWriter(moduleName: 'Core', umbrellaHeader: 'Core-Swift.h').output]).files"
         let preprocessor = try XCTUnwrap(result.components(separatedBy: "\n\n").first { $0.hasPrefix("func preprocessCLib(path)") })

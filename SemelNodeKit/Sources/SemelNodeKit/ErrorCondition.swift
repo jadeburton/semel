@@ -300,6 +300,14 @@ public enum ErrorCondition: Codable, Hashable, Sendable, Error, ErrorConditionCo
     /// not read as ibtool's did (B-154): the file, in the compiled document's tree.
     case nibNotCanonical(file: String, problem: NibProblem)
 
+    // MARK: - Rust
+
+    /// A file wired to a node that lays a folder out, from outside that folder: a crate's
+    /// file keyed by a path not below the crate (B-172).
+    case wireOutsideFolder(port: String, wire: String, folder: String)
+    /// A build for an Apple target triple that no Rust target compiles for.
+    case noRustTarget(appleTarget: String)
+
     // MARK: - Everything else
 
     /// An error of a type that names no condition: its type and its own description. The

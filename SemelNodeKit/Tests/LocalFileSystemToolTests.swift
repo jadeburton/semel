@@ -80,6 +80,37 @@ final class LocalFileSystemToolTests: XCTestCase {
         XCTAssertTrue(result.infoOutput.contains("declared=[yes]"), "got: \(result.infoOutput)")
     }
 
+    /// An argument names the sandbox through a stable alias, a link the node names, which
+    /// leads to the folder the tool runs in for the run and is gone after it (B-172).
+    func test_anArgumentNamesTheSandboxThroughAStableAlias() throws {
+        let name = "test-alias-\(UUID().uuidString)"
+        let result = try LocalFileSystemTool(localPath: "/bin/sh")
+            .execute(arguments: ["-c", "echo \"alias=[$0]\"; cd \"$0\" && echo \"leads=[$(pwd -P)]\"; echo \"key=[$\(ToolSandbox.stableAliasNameKey)]\"",
+                                 ToolSandbox.stableAliasToken],
+                     environment: [ToolSandbox.stableAliasNameKey: name],
+                     inputFiles: [],
+                     expectedOutputFileNames: [])
+
+        let link = ToolSandbox.stableAliasFolder.appendingPathComponent(name).path
+        XCTAssertTrue(result.infoOutput.contains("alias=[\(link)]"), "got: \(result.infoOutput)")
+        XCTAssertTrue(result.infoOutput.contains("leads=[\(result.resolvedSandboxPath)]"), "got: \(result.infoOutput)")
+        XCTAssertTrue(result.infoOutput.contains("key=[]"), "the name is the runner's, not the tool's: \(result.infoOutput)")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: link), "the alias goes with the run")
+    }
+
+    /// A declared value names the sandbox by its token, which the tool sees as the folder it
+    /// runs in: what a node tells rustc to remap to `/semel` (B-172).
+    func test_aDeclaredValueNamesTheSandboxByItsToken() throws {
+        let result = try LocalFileSystemTool(localPath: "/bin/sh")
+            .execute(arguments: ["-c", "echo \"remap=[$SEMEL_REMAP]\""],
+                     environment: ["SEMEL_REMAP": "--remap-path-prefix=\(ToolSandbox.realRootToken)=/semel"],
+                     inputFiles: [],
+                     expectedOutputFileNames: [])
+
+        XCTAssertTrue(result.infoOutput.contains("remap=[--remap-path-prefix=\(result.resolvedSandboxPath)=/semel]"),
+                      "got: \(result.infoOutput)")
+    }
+
     /// B-157. A shim in `/usr/bin` a tool runs — flex's `m4`, the `xcrun` SwiftPM asks for
     /// an SDK — resolves through `DEVELOPER_DIR` before `xcode-select`, so a tool is given
     /// the developer folder its toolchain was discovered in and reaches that Xcode's tools.

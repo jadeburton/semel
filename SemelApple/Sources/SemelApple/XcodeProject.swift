@@ -93,6 +93,19 @@ struct XcodeProject {
         let targetName: String
     }
 
+    /// A run-script phase (B-172): its script, the shell it names, the paths it declares, and
+    /// whether it runs once the bundle is assembled — after the sources and resources
+    /// phases, as Sparky's copy of its Firebase configuration does — or before them, where a
+    /// script generates sources, which no phase here runs.
+    struct ScriptPhase: Equatable {
+        let name: String
+        let script: String
+        let shellPath: String
+        let inputPaths: [String]
+        let outputPaths: [String]
+        let runsOnTheBundle: Bool
+    }
+
     /// A product of the project's own targets a copy-files phase copies, and where.
     struct ProductCopy: Equatable {
         let fileName: String
@@ -318,6 +331,8 @@ struct XcodeProject {
         /// (`dstSubfolderSpec = 6`): for a framework, in `Versions/<version>`. Relative to the
         /// project's folder.
         var executableCopies: [String] = []
+        /// The run-script phases, in phase order (B-172).
+        var scriptPhases: [ScriptPhase] = []
         /// Products of the project's own targets a copy-files phase copies — Sequel Ace's
         /// `SequelAceTunnelAssistant` tool, beside its executable — by file name (B-77
         /// item 4).
@@ -329,6 +344,9 @@ struct XcodeProject {
         /// `SPMySQL.framework` and imports its headers, which Xcode finds in the products
         /// folder every target searches (B-77 item 4).
         var referencedTargetDependencies: [ReferencedTarget] = []
+        /// This project's own targets this target depends on, by name: a unit-test bundle's
+        /// host application among them (B-172).
+        var targetDependencies: [String] = []
         /// Product file names the copy-files phase embeds under `PlugIns`.
         let embeddedExtensions: [String]
         /// File references in the resources phase, relative to the project folder, each
@@ -402,6 +420,9 @@ struct XcodeProject {
         /// A command-line tool: an executable with no bundle around it, which an app may
         /// copy beside its own executable (B-77 item 4).
         var isTool: Bool { productType == "com.apple.product-type.tool" }
+        /// A unit-test bundle, `SparkyTests.xctest`: loaded into its host application, which
+        /// its `TEST_HOST` names, and run by XCTest (B-172).
+        var isUnitTestBundle: Bool { productType == "com.apple.product-type.bundle.unit-test" }
 
         func configuration(named name: String) -> BuildConfiguration? {
             configurations.first { $0.name == name }
@@ -458,10 +479,16 @@ struct XcodeProject {
 
     /// The targets one build of `application` builds: the application, and the extensions
     /// it embeds, in the order it lists them.
-    func bundleTargets(of application: Target) -> [Target] {
+    func bundleTargets(of application: Target, includingTests: Bool = false) -> [Target] {
         [application] + application.embeddedExtensions.compactMap { name in
             targets.first { $0.productFileName == name && $0.isExtension }
-        }
+        } + (includingTests ? unitTestBundles(hostedBy: application) : [])
+    }
+
+    /// The unit-test bundles that depend on `application`, which hosts them: Xcode builds
+    /// each into the application's `PlugIns/` (B-172).
+    func unitTestBundles(hostedBy application: Target) -> [Target] {
+        targets.filter { $0.isUnitTestBundle && $0.targetDependencies.contains(application.name) }
     }
 
     // MARK: - Which application a build is for (B-77)
@@ -718,6 +745,9 @@ struct XcodeProject {
         /// relative path is relative to.
         let parentOf: [String: String]
 
+        /// The project's main group, the root every `<group>` path is under.
+        let mainGroupID: String?
+
         /// The repository of each product some product dependency of the project names
         /// with its remote package, by product name — only where one repository does.
         let remoteRepositoryByProduct: [String: String]
@@ -739,6 +769,7 @@ struct XcodeProject {
                 repositoriesByProduct[product, default: []].insert(url)
             }
             self.parentOf = parentOf
+            self.mainGroupID = objects.values.first { $0["isa"] as? String == "PBXProject" }?["mainGroup"] as? String
             self.remoteRepositoryByProduct = repositoriesByProduct.compactMapValues { $0.count == 1 ? $0.first : nil }
         }
 
@@ -776,12 +807,17 @@ struct XcodeProject {
         /// way Xcode resolves it: its own `path` under each parent group's, up to the main
         /// group — or up to a level whose `sourceTree` is the source root, which stands
         /// on its own. Nil for a reference outside the tree: a product, an SDK framework,
-        /// an absolute path. A group named for the reader with `path = .` adds nothing.
+        /// an absolute path. A group named for the reader with `path = .` adds nothing, and
+        /// so does a group no other group holds: Xcode reads what it holds from the
+        /// project's folder, whatever its `path` says. XcodeGen writes one for an xcconfig
+        /// file beside the project (`configFiles`), named and pathed for the folder it was
+        /// generated in, which a clone elsewhere does not have.
         func path(of id: String) -> String? {
             var components: [String] = []
             var current: String? = id
             while let currentID = current, let object = objects[currentID] {
-                if let path = object["path"] as? String, !path.isEmpty, path != "." {
+                let isDetachedGroup = currentID != id && currentID != mainGroupID && parentOf[currentID] == nil
+                if let path = object["path"] as? String, !path.isEmpty, path != ".", !isDetachedGroup {
                     components.insert(path, at: 0)
                 }
                 switch object["sourceTree"] as? String ?? "<group>" {
@@ -953,6 +989,9 @@ struct XcodeProject {
             var privateHeaders: [String] = []
             var sourceFiles: [BuildFile] = []
             var resourceFiles: [BuildFile] = []
+            var scriptPhases: [ScriptPhase] = []
+            // A script after the sources or the resources phase runs on the bundle they made.
+            var bundleIsBuilt = false
             for phaseID in target["buildPhases"] as? [String] ?? [] {
                 guard let phase = object(phaseID), let isa = phase["isa"] as? String else {
                     continue
@@ -1026,12 +1065,22 @@ struct XcodeProject {
                         default:            break
                         }
                     }
+                case "PBXShellScriptBuildPhase":
+                    scriptPhases.append(ScriptPhase(name: phase["name"] as? String ?? "Run Script",
+                                                    script: phase["shellScript"] as? String ?? "",
+                                                    shellPath: phase["shellPath"] as? String ?? "/bin/sh",
+                                                    inputPaths: phase["inputPaths"] as? [String] ?? [],
+                                                    outputPaths: phase["outputPaths"] as? [String] ?? [],
+                                                    runsOnTheBundle: bundleIsBuilt))
+                    continue
                 case "PBXSourcesBuildPhase":
                     // A target that lists its files rather than owning a folder (B-77):
                     // each resolved through its groups to a path under the project.
                     sourceFiles += listed
+                    bundleIsBuilt = true
                 case "PBXResourcesBuildPhase":
                     resourceFiles += listed
+                    bundleIsBuilt = true
                 default:
                     break
                 }
@@ -1074,7 +1123,11 @@ struct XcodeProject {
             built.executableCopies = executableCopies
             built.copiedProducts = copiedProducts.sorted()
             built.productCopies = productCopies
+            built.scriptPhases = scriptPhases
             built.referencedTargetDependencies = (target["dependencies"] as? [String] ?? []).compactMap { referencedTarget(ofDependency: $0) }
+            built.targetDependencies = (target["dependencies"] as? [String] ?? []).compactMap { dependencyID -> String? in
+                object(object(dependencyID)?["target"] as? String)?["name"] as? String
+            }.sorted()
             built.publicHeaders = publicHeaders.sorted()
             built.privateHeaders = privateHeaders.sorted()
             // A plugin is a target dependency on a product Xcode names `plugin:<name>`.

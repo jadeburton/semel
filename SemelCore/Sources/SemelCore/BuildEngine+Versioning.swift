@@ -87,6 +87,61 @@ extension BuildEngine {
         try database.metadata.upsert(key: Self.semelVersionKey, value: Semel.version)
     }
 
+    static let implementationVersionsKey = "implementationVersions"
+
+    /// Every registered node type's kind and `implementationVersion`, one `kind=version`
+    /// line each, by kind: what the graph's nodes were computed by.
+    static func implementationVersionsText() -> String {
+        TypeRegistry.registeredTypes.compactMap { $0 as? Node.Type }
+            .map { ($0.kind, $0.implementationVersion) }
+            .sorted { $0.0 < $1.0 }
+            .map { "\($0.0)=\($0.1)" }
+            .joined(separator: "\n")
+    }
+
+    /// Reschedules every node whose type's `implementationVersion` is not the one the graph
+    /// recorded, after recording this Semel's. A version bump changes the key, and a key
+    /// prevents a wrong reuse but schedules nothing: within one Semel release a node
+    /// settled by the older code kept its output until `nudge` (B-172). Each such node's
+    /// outputs are pending, so what reads them waits, and it runs again; what it then
+    /// publishes reaches the nodes downstream as any change does. A graph that recorded no
+    /// versions is stamped: what computed it is not known, and a release's `reset` already
+    /// covers a release.
+    func rescheduleNodesOfChangedTypes() throws {
+        let current = Self.implementationVersionsText()
+        let recorded = try database.metadata.select(key: Self.implementationVersionsKey)
+        guard recorded != current else {
+            return
+        }
+        if let recorded {
+            var before: [UInt: String] = [:]
+            for line in recorded.split(separator: "\n") {
+                let parts = line.split(separator: "=", maxSplits: 1).map(String.init)
+                if parts.count == 2, let kind = UInt(parts[0]) {
+                    before[kind] = parts[1]
+                }
+            }
+            // A plain loop: a key path over the node metatypes stops SILGen (Swift 6.4.2).
+            var changed = Set<UInt>()
+            for registered in TypeRegistry.registeredTypes {
+                guard let nodeType = registered as? Node.Type,
+                      before[nodeType.kind] != String(nodeType.implementationVersion) else {
+                    continue
+                }
+                changed.insert(nodeType.kind)
+            }
+            // A node with no inputs computes nothing, so has nothing to compute again.
+            for nodeRecord in try database.node.selectAll() where changed.contains(nodeRecord.kind) {
+                guard let node = try? nodeRecord.makeNode(), type(of: node).descriptor.hasInputs else {
+                    continue
+                }
+                try nodeRecord.writePendingToAllOutputsOfNode()
+                try nodeRecord.setScheduled(true)
+            }
+        }
+        try database.metadata.upsert(key: Self.implementationVersionsKey, value: current)
+    }
+
     /// Deletes every wire the rebuild preserved into a port its node's type no longer
     /// declares. `reset()` keeps `ProjectFinder` with its wires, and a release that gives
     /// the finder other ports — its two folder ports became one tree (B-135) — leaves the

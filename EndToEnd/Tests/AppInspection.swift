@@ -64,4 +64,34 @@ enum AppInspection {
         }
         return text
     }
+
+    /// Runs an app bundle's executable to completion, returning what it printed on its
+    /// standard output. What the app says is all a check compares: launched from a bundle,
+    /// the system writes its own complaints to the app's standard error — a sandbox
+    /// extension it could not issue for a bundle reached through a link such as `/tmp` —
+    /// which are not the app's. Standard error is kept for the failure a non-zero status
+    /// reports.
+    static func standardOutput(ofRunning executable: URL) throws -> String {
+        let process = Process()
+        let output = Pipe()
+        let errorsFile = FileManager.default.temporaryDirectory.appendingPathComponent("semel-app-stderr-\(UUID().uuidString)")
+        guard FileManager.default.createFile(atPath: errorsFile.path, contents: nil) else {
+            throw EndToEndFailure(step: "run the app", message: "could not create \(errorsFile.path)")
+        }
+        defer { try? FileManager.default.removeItem(at: errorsFile) }
+        let errors = try FileHandle(forWritingTo: errorsFile)
+        defer { try? errors.close() }
+        process.executableURL = executable
+        process.standardOutput = output
+        process.standardError = errors
+        try process.run()
+        let outputData = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        let errorText = String(decoding: (try? Data(contentsOf: errorsFile)) ?? Data(), as: UTF8.self)
+        guard process.terminationStatus == 0 else {
+            throw EndToEndFailure(step: "run the app",
+                                  message: "\(executable.path) exited \(process.terminationStatus):\n\(errorText)")
+        }
+        return String(decoding: outputData, as: UTF8.self)
+    }
 }
