@@ -64,7 +64,8 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
                          wholeContentRoots: [String: DataObjectHash] = [:],
                          linkerSettings: String? = nil,
                          supplyTargetFolders: Bool = true,
-                         root: String? = nil) throws -> ProcessOutput {
+                         root: String? = nil,
+                         crates: [String: String] = [:]) throws -> ProcessOutput {
         let manifest = FolderManifest(baseFolderPath: packageFolder, entries: folderContents[packageFolder] ?? [])
         var externalValues = [String: NodeValue]()
         for (path, externalJSON) in externalManifests {
@@ -80,6 +81,11 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
                 : [:],
             SwiftFormulaConverter.dependencyLocks:        [:],
             SwiftFormulaConverter.dependencyContentRoots: [:],
+            // Every package's `semel.rust`, from `crates` or as a file nobody pushed (B-172).
+            SwiftFormulaConverter.crateDeclarations: try Dictionary(uniqueKeysWithValues: ([packageFolder] + externalManifests.keys).map {
+                let path = "\($0)/\(RustCrateDeclaration.fileName)"
+                return (path, try crates[path].map { .value(try $0.intern()) } ?? NodeValue.noValue(reason: .initializing))
+            }),
         ]
         // Every tree the converter asks for holding binary targets' artifacts (B-77) is
         // answered from `folderContents`, or as empty. Every vendored package's lock (B-06)
@@ -98,11 +104,18 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
             let wholeRoots    = asked(SwiftFormulaConverter.dependencyWholeContentRoots)
             let linkerConfigs = linkerSettings == nil ? [] : asked(SwiftFormulaConverter.linkerConfiguration)
             let binaryFolders = asked(SwiftFormulaConverter.binaryArtifactFolders)
+            let declarations  = asked(SwiftFormulaConverter.crateDeclarations)
             let parents       = asked(SwiftFormulaConverter.targetFolderParents)
             let targetFolders = supplyTargetFolders ? asked(SwiftFormulaConverter.targetFolders) : []
             guard !lockFiles.isEmpty || !lockedFolders.isEmpty || !wholeRoots.isEmpty || !linkerConfigs.isEmpty
-                    || !binaryFolders.isEmpty || !parents.isEmpty || !targetFolders.isEmpty else {
+                    || !binaryFolders.isEmpty || !parents.isEmpty || !targetFolders.isEmpty || !declarations.isEmpty else {
                 return output
+            }
+            // A package's `semel.rust` from `crates` by its path, or as a file nobody pushed
+            // (B-172).
+            for declaration in declarations {
+                inputValues[SwiftFormulaConverter.crateDeclarations, default: [:]][declaration] =
+                    try crates[declaration].map { .value(try $0.intern()) } ?? .noValue(reason: .initializing)
             }
             // A target folder found somewhere other than `Sources/<Target>`, from
             // `folderContents`.
@@ -1320,6 +1333,60 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
 
     /// A binary target no product reaches is not needed: the formula is made, and nothing
     /// is compiled from it.
+    /// A binary target the package's `semel.rust` declares a crate is built by cargo in
+    /// the slice selector's place, no artifact looked for, and the bindings it generates
+    /// are compiled into the target whose folder holds `swiftBindings`, which leaves out
+    /// what a script put there (B-172).
+    func test_aBinaryTargetDeclaredACrateIsBuiltByCargoAndItsBindingsCompiled() throws {
+        let olm = #"{"name": "Olm", "type": "regular", "path": "Sources/Olm", "dependencies": [{"byName": ["Sparkle", null]}]}"#
+        let json = sparkle(targets: [olm, localBinaryTarget],
+                           products: #"{"name": "Olm", "targets": ["Olm"], "type": {"library": ["automatic"]}}"#)
+        let declaration = """
+            // The crate behind Sparkle's binary target.
+            binaryTarget=Sparkle
+            crate=rust
+            sources=Cargo.toml,Cargo.lock,src/
+            library=sparkle_olm
+            bindgen=uniffi-bindgen
+            bindgenFeatures=bindgen
+            swiftBindings=Sources/Olm/Generated
+            """
+
+        let output = try convert(json: json, crates: ["input:/pkg/semel.rust": declaration])
+        let formula = try XCTUnwrap(output.outputValues[SwiftFormulaConverter.formulaOutput]).expectValue().resolveAsString()
+
+        XCTAssertEqual(output.inputWireSpecs[SwiftFormulaConverter.binaryArtifactFolders] ?? [:], [:], "no artifact is looked for")
+        let slice = try funcDefinition("sliceSparkle", in: formula)
+        XCTAssertTrue(slice.hasPrefix("func sliceSparkle() =\n    CargoLibrary(\n    crateFolder: 'input:/pkg/rust',\n"
+                                      + "    vendorFolder: 'input:/pkg/Dependencies/Cargo',\n"), slice)
+        XCTAssertTrue(slice.contains("ConfigFilter(prefix: 'rust.cargo'"), slice)
+        XCTAssertTrue(slice.contains("SettingsLiteral(library: 'sparkle_olm')"), slice)
+        XCTAssertTrue(slice.contains("    platform: ['config': ConfigFilter(prefix: 'swift.linker'"), slice)
+        XCTAssertTrue(slice.contains("        'input:/pkg/rust/Cargo.toml': StaticFile(path: 'input:/pkg/rust/Cargo.toml').output,\n"), slice)
+        XCTAssertTrue(slice.contains("        {f: 'input:/pkg/rust/src/**'} \"%%f%%\": StaticFile(path: f).output\n"), slice)
+        XCTAssertTrue(slice.contains("        {f: 'input:/pkg/Dependencies/Cargo/**'} \"%%f%%\": StaticFile(path: f).output\n"), slice)
+        XCTAssertTrue(slice.hasSuffix("    headers: ['headers': bindingsSparkle().headers]\n    )"), slice)
+        let bindings = try funcDefinition("bindingsSparkle", in: formula)
+        XCTAssertTrue(bindings.contains("UniffiBindgen("), bindings)
+        XCTAssertTrue(bindings.contains("SettingsLiteral(bindgen: 'uniffi-bindgen', features: 'bindgen', library: 'sparkle_olm')"), bindings)
+
+        let compiler = try funcDefinition("compilerOlm", in: formula)
+        XCTAssertTrue(compiler.contains("extraSourceFiles: [\n            'sparkle_olm.swift': bindingsSparkle().swift\n    ]"), compiler)
+        XCTAssertTrue(compiler.contains("excludedPaths: 'Generated'"), compiler)
+        XCTAssertTrue(compiler.contains("'Sparkle': TreeMerger(under: 'Sparkle', input: ['headers': sliceSparkle().headers]).files"), compiler)
+    }
+
+    /// The declaration's own form: a folder by its trailing slash; what it must say, said.
+    func test_aCrateDeclarationReadsItsSourcesAndNamesWhatItLacks() throws {
+        let read = try RustCrateDeclaration(text: "binaryTarget=T\ncrate=./rust/\nsources=Cargo.toml, src/\nlibrary=t")
+        XCTAssertEqual(read.crate, "rust")
+        XCTAssertEqual(read.sources, [.init(path: "Cargo.toml", isFolder: false), .init(path: "src", isFolder: true)])
+        XCTAssertNil(read.bindgen)
+        XCTAssertThrowsError(try RustCrateDeclaration(text: "binaryTarget=T\n// crate=rust\nlibrary=t")) { error in
+            XCTAssertEqual(error as? RustCrateDeclaration.Invalid, .init(missing: ["crate", "sources"]))
+        }
+    }
+
     func test_aBinaryTargetNoProductReachesIsLeftOut() throws {
         let json = sparkle(targets: [#"{"name": "Updater", "type": "regular", "path": "Sources/Updater", "dependencies": []}"#,
                                      localBinaryTarget],
@@ -2245,6 +2312,8 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
                     case FileSystemNodes.folderSubtreeManifestPort:
                         inputValues[port, default: [:]][key] =
                             .value(try FolderSubtreeManifest.folding(at: key, listings: listings).toJSON().intern())
+                    case _ where key.hasSuffix("/\(RustCrateDeclaration.fileName)"):
+                        inputValues[port, default: [:]][key] = .noValue(reason: .initializing)
                     default:
                         // The package's manifest, read by its reader.
                         inputValues[port, default: [:]][key] = .value(try json.intern())

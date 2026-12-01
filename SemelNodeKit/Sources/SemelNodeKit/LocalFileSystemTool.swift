@@ -139,8 +139,10 @@ public class LocalFileSystemTool: ToolRunner {
             processEnvironment["DEVELOPER_DIR"] = developerDirectory
         }
 
+        // A value may name the sandbox by `ToolSandbox.realRootToken`, for a tool that can
+        // only be told to record `/semel` by naming the folder it would record instead.
         for (key, value) in environment {
-            processEnvironment[key] = value
+            processEnvironment[key] = value.replacingOccurrences(of: ToolSandbox.realRootToken, with: canonicalSandboxPath)
         }
 
         process.environment = processEnvironment

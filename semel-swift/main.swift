@@ -80,6 +80,12 @@ let folder = URL(fileURLWithPath: arguments[0], isDirectory: true)
 do {
     let report = try Preparation.run(folder: folder, platform: platform, application: applicationName,
                                      xcconfigSources: xcconfigSources)
+    for crate in report.crates {
+        print("Crate: \(crate.manifest.path) (declared by \(crate.package.lastPathComponent)/semel.rust)")
+    }
+    if let vendored = report.vendoredCrates {
+        print("Vendored crates: \(vendored.path)")
+    }
     for line in report.signing?.lines ?? [] {
         print(line)
     }

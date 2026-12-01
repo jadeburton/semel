@@ -4051,9 +4051,37 @@ Open:
 7. **A changed node version wakes nothing.** After a converter's `implementationVersion`
    moved, a graph already settled kept the older conversion's error until `nudge`: the
    key moved, but no node was scheduled to look it up.
-8. **The Rust library is prebuilt.** NearbyChat's `nearby_chat_olmFFI.xcframework` comes
-   from `scripts/build-apple.sh` (cargo for five targets, `lipo`, uniffi's bindings,
-   `xcodebuild -create-xcframework`) and is built from its sources by nothing in Semel.
+8. ~~**The Rust library is prebuilt.**~~ Done (2026-12-01). NearbyChat's
+   `nearby_chat_olmFFI.xcframework` and its Swift bindings came from
+   `scripts/build-apple.sh` (cargo for five targets, `lipo`, uniffi, `xcodebuild
+   -create-xcframework`); both are gitignored, so a clean checkout did not build. Now:
+   - A package says which binary target is a crate in a `semel.rust` beside its manifest,
+     in the config files' format (`RustCrateDeclaration`): the crate's folder, its
+     sources (a folder by a trailing `/`, so cargo's own `target/` is never pushed), the
+     library's name, the bindgen binary and its features, and where the Swift bindings
+     belong. The owner chose the package's own file over the app's config or a guess.
+   - A new plugin, `SemelRust`, with `CargoLibrary` (kind 48) and `UniffiBindgen` (49).
+     `CargoLibrary` builds the static library for the Rust target of the Swift linker's
+     triple (`RustTarget`: `aarch64-apple-ios`, `-ios-sim`, `-darwin`), offline,
+     `--locked`, from the crates `prepare` vendored, and publishes the four ports a slice
+     selector does. rustc is told `--remap-path-prefix=<sandbox>=/semel`, through a new
+     runner token, `ToolSandbox.realRootToken`, which `LocalFileSystemTool` replaces in an
+     environment value with the sandbox's real path: two runs in two sandboxes write the
+     same library, byte for byte. `UniffiBindgen` runs the crate's bindgen on the Mac over
+     its own build and publishes the Swift source and the header with `module.modulemap`.
+   - The Swift converter demands a `semel.rust` beside every package, not waiting for one;
+     a declared binary target is `CargoLibrary` under the slice's func name, the bindings
+     an extra source of the target holding `swiftBindings`, whose stale copy there is left
+     out.
+   - `prepare` finds the declarations through path dependencies, runs `cargo vendor
+     --locked` for all of them into `Dependencies/Cargo`, writes `rust.cargo` (cargo, and
+     the rustc beside it) into the machine file, and stands an empty `.xcframework` where a
+     crate's artifact is missing while SwiftPM resolves, which refuses a missing one.
+   Sparky's device build, with no `.xcframework` and no generated Swift in nearby-chat,
+   links vodozemac and is signed. `CargoLibraryTests`, `UniffiBindgenTests`,
+   `SwiftFormulaConverterTests`, `PrepareCratesTests`, `LocalFileSystemToolTests`.
+   Open: nearby-chat's own `semel.rust` is not committed there yet (the owner's repo);
+   the simulator build from source has not been run.
 9. **Run script phases.** Sparky's two post-build scripts — copy
    `GoogleService-Info.plist` when present, upload dSYMs to Crashlytics in Release — are
    not run, as no script phase is.

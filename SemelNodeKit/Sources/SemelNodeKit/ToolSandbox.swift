@@ -25,6 +25,14 @@ public enum ToolSandbox {
     /// directory: nothing resolves it, nothing creates it, and the tool never opens it.
     public static let canonicalRootName = "/semel"
 
+    /// What an environment value a node hands a runner says in place of the sandbox's real
+    /// path, which the runner puts there before the tool starts. For a tool that records
+    /// absolute paths and can only be told to record them as `canonicalRootName` by naming
+    /// the real folder: rustc, whose `--remap-path-prefix=<real>=/semel` is the only way to
+    /// keep the folder out of the paths it writes into a library (B-172). The real path
+    /// goes only to the tool, never into a key or an output.
+    public static let realRootToken = "$(SEMEL_SANDBOX)"
+
     /// A folder below the root for state a tool derives from its inputs while it runs — a
     /// clang module cache — named relative to the root like every other path. It is never
     /// an input and never an output, and it goes with the sandbox, so what one run builds

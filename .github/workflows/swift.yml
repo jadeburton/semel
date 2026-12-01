@@ -68,6 +68,9 @@ jobs:
       - name: Test SemelApple
         run: scripts/build.sh test --package-path SemelApple
 
+      - name: Test SemelRust
+        run: scripts/build.sh test --package-path SemelRust
+
       - name: Test SemelExamples
         run: scripts/build.sh test --package-path SemelExamples
 

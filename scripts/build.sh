@@ -8,7 +8,7 @@
 # `Package.swift` and its `Package.resolved`, and nothing else. Every package in this
 # repository except the one being built is a path dependency, so a source file added to or
 # removed from `SemelNodeKit`, `SemelCore`, `SemelProtocol`, `SemelSwift`, `SemelClang`,
-# `SemelApple`, `SemelDatabaseModels` or `SemelExamples` is an input to nothing. The plan
+# `SemelApple`, `SemelRust`, `SemelDatabaseModels` or `SemelExamples` is an input to nothing. The plan
 # stays as it was: an added file is never compiled, and the first thing that names it fails
 # with `cannot find 'X' in scope`; a removed file is still demanded, and the build fails
 # with `missing inputs: …/X.swift` while the previous binary stays linked.

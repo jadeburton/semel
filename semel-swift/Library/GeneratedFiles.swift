@@ -15,6 +15,7 @@ import SemelClang
 import SemelMachineFile
 import SemelNodeKit
 import SemelProtocol
+import SemelRust
 import SemelSwift
 /// What the machine has, as `prepare` reads it. A value type with closures so a test can
 /// hand in a machine of its own.
@@ -38,6 +39,7 @@ public struct ToolchainFacts {
         try SemelSwift.register()
         try SemelClang.register()
         try SemelApple.register()
+        try SemelRust.register()
         return ToolchainFacts(descriptors: try MachineFile.installedDescriptors(),
                               namespaces: ToolNamespaceRegistry.all,
                               sdkIdentity: SemelSwift.sdkIdentity(sdk:))

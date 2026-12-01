@@ -882,6 +882,17 @@ final class ErrorRenderingTests: XCTestCase {
                        ["Main.nib has no canonical form that reads as the nib ibtool wrote", "  problem: truncated at byte 52"])
     }
 
+    // MARK: - Rust
+
+    func test_wireOutsideFolder() {
+        XCTAssertEqual(block(.wireOutsideFolder(port: "crate", wire: "input:/chat/other/lib.rs", folder: "input:/chat/rust")),
+                       ["chat/other/lib.rs is wired to crate, and is not below chat/rust"])
+    }
+
+    func test_noRustTarget() {
+        XCTAssertEqual(block(.noRustTarget(appleTarget: "arm64-apple-tvos17.0")), ["no Rust target builds for arm64-apple-tvos17.0"])
+    }
+
     func test_bundleWireKeyInvalid() {
         XCTAssertEqual(block(.bundleWireKeyInvalid(key: "Contents/Tiny.app")),
                        ["the bundle's wire is keyed 'Contents/Tiny.app', which is not one folder's name"])
@@ -987,6 +998,7 @@ final class ErrorRenderingTests: XCTestCase {
                  .severalApplicationsForSDK, .noSuchApplication, .localPackagesNotFound, .xcconfigIncludeCycle,
                  .xcconfigMissing, .undefinedPlistVariables,
                  .notAnInterfaceBuilderDocument, .bundleWireKeyInvalid, .xcframeworkUnusable, .assetCatalogNotCanonical, .nibNotCanonical,
+                 .wireOutsideFolder, .noRustTarget,
                  .unclassified:
                 return true
             }

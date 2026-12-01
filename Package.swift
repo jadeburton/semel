@@ -27,6 +27,7 @@ let package = Package(
         .package(path: "SemelProtocol"),
         .package(path: "SemelSwift"),
         .package(path: "SemelClang"),
+        .package(path: "SemelRust"),
         .package(path: "SemelApple"),
         .package(path: "SemelExamples"),
     ],
@@ -141,6 +142,7 @@ let package = Package(
                 .product(name: "SemelSwift", package: "SemelSwift"),
                 .product(name: "SemelClang", package: "SemelClang"),
                 .product(name: "SemelApple", package: "SemelApple"),
+                .product(name: "SemelRust", package: "SemelRust"),
                 .product(name: "SemelExamples", package: "SemelExamples"),
             ],
             path: "semel-server",
@@ -160,6 +162,7 @@ let package = Package(
                 .product(name: "SemelSwift", package: "SemelSwift"),
                 .product(name: "SemelClang", package: "SemelClang"),
                 .product(name: "SemelApple", package: "SemelApple"),
+                .product(name: "SemelRust", package: "SemelRust"),
                 .product(name: "SemelProtocol", package: "SemelProtocol"),
             ],
             path: "semel-swift/Library"

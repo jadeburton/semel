@@ -80,6 +80,19 @@ final class LocalFileSystemToolTests: XCTestCase {
         XCTAssertTrue(result.infoOutput.contains("declared=[yes]"), "got: \(result.infoOutput)")
     }
 
+    /// A declared value names the sandbox by its token, which the tool sees as the folder it
+    /// runs in: what a node tells rustc to remap to `/semel` (B-172).
+    func test_aDeclaredValueNamesTheSandboxByItsToken() throws {
+        let result = try LocalFileSystemTool(localPath: "/bin/sh")
+            .execute(arguments: ["-c", "echo \"remap=[$SEMEL_REMAP]\""],
+                     environment: ["SEMEL_REMAP": "--remap-path-prefix=\(ToolSandbox.realRootToken)=/semel"],
+                     inputFiles: [],
+                     expectedOutputFileNames: [])
+
+        XCTAssertTrue(result.infoOutput.contains("remap=[--remap-path-prefix=\(result.resolvedSandboxPath)=/semel]"),
+                      "got: \(result.infoOutput)")
+    }
+
     /// B-157. A shim in `/usr/bin` a tool runs — flex's `m4`, the `xcrun` SwiftPM asks for
     /// an SDK — resolves through `DEVELOPER_DIR` before `xcode-select`, so a tool is given
     /// the developer folder its toolchain was discovered in and reaches that Xcode's tools.
