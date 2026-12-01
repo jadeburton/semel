@@ -55,6 +55,18 @@ final class ClangToolDiscoveryTests: SemelClangTestCase {
         XCTAssertNil(ClangToolDiscovery.parseLexVersion(from: "Apple clang version 21.0.0"))
     }
 
+    /// A flex that reports its release alone is versioned with the build its binary is
+    /// stamped with; one that reports the build keeps what it reported.
+    func test_parseLexVersion_takesTheBuildFromFlexsProjectStampWhenItReportsNone() {
+        let flexBinary = Data("\u{0}\u{0}@(#)PROGRAM:flex  PROJECT:flex-37\n\u{0}".utf8)
+        XCTAssertEqual(ClangToolDiscovery.parseLexVersion(from: "flex 2.6.4\n", flexBinary: flexBinary),
+                       "flex 2.6.4 Apple(flex-37)")
+        XCTAssertEqual(ClangToolDiscovery.parseLexVersion(from: "flex 2.6.4 Apple(flex-35)\n", flexBinary: flexBinary),
+                       "flex 2.6.4 Apple(flex-35)")
+        XCTAssertEqual(ClangToolDiscovery.parseLexVersion(from: "flex 2.6.4\n", flexBinary: Data("no stamp".utf8)),
+                       "flex 2.6.4")
+    }
+
     // MARK: - Declaration
 
     func test_registeringTheToolchainDeclaresClangLibtoolAndLex() {
