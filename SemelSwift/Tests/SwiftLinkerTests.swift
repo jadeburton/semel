@@ -30,7 +30,8 @@ final class SwiftLinkerTests: SemelSwiftTestCase {
     private func makeInput(objectFiles: [String],
                            libraries: [String] = [],
                            linkage: String = "executable",
-                           extraConfiguration: [String] = []) throws -> ProcessInput {
+                           extraConfiguration: [String] = [],
+                           entitlements: String? = nil) throws -> ProcessInput {
         let configuration = ([
             "toolDescriptor.name=\(descriptor.name)",
             "toolDescriptor.version=\(descriptor.version)",
@@ -46,11 +47,34 @@ final class SwiftLinkerTests: SemelSwiftTestCase {
         var libraryValues: [String: NodeValue] = [:]
         for path in libraries { libraryValues[path] = .value(try "library \(path)".intern()) }
 
-        return ProcessInput(inputValues: [
+        var inputValues: [String: [String: NodeValue]] = [
             SwiftLinker.configuration: ["configuration": .value(try configuration.intern())],
             SwiftLinker.input: objects,
             SwiftLinker.libraries: libraryValues,
-        ])
+            SwiftLinker.entitlements: [:],
+        ]
+        if let entitlements {
+            inputValues[SwiftLinker.entitlements] = ["entitlements": .value(try entitlements.intern())]
+        }
+        return ProcessInput(inputValues: inputValues)
+    }
+
+    // MARK: - Entitlements
+
+    /// Entitlements on the port are laid in the sandbox and linked into the executable as
+    /// `__TEXT,__entitlements`, where a simulator reads them; with none, nothing is said.
+    func test_linksTheEntitlementsIntoTheirSection() throws {
+        _ = try makeTool().process(input: try makeInput(objectFiles: ["main.o"]))
+        XCTAssertFalse(executor.lastArguments.contains("-sectcreate"))
+
+        _ = try makeTool().process(input: try makeInput(objectFiles: ["main.o"], entitlements: "<plist/>"))
+
+        let arguments = executor.lastArguments
+        let flag = try XCTUnwrap(arguments.firstIndex(of: "-sectcreate"), "\(arguments)")
+        XCTAssertEqual(Array(arguments[(flag - 1)...(flag + 6)]),
+                       ["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__entitlements",
+                        "-Xlinker", SwiftLinker.entitlementsFile])
+        XCTAssertTrue(executor.invocations.last?.inputFileNames.contains(SwiftLinker.entitlementsFile) ?? false)
     }
 
     // MARK: - Which SDK and target
@@ -317,6 +341,7 @@ final class SwiftLinkerTests: SemelSwiftTestCase {
             SwiftLinker.input:           ["a.o": .value(try "object".intern())],
             SwiftLinker.libraries:       [:],
             SwiftLinker.libraryFolders:  ["GRDBSQLite": try manifestValue("input:/pkg/Sources/GRDBSQLite", entries)],
+            SwiftLinker.entitlements:    [:],
         ])
     }
 

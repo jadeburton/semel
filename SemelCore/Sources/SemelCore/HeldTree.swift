@@ -54,6 +54,9 @@ public enum HeldTree {
         let database: DatabaseLayer = DatabaseLayer.shared
         let contentRootPort         = Folder.contentRootOutputPort.asSymbolID()
         let pinnedPort              = Folder.pinnedOutputPort.asSymbolID()
+        // Names are made IDs here, before the read: a name the engine has not looked up since
+        // it started is written to the symbol table, which the read snapshot refuses.
+        let staticFileOutputPort    = StaticFile.outputPort.asSymbolID()
         let markPrefix              = Folder.contentRootDirtyKeyPrefix
 
         return try readingFolder(at: relativePath, orElse: []) { folderID in
@@ -64,7 +67,7 @@ public enum HeldTree {
             var hiddenFilesByFolder: [ObjectID: [String]] = [:]
             for hidden in try database.node.selectDotNamedChildren(below: folderID, folderKind: Folder.kind,
                                                                    childKind: StaticFile.kind,
-                                                                   withValueOn: StaticFile.outputPort.asSymbolID()) {
+                                                                   withValueOn: staticFileOutputPort) {
                 hiddenFilesByFolder[hidden.parentNodeID, default: []].append(hidden.name)
             }
 

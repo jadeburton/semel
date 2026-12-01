@@ -231,13 +231,21 @@ public struct ProductReach {
             }
             notUpToDate.insert(key)
         }
+        // A tree product no file stands under: up to date when its tree has a value, which
+        // is then empty — an app's `Frameworks/` when every package links statically.
         let treesPort = ProjectBuilder.treesInputPort.asSymbolID()
         for builder in try database.node.select(kind: ProjectBuilder.kind) {
+            let trees = try builder.readFromInputPort(ProjectBuilder.treesInputPort)
             for wire in try database.wire.select(goingToNodeID: try builder.requireID(), toSymbolID: treesPort) {
-                let key = "\(wire.name.resolveSymbol())/"
-                if products.insert(key).inserted {
-                    notUpToDate.insert(key)
+                let folder = wire.name.resolveSymbol()
+                let key    = "\(folder)/"
+                guard products.insert(key).inserted else {
+                    continue
                 }
+                if case .value? = trees[folder] {
+                    continue
+                }
+                notUpToDate.insert(key)
             }
         }
         return Tally(products: products.count, upToDate: products.count - notUpToDate.count)

@@ -3995,6 +3995,72 @@ built, and a Core Data model and lex scanners with item 4 (its 1), and are built
 target for another platform embedded in the app (a watchOS app) and App Intents metadata
 surfaced with item 5 (its 9 and 10), and are open.
 
+**B-172** `open` — **Sparky builds with Semel.** The owner's own iOS app, Sparky (private,
+so not in the roster): an XcodeGen project, `Sparky.xcodeproj`, with the app and a
+Notification Service extension; three local packages beside or below it — SparkyKit, Pow,
+and the Nearby framework at `../nearby-framework/ios`, which reaches NearbyChat at
+`../../nearby-chat` with its Rust Olm engine as a prebuilt `.xcframework` binary target —
+and remote ones: Firebase Crashlytics (with GoogleUtilities, nanopb, promises, the
+binary abseil and gRPC), GRDB, Nuke, PhoneNumberKit, TelemetryDeck. Built from copies of
+the three repositories side by side: `semel-swift prepare sparky --platform
+ios-simulator`, then `base <parent>`, `build sparky`. Done (2026-12-01), for the simulator:
+868 nodes, `Sparky.app` with the extension under `PlugIns/`, every package's resource
+bundle, and the app installs and runs on an iOS 27.2 simulator to its first screen. What
+stopped it, in the order met:
+
+1. ~~**XcodeGen's group for an xcconfig.**~~ Done. XcodeGen puts a `configFiles` xcconfig
+   beside the project in a group no group holds, named and pathed for the folder it was
+   generated in (Sparky's checked-in project says `sparky-merge-presence`, a worktree).
+   Xcode reads the file from the project's folder; so does `XcodeProject.path(of:)`, which
+   now adds nothing for a group outside the main group's tree. `XcodeProjectTests`.
+2. ~~**A dependency's test helpers waited for.**~~ Done. Firebase's `SharedTestUtilities`
+   and `RemoteConfigFakeConsoleObjC` are regular targets that use OCMock and no product
+   holds; SwiftPM never fetches OCMock for an app, and the converter waited for it for
+   ever. Of a package depended on — vendored and converted on its own, as the Xcode
+   converter converts each package it links, or reached from the converted one — what
+   names the packages to wait for is now what its products reach (`productsToBuild`); a
+   package converted for itself still counts every target, as SwiftPM builds a root
+   package's. `SwiftFormulaConverterTests`.
+3. ~~**A restarted engine stopped on its first push.**~~ Done. `HeldTree.folderRoots` and
+   `LockBarrier.lockedFolders` turned a port's name into its ID inside a read snapshot;
+   an engine that had not looked the name up since it started wrote it to the symbol
+   table there, which the snapshot refused (`SQLITE_READONLY`), and the engine stopped.
+   Both now look their names up before the read. `HeldTreeTests`. The fatal message now
+   carries the SQLite code (it said `error 1`).
+4. ~~**A setting named through another.**~~ Done. Sparky's xcconfig says
+   `$(SPARKY_TEST_TOOLS_$(SPARKY_TESTER_BUILD))`; references are now replaced innermost
+   first until nothing changes, as Xcode does. `XcodeProjectTests`.
+5. ~~**Empty tree products counted as never up to date.**~~ Done. An app whose packages
+   all link statically has an empty `Frameworks/`; the summary said `15 of 17 products up
+   to date` with no error. A tree product with a value and no file is up to date.
+   `ProductReachTests`.
+6. ~~**The simulator's entitlements.**~~ Done. Sparky's first Keychain read, in its own
+   access group, failed and the app stopped at launch: a simulator checks no signature
+   and reads what an app may do from its executable's `__TEXT,__entitlements` section,
+   which Xcode writes for every simulator build it signs "to run locally". `SwiftLinker`
+   has an `entitlements` port linked there (`-sectcreate`); the emitter wires the target's
+   `CODE_SIGN_ENTITLEMENTS` file to it for a simulator build, with
+   `application-identifier`; and a simulator build of a target with a `DEVELOPMENT_TEAM`
+   has the team's `AppIdentifierPrefix` and `TeamIdentifierPrefix`, as Xcode gives it, so
+   the group Sparky's Info.plist names and the one its entitlements grant agree. Xcode
+   also writes the DER form, `__ents_der`; the iOS 27.2 simulator does not need it.
+   `SwiftLinkerTests`, `XcodeProjectTests`, `XcodeFormulaEmitterTests`.
+
+Open:
+
+7. **A changed node version wakes nothing.** After a converter's `implementationVersion`
+   moved, a graph already settled kept the older conversion's error until `nudge`: the
+   key moved, but no node was scheduled to look it up.
+8. **The Rust library is prebuilt.** NearbyChat's `nearby_chat_olmFFI.xcframework` comes
+   from `scripts/build-apple.sh` (cargo for five targets, `lipo`, uniffi's bindings,
+   `xcodebuild -create-xcframework`) and is built from its sources by nothing in Semel.
+9. **Run script phases.** Sparky's two post-build scripts — copy
+   `GoogleService-Info.plist` when present, upload dSYMs to Crashlytics in Release — are
+   not run, as no script phase is.
+10. **A device build.** `iphoneos` needs a real signing identity and provisioning
+    profiles; Semel signs ad-hoc only (B-77 item 11).
+11. **The tests.** `SparkyTests` (unit and snapshot tests) is not built.
+
 **B-78** `open` — **More Swift packages.**
 
 1. *Semel itself* — done (2026-09-27): in the roster as `semel`, from a `.repository`

@@ -16,8 +16,9 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
 
     // MARK: - Helpers
 
-    private func makeConverter() throws -> SwiftFormulaConverter {
-        try SwiftFormulaConverter(thisNode: NodeRecord(id: 1, kind: SwiftFormulaConverter.kind))
+    private func makeConverter(root: String? = nil) throws -> SwiftFormulaConverter {
+        try SwiftFormulaConverter(thisNode: NodeRecord(id: 1, kind: SwiftFormulaConverter.kind,
+                                                       properties: root.map { [SwiftFormulaConverter.rootProperty: $0] } ?? [:]))
     }
 
     /// The converter asks for every compilable target's folder as a tree before generating
@@ -62,7 +63,8 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
                          contentRoots: [String: DataObjectHash] = [:],
                          wholeContentRoots: [String: DataObjectHash] = [:],
                          linkerSettings: String? = nil,
-                         supplyTargetFolders: Bool = true) throws -> ProcessOutput {
+                         supplyTargetFolders: Bool = true,
+                         root: String? = nil) throws -> ProcessOutput {
         let manifest = FolderManifest(baseFolderPath: packageFolder, entries: folderContents[packageFolder] ?? [])
         var externalValues = [String: NodeValue]()
         for (path, externalJSON) in externalManifests {
@@ -85,7 +87,7 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
         // of each package whose lock is there, from `contentRoots`. The linker's settings,
         // asked for when a linker setting is conditional on a platform (B-55), from
         // `linkerSettings`, and left unanswered without it.
-        let converter = try makeConverter()
+        let converter = try makeConverter(root: root)
         for _ in 0..<8 {
             let output = try converter.process(input: ProcessInput(inputValues: inputValues))
             func asked(_ port: String) -> [String] {
@@ -1962,6 +1964,59 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
 
         XCTAssertEqual(try externalSpecs(output).keys.sorted(), ["input:/repo/RC/Dependencies/swift-cmark"])
     }
+
+    /// Of a package depended on, what its products reach names the packages to wait for:
+    /// Firebase's `SharedTestUtilities` is a regular target that uses OCMock, no product
+    /// holds it, and SwiftPM never fetches OCMock for an app linking Crashlytics. Whether
+    /// Firebase is vendored and converted on its own — as an Xcode project converts each
+    /// package it links — or reached from the package converted, the build does not wait
+    /// for OCMock. A package converted for itself still counts every target.
+    func test_doesNotWaitForWhatOnlyADependencysTargetNoProductReachesUses() throws {
+        let ocmock = """
+            {"sourceControl": [{"identity": "ocmock", "location": {"remote": [{"urlString": "https://github.com/erikdoe/ocmock.git"}]}}]}
+            """
+        let nanopb = """
+            {"sourceControl": [{"identity": "nanopb", "location": {"remote": [{"urlString": "https://github.com/firebase/nanopb.git"}]}}]}
+            """
+        let firebase = """
+            {
+              "name": "Firebase",
+              "dependencies": [\(nanopb), \(ocmock)],
+              "products": [{"name": "FirebaseCrashlytics", "targets": ["FirebaseCrashlytics"], "type": {"library": ["automatic"]}}],
+              "targets": [
+                {"name": "FirebaseCrashlytics", "type": "regular", "path": "Crashlytics",
+                 "dependencies": [{"byName": ["FirebaseCore", null]}]},
+                {"name": "FirebaseCore", "type": "regular", "path": "FirebaseCore",
+                 "dependencies": [{"product": ["nanopb", "nanopb", null, null]}]},
+                {"name": "SharedTestUtilities", "type": "regular", "path": "SharedTestUtilities",
+                 "dependencies": [{"product": ["OCMock", "ocmock", null, null]}]}
+              ]
+            }
+            """
+        let converted = try convert(packageFolder: "input:/repo/Dependencies/firebase-ios-sdk", json: firebase,
+                                    root: "input:/repo")
+
+        XCTAssertEqual(try externalSpecs(converted).keys.sorted(), ["input:/repo/Dependencies/nanopb"])
+
+        let ownPackage = try convert(packageFolder: "input:/repo/Firebase", json: firebase)
+        XCTAssertEqual(try externalSpecs(ownPackage).keys.sorted(),
+                       ["input:/repo/Firebase/Dependencies/nanopb", "input:/repo/Firebase/Dependencies/ocmock"],
+                       "a package converted for itself builds every target, as SwiftPM builds a root package's")
+
+        let app = try convert(packageFolder: "input:/repo/App", json: """
+            {
+              "name": "App",
+              "dependencies": [{"sourceControl": [{"identity": "firebase-ios-sdk", "location": {"remote": [{"urlString": "https://github.com/firebase/firebase-ios-sdk"}]}}]}],
+              "products": [{"name": "App", "targets": ["App"], "type": {"library": ["automatic"]}}],
+              "targets": [{"name": "App", "type": "regular", "path": "Sources/App",
+                           "dependencies": [{"product": ["FirebaseCrashlytics", "firebase-ios-sdk", null, null]}]}]
+            }
+            """, externalManifests: ["input:/repo/App/Dependencies/firebase-ios-sdk": firebase])
+
+        XCTAssertEqual(try externalSpecs(app).keys.sorted(),
+                       ["input:/repo/App/Dependencies/firebase-ios-sdk", "input:/repo/App/Dependencies/nanopb"])
+    }
+
 
     /// A `byName` that names no local target could be a product of any dependency, so
     /// nothing can be dropped: a wait the user can see beats a compile failure that

@@ -224,6 +224,20 @@ final class XcodeProjectTests: XCTestCase {
         XCTAssertEqual(project.xcconfigPaths(for: try app(), configuration: "Release"), [])
     }
 
+    /// XcodeGen puts an xcconfig beside the project in a group no other group holds, with
+    /// the path of the folder it was generated in (Sparky's `sparky-merge-presence`, a
+    /// worktree). Xcode reads the file from the project's folder; so does the converter.
+    func test_aGroupNoGroupHoldsAddsNothingToThePathsBelowIt() throws {
+        let detached = Self.fixture.replacingOccurrences(
+            of: "G1 = { isa = PBXGroup;",
+            with: "DG1 = { isa = PBXGroup; children = ( XC1 ); path = \"old-worktree\"; sourceTree = \"<group>\"; };\n            G1 = { isa = PBXGroup;")
+        XCTAssertNotEqual(detached, Self.fixture)
+        let project = try XcodeProject(pbxproj: Data(detached.utf8))
+        let app = try XCTUnwrap(project.targets.first { $0.name == "IceCubesApp" })
+
+        XCTAssertEqual(project.xcconfigPaths(for: app, configuration: "Debug"), ["App.xcconfig"])
+    }
+
     func test_theFactsListTheXcconfigFilesOfAProjectOnDisk() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("semel-xcodeproject-facts-\(UUID().uuidString)")
         let project = folder.appendingPathComponent("App.xcodeproj")
@@ -507,6 +521,37 @@ final class XcodeProjectTests: XCTestCase {
         XCTAssertEqual(settings["PRODUCT_BUNDLE_IDENTIFIER"], "com.example.IceCubesApp")
         XCTAssertEqual(settings["PRODUCT_NAME"], "Ice Cubes")
         XCTAssertEqual(settings["PRODUCT_MODULE_NAME"], "Ice_Cubes", "the default module name is the product name as an identifier")
+    }
+
+    /// A simulator build of a target with a team has the team's prefixes, as Xcode signs it
+    /// to run locally; a Mac build, signed ad-hoc, and a target that may not be signed have
+    /// none.
+    func test_theIdentifierPrefixesAreTheTeamsOnlyForASimulatorBuildWithOne() throws {
+        let simulator = try settings()
+        XCTAssertEqual(simulator["AppIdentifierPrefix"], "TEAM.")
+        XCTAssertEqual(simulator["TeamIdentifierPrefix"], "TEAM.")
+        XCTAssertEqual(try settings(sdk: "macosx")["AppIdentifierPrefix"], "")
+        XCTAssertEqual(try settings(xcconfig: ["App.xcconfig": "BUNDLE_ID_PREFIX = com.example"])["AppIdentifierPrefix"], "")
+        XCTAssertEqual(try settings(xcconfig: ["App.xcconfig": "DEVELOPMENT_TEAM = TEAM\nCODE_SIGNING_ALLOWED = NO"])["AppIdentifierPrefix"], "")
+    }
+
+    /// A setting's name may be built from another's value, as Sparky's xcconfig chooses
+    /// its compilation condition by configuration: the inner reference is replaced first,
+    /// and the name it completes after it, as Xcode does.
+    func test_resolvesAReferenceWhoseNameIsBuiltFromAnother() throws {
+        let xcconfig = """
+            BUNDLE_ID_PREFIX = com.example
+            TESTER_BUILD = NO
+            TESTER_BUILD[config=Debug] = YES
+            TEST_TOOLS_YES = TEST_TOOLS
+            TEST_TOOLS_NO =
+            CONDITIONS = $(TEST_TOOLS_$(TESTER_BUILD)) MORE
+            """
+        let debug = try settings(xcconfig: ["App.xcconfig": xcconfig])
+
+        XCTAssertEqual(debug["CONDITIONS"], "TEST_TOOLS MORE")
+        XCTAssertEqual(debug.unresolvedReferences, [])
+        XCTAssertEqual(XcodeBuildSettings.resolveReferences(in: ["A": "$(B_$(C))", "B_x": "found", "C": "x"])["A"], "found")
     }
 
     /// The xcconfig the project names may not exist in a fresh clone; its references then

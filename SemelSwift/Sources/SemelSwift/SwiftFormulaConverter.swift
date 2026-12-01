@@ -169,7 +169,10 @@ struct SwiftFormulaConverter: Node {
     /// `SWIFTPM_MODULE_BUNDLE` is defined (B-55 item 8).
     /// 29: the accessor's two files are under the input root's `.DerivedSources`, outside
     /// every target's folder, so no umbrella directory takes the header into a module (B-165).
-    public static let implementationVersion = 29
+    /// 30: of a package depended on — vendored, or reached from the converted one — only
+    /// the targets its products reach name the packages to wait for, so Firebase's OCMock,
+    /// used by regular targets no product holds, is not (B-172).
+    public static let implementationVersion = 30
 
     /// The config namespaces a formula this converter emits selects from. `prepare`
     /// writes a block for each of these and no other, because a block nothing reads is
@@ -256,6 +259,12 @@ struct SwiftFormulaConverter: Node {
         thisNode.properties[Self.rootProperty] ?? packageFolder
     }
 
+    /// Whether `packageFolder` is a vendored copy, under the build root's Dependencies
+    /// folder, where `semel-swift prepare` puts what SwiftPM fetched.
+    private func isVendored(_ packageFolder: String, root: String) -> Bool {
+        packageFolder.hasPrefix("\(root)/\(Self.dependenciesFolderName)/")
+    }
+
     /// The property `buildRoot` reads.
     static let rootProperty = "root"
 
@@ -331,7 +340,14 @@ struct SwiftFormulaConverter: Node {
         while bfsIndex < bfsQueue.count {
             let (manifestPath, manifest) = bfsQueue[bfsIndex]; bfsIndex += 1
 
-            for dependency in manifest.referencedDependencies() {
+            // A package converted for itself builds every target, as SwiftPM builds a root
+            // package's; one depended on — reached from it, or vendored under the root's
+            // Dependencies and converted on its own, as an Xcode project converts each
+            // package it links — only what its products reach (`productsToBuild`).
+            let isDependedOn = manifestPath != rootPackageFolder
+                || isVendored(rootPackageFolder, root: buildRoot(defaultingTo: rootPackageFolder))
+            let builtTargets = isDependedOn ? productsToBuild(in: manifest).flatMap(\.targets) : nil
+            for dependency in manifest.referencedDependencies(reachedFrom: builtTargets) {
                 // A local path is relative to the manifest that declared it, which may
                 // itself be a dependency several levels down. A vendored package is under
                 // the root's Dependencies folder whoever declared it: one copy per package.
@@ -1066,13 +1082,19 @@ struct SwiftFormulaConverter: Node {
         /// followed: waiting for one too many is a stall the user can see; dropping one
         /// that was needed is a compile failure that explains nothing. One behind a trait
         /// the build does not enable is not here to follow (`enabledTraits`).
-        func referencedDependencies() -> [SPMPackageDependency] {
+        ///
+        /// A test target never counts: what only it uses — RevenueCat's Nimble — is not
+        /// fetched by a consumer's resolution either. Of a package depended on, only the
+        /// targets reached from `builtTargets` count — what the products it emits hold, and
+        /// their local dependencies — as in SwiftPM's resolution for a consumer: Firebase's
+        /// `SharedTestUtilities` and `RemoteConfigFakeConsoleObjC` are regular targets that
+        /// use OCMock, and an app linking Crashlytics never has it fetched. Nil counts every
+        /// other target, as for a package converted for itself.
+        func referencedDependencies(reachedFrom builtTargets: [String]?) -> [SPMPackageDependency] {
             let localTargets = Set(targets.map(\.name))
             var referenced   = Set<String>()
-            // A test target is not built here, so what only it depends on — RevenueCat's
-            // Nimble and snapshot testing — is not fetched by a consumer's resolution
-            // either, and waiting for it would wait forever.
-            for target in targets where target.type != "test" {
+            let reached      = builtTargets.map(targetsReached(from:)) ?? localTargets
+            for target in targets where target.type != "test" && reached.contains(target.name) {
                 for dependency in target.dependencies {
                     if let package = dependency.packageName {
                         referenced.insert(package.lowercased())
@@ -1085,6 +1107,23 @@ struct SwiftFormulaConverter: Node {
                 }
             }
             return packageDependencies.filter { referenced.contains($0.identity.lowercased()) }
+        }
+
+        /// `builtTargets` and every local target they depend on, through `target` and
+        /// `byName` dependencies alike.
+        func targetsReached(from builtTargets: [String]) -> Set<String> {
+            let targetsByName = Dictionary(targets.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+            var reached = Set<String>()
+            var pending = builtTargets
+            while let name = pending.popLast() {
+                guard let target = targetsByName[name], reached.insert(name).inserted else {
+                    continue
+                }
+                pending += target.dependencies.compactMap { dependency in
+                    dependency.packageName == nil ? dependency.targetName : nil
+                }
+            }
+            return reached
         }
     }
 

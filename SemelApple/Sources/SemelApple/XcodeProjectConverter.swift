@@ -86,7 +86,12 @@ public struct XcodeProjectConverter: Node {
     /// itself and copied where the phase says (B-77 item 4).
     /// 24: the accent and widget background colors reach actool, an `INFOPLIST_KEY_…_iPhone`
     /// setting is its `~iphone` key, and one defined empty is no key (B-77, Backyard Birds).
-    public static let implementationVersion = 24
+    /// 25: a group no other group holds adds nothing to the paths below it, as in Xcode:
+    /// XcodeGen's group for an xcconfig beside the project; a reference whose name is
+    /// built from another, `$(A_$(B))`, is resolved; and a simulator build of a target with
+    /// a team links its entitlements into the executable, with the team's identifier
+    /// prefixes, as Xcode does (B-172, Sparky).
+    public static let implementationVersion = 25
 
     // MARK: Ports
 

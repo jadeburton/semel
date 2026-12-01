@@ -93,7 +93,9 @@ struct SwiftLinker: Node {
     /// with (B-141).
     /// 6: a failure is published as an `ErrorDocument`, the typed value a client renders,
     /// where it was a sentence (B-145).
-    public static let implementationVersion = 6
+    /// 7: an `entitlements` port, linked into the executable as `__TEXT,__entitlements`
+    /// (B-172).
+    public static let implementationVersion = 7
 
     // MARK: Ports
 
@@ -125,6 +127,13 @@ struct SwiftLinker: Node {
     static let frameworkTrees = "frameworkTrees"
     /// The sandbox folder the framework trees are merged into.
     static let frameworksFolder = "frameworks"
+    /// An entitlements property list, linked into the executable as the `__entitlements`
+    /// section of `__TEXT`. A simulator does not check a signature's entitlements: it reads
+    /// what the app may do — its Keychain groups, its App Groups — from that section, which
+    /// Xcode writes for every simulator build of a target it signs.
+    static let entitlements = "entitlements"
+    /// What the entitlements are called in the sandbox.
+    static let entitlementsFile = "entitlements.plist"
     static let output = "output"
     static let infoLog = "infoLog"
     /// Declaring this port is what makes ProjectBuilder wire the linked file's Unix mode
@@ -146,6 +155,7 @@ struct SwiftLinker: Node {
             .optional(objectTrees, .many),
             .optional(linkRequirements, .many),
             .optional(frameworkTrees, .many),
+            .optional(entitlements),
             .dynamic(libraries),
         ],
         outputPorts: [output, infoLog, fileMetadata]
@@ -163,6 +173,8 @@ struct SwiftLinker: Node {
         let requirements: LinkRequirements
         /// Every file of every framework tree, merged under `frameworks`.
         let frameworkFiles: [FileNameAndContent]
+        /// The entitlements to link into the executable, laid as `entitlementsFile`.
+        let entitlementsFile: FileNameAndContent?
 
         /// `Sparkle` for `frameworks/Sparkle.framework/…`: every framework at the top of the
         /// merged trees, sorted, each once.
@@ -223,6 +235,9 @@ struct SwiftLinker: Node {
             self.requirements = requirements
             frameworkFiles = try TreeManifest.mergedInputFiles(in: input, port: SwiftLinker.frameworkTrees,
                                                                under: SwiftLinker.frameworksFolder)
+            entitlementsFile = try input.onlyWire(onOptionalPort: SwiftLinker.entitlements).map {
+                FileNameAndContent(filePath: SwiftLinker.entitlementsFile, hash: try $0.value.expectValue())
+            }
         }
     }
 
@@ -353,6 +368,10 @@ struct SwiftLinker: Node {
                     arguments.append(contentsOf: ["-Xlinker", "-rpath", "-Xlinker", runpath])
                 }
             }
+            if let entitlementsFile = inputs.entitlementsFile {
+                arguments.append(contentsOf: ["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT",
+                                              "-Xlinker", "__entitlements", "-Xlinker", entitlementsFile.filePath])
+            }
         }
 
         arguments.append("-o"); arguments.append(outputName)
@@ -366,6 +385,7 @@ struct SwiftLinker: Node {
         inputFiles.append(contentsOf: inputs.libraryFiles)
         if inputs.configuration.linkage != .staticArchive {
             inputFiles.append(contentsOf: inputs.frameworkFiles)
+            inputFiles.append(contentsOf: inputs.entitlementsFile.map { [$0] } ?? [])
         }
 
         let result = try tool.execute(

@@ -300,6 +300,27 @@ final class XcodeFormulaEmitterTests: XCTestCase {
         XCTAssertTrue(signer.contains("            base: ['base': StaticFile(path: 'input:/repo/App/App.entitlements').output]\n        ).plist]"), signer)
     }
 
+    /// A simulator build links the entitlements into the executable, where the simulator
+    /// reads them, with the team's `application-identifier` beside the file's keys and the
+    /// file's `$(AppIdentifierPrefix)` resolved to the team's. A Mac build signs them
+    /// instead, and links none.
+    func test_aSimulatorBuildLinksTheEntitlementsIntoTheExecutable() throws {
+        let formula = try self.formula(xcconfig: "DEVELOPMENT_TEAM = TEAM\nCODE_SIGN_ENTITLEMENTS = App/App.entitlements")
+
+        let entitlements = "        entitlements: ['entitlements': InfoPlistBuilder(\n"
+                         + "            keys: '{\"application-identifier\":\"TEAM.com.example.IceCubesApp\"}',\n"
+                         + "            buildSettings: '{"
+        XCTAssertTrue(formula.contains(entitlements), formula)
+        XCTAssertTrue(formula.contains("\"AppIdentifierPrefix\":\"TEAM.\""), formula)
+        XCTAssertTrue(formula.contains("            base: ['base': StaticFile(path: 'input:/repo/App/App.entitlements').output]\n"
+                                       + "        ).plist]\n    ).output"), formula)
+
+        XCTAssertFalse(try self.formula(xcconfig: "DEVELOPMENT_TEAM = TEAM").contains("entitlements:"),
+                       "no file, no entitlements")
+        let mac = try macFormula(extra: ["CODE_SIGN_ENTITLEMENTS": "App/App.entitlements", "DEVELOPMENT_TEAM": "TEAM"])
+        XCTAssertFalse(mac.contains("application-identifier"), mac)
+    }
+
     /// The sandbox and hardened-runtime settings are entitlements Xcode signs with, laid
     /// over the file's: CodeEdit's app sets `RUNTIME_EXCEPTION_DISABLE_LIBRARY_VALIDATION`,
     /// without which its hardened app cannot load Sparkle (B-77). A setting alone, with no

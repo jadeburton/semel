@@ -172,10 +172,13 @@ public enum SymbolStoreError: UnrecoverableError {
     public var unrecoverableDescription: String {
         switch self {
         case .cannotRecord(let name, let underlying):
+            // A volume failure's own description names SQLite's code and message, which
+            // `localizedDescription` reduces to "error 1".
+            let cause = (underlying as? UnrecoverableError)?.unrecoverableDescription ?? "\(underlying)"
             return """
                 Could not record the name '\(name)' in the database.
 
-                \(underlying.localizedDescription)
+                \(cause)
 
                 Every port, wire and file in the graph is named through this table, so the
                 build cannot proceed. Check free space and permissions on the volume holding

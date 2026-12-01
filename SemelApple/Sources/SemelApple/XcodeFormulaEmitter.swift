@@ -314,6 +314,40 @@ struct XcodeFormulaEmitter {
         return (blocks, "signed_\(name)().files")
     }
 
+    /// The entitlements a simulator build links into its executable (`SwiftLinker`'s
+    /// `entitlements`), as an expression; nil for any other build, or a target with no
+    /// entitlements file or that may not be signed. A simulator checks no signature: what
+    /// the app may do — its Keychain groups, its App Groups — it reads from the
+    /// executable's `__entitlements` section, which Xcode writes for every simulator build
+    /// it signs "to run locally", with the team's prefix resolved and the
+    /// `application-identifier` beside the file's keys. Without them Sparky's first
+    /// Keychain read, in its own access group, fails and the app stops at launch.
+    func simulatedEntitlements(identity: TargetIdentity, settings: XcodeBuildSettings,
+                               targetName: String) throws -> String? {
+        guard build.sdk.hasSuffix("simulator"), settings["CODE_SIGNING_ALLOWED"] != "NO",
+              let file = settings["CODE_SIGN_ENTITLEMENTS"].map(Self.projectRelativePath), !file.isEmpty else {
+            return nil
+        }
+        var keys: [String: Any] = [:]
+        if let prefix = settings["AppIdentifierPrefix"], !prefix.isEmpty,
+           let bundleIdentifier = settings["PRODUCT_BUNDLE_IDENTIFIER"], !bundleIdentifier.isEmpty {
+            keys[Self.applicationIdentifierEntitlement] = prefix + bundleIdentifier
+        }
+        let properties   = try Self.infoPlistProperties(identity: identity, settings: settings, targetName: targetName)
+        let settingsJSON = properties[InfoPlistBuilder.buildSettingsProperty] ?? "{}"
+        var expression = "InfoPlistBuilder(\n"
+        if !keys.isEmpty {
+            expression += "            \(InfoPlistBuilder.keysProperty): '\(try Self.json(keys))',\n"
+        }
+        expression += "            \(InfoPlistBuilder.buildSettingsProperty): '\(settingsJSON)',\n" +
+                      "            base: ['base': StaticFile(path: \(Self.quoted("\(build.projectFolder)/\(file)"))).output]\n" +
+                      "        ).plist"
+        return expression
+    }
+
+    /// The entitlement naming the app to the system: its team's prefix and bundle identifier.
+    static let applicationIdentifierEntitlement = "application-identifier"
+
     /// A command-line tool's executable, linked as a target's is, and signed by itself with
     /// its own entitlements and hardened runtime: Sequel Ace's `SequelAceTunnelAssistant`,
     /// which the app's phase copies beside its executable and Xcode signs on copy
@@ -951,6 +985,7 @@ struct XcodeFormulaEmitter {
         let linkerInput = objectEntries.count == 1
             ? "[\(objectEntries[0])]"
             : "[\n" + objectEntries.map { "            \($0)" }.joined(separator: ",\n") + "\n        ]"
+        let entitlements = try simulatedEntitlements(identity: identity, settings: settings, targetName: target.name)
         products.append(.file(
             path: layout.executablePath(named: identity.productName),
             expression: "\n" +
@@ -960,6 +995,7 @@ struct XcodeFormulaEmitter {
             (objectTrees.isEmpty ? "" : ",\n        objectTrees: [\n" + objectTrees.joined(separator: ",\n") + "\n        ]") +
             (linkRequirements.isEmpty ? "" : ",\n        linkRequirements: [\n" + linkRequirements.joined(separator: ",\n") + "\n        ]") +
             Self.wires("frameworkTrees", linkedFrameworkTrees) +
+            (entitlements.map { ",\n        entitlements: ['entitlements': \($0)]" } ?? "") +
             "\n    ).output"))
         // The dynamic ones embedded where the executable's runpath finds them, and signed
         // with the bundle on the Mac; and each of the project's own a copy-files phase

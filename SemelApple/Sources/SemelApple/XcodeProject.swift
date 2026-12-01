@@ -718,6 +718,9 @@ struct XcodeProject {
         /// relative path is relative to.
         let parentOf: [String: String]
 
+        /// The project's main group, the root every `<group>` path is under.
+        let mainGroupID: String?
+
         /// The repository of each product some product dependency of the project names
         /// with its remote package, by product name — only where one repository does.
         let remoteRepositoryByProduct: [String: String]
@@ -739,6 +742,7 @@ struct XcodeProject {
                 repositoriesByProduct[product, default: []].insert(url)
             }
             self.parentOf = parentOf
+            self.mainGroupID = objects.values.first { $0["isa"] as? String == "PBXProject" }?["mainGroup"] as? String
             self.remoteRepositoryByProduct = repositoriesByProduct.compactMapValues { $0.count == 1 ? $0.first : nil }
         }
 
@@ -776,12 +780,17 @@ struct XcodeProject {
         /// way Xcode resolves it: its own `path` under each parent group's, up to the main
         /// group — or up to a level whose `sourceTree` is the source root, which stands
         /// on its own. Nil for a reference outside the tree: a product, an SDK framework,
-        /// an absolute path. A group named for the reader with `path = .` adds nothing.
+        /// an absolute path. A group named for the reader with `path = .` adds nothing, and
+        /// so does a group no other group holds: Xcode reads what it holds from the
+        /// project's folder, whatever its `path` says. XcodeGen writes one for an xcconfig
+        /// file beside the project (`configFiles`), named and pathed for the folder it was
+        /// generated in, which a clone elsewhere does not have.
         func path(of id: String) -> String? {
             var components: [String] = []
             var current: String? = id
             while let currentID = current, let object = objects[currentID] {
-                if let path = object["path"] as? String, !path.isEmpty, path != "." {
+                let isDetachedGroup = currentID != id && currentID != mainGroupID && parentOf[currentID] == nil
+                if let path = object["path"] as? String, !path.isEmpty, path != ".", !isDetachedGroup {
                     components.insert(path, at: 0)
                 }
                 switch object["sourceTree"] as? String ?? "<group>" {
