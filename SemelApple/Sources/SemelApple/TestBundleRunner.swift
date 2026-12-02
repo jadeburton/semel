@@ -9,7 +9,9 @@
 //  outside the graph, in a client (FUTURE 11). What this node does to keep it a function:
 //  the tool runs confined (`ToolSandbox.confinementKey`), so a test reaches no server and
 //  leaves nothing for the next run but in its own sandbox; it runs in one time zone and
-//  one locale, whatever the machine's; and the bundle's tests run in their declared order.
+//  one locale, whatever the machine's — Foundation's locale set by a library Semel ships
+//  and inserts into the run (`ShippedBinary.testConditionsLibrary`); and the bundle's
+//  tests run in their declared order.
 //  What it cannot see, a test that reads the clock and passes only at some times, is the
 //  verifying client's to find, by running the same bundle under shifted clocks and
 //  comparing.
@@ -52,8 +54,19 @@ public struct TestBundleRunner: Node {
     static let infoLog = "infoLog"
 
     /// The time zone and locale every run has. The machine's would be inputs nothing
-    /// declares; these are constants.
-    static let environment = ["TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"]
+    /// declares; these are constants. `LANG` and `LC_ALL` set the C library's locale only:
+    /// Foundation's comes from the user's preferences, region and languages, which only the
+    /// test-conditions library, inserted into the run, replaces with `SEMEL_LOCALE`.
+    static let environment = ["TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8", "SEMEL_LOCALE": "en_US"]
+
+    /// What the test-conditions library writes to stderr when it is in the process. macOS
+    /// drops `DYLD_INSERT_LIBRARIES` without a word for a protected program and for one
+    /// signed with the hardened runtime, so a run without this line ran in the user's
+    /// locale, and is not a pass.
+    static let conditionsActiveLine = "semel-test-conditions: active"
+
+    /// A run's locale is fixed by the test-conditions library (B-172).
+    public static let implementationVersion = 2
 
     public var thisNode: NodeRecord
 
@@ -68,10 +81,13 @@ public struct TestBundleRunner: Node {
 
     // MARK: Processing
 
-    /// The xctest binary behind the version the configuration names, and the system's
-    /// build, whose frameworks every test runs on.
+    /// The xctest binary behind the version the configuration names, the launcher it runs
+    /// confined under and the library inserted into it, and the system's build, whose
+    /// frameworks every test runs on.
     public func cacheKeyMaterial(input: ProcessInput) throws -> String? {
-        appleToolCacheKeyMaterial(try toolBinaryCacheKeyMaterial(input: input, configurationPort: Self.configuration))
+        let shipped = [ToolSandbox.confinementCacheKeyMaterial, ShippedBinary.testConditionsLibrary.cacheKeyMaterial]
+        let toolBinary = try toolBinaryCacheKeyMaterial(input: input, configurationPort: Self.configuration)
+        return appleToolCacheKeyMaterial(([toolBinary].compactMap { $0 } + shipped).joined(separator: "\n"))
     }
 
     /// A failed run belongs to the bundle.
@@ -99,11 +115,16 @@ public struct TestBundleRunner: Node {
 
         let tool = try ToolRunnerRegistry.instance.tool(descriptor: configuration.toolDescriptor,
                                                         namespace:  TestBundleRunnerConfiguration.settingNamespace)
+        let conditions = [ToolSandbox.confinementKey: "true",
+                          "DYLD_INSERT_LIBRARIES":   try ShippedBinary.testConditionsLibrary.requirePath()]
         let run = try tool.execute(arguments: [bundleWire.key],
-                                   environment: Self.environment.merging([ToolSandbox.confinementKey: "true"]) { _, confined in confined },
+                                   environment: Self.environment.merging(conditions) { _, condition in condition },
                                    inputFiles: bundleFiles + dataFiles,
                                    expectedOutputFileNames: [])
         let log = run.infoOutput + run.errorOutput
+        guard log.contains(Self.conditionsActiveLine) else {
+            throw TestBundleRunnerError.conditionsNotApplied(bundle: bundleWire.key, log: log)
+        }
         guard run.exitCode == 0, let passed = Self.testsPassed(in: log) else {
             let error = try run.failureDocument(tool: "xctest", subject: .target(name: bundleWire.key)).published()
             return .init(outputValues: [Self.result: error, Self.infoLog: .value(try log.intern())], inputWireSpecs: [:])
@@ -126,5 +147,21 @@ public struct TestBundleRunner: Node {
         }
         let count = last[executed.upperBound..<with.lowerBound].split(separator: " ").first
         return count.flatMap { Int($0) }
+    }
+}
+
+// MARK: - Errors
+
+enum TestBundleRunnerError: Error, CustomStringConvertible {
+    /// The test-conditions library did not say it was in the run, so the tests ran in the
+    /// machine user's locale.
+    case conditionsNotApplied(bundle: String, log: String)
+
+    var description: String {
+        switch self {
+        case .conditionsNotApplied(let bundle, let log):
+            return "\(bundle) ran without Semel's test-conditions library, so in this machine's locale "
+                 + "(is xctest signed with the hardened runtime?); xctest said:\n\(log)"
+        }
     }
 }

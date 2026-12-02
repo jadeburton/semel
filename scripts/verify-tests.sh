@@ -54,8 +54,12 @@ if codesign -dv "$XCTEST" 2>&1 | grep -q 'flags=.*runtime'; then
     exit 2
 fi
 
-clang -O1 -dynamiclib -framework Foundation -o "$WORK/libtest-conditions.dylib" "$HERE/verify-tests/test-conditions.m"
-clang -O1 -o "$WORK/confine" "$HERE/verify-tests/confine.c"
+# The launcher and the library Semel ships (ShippedBinary), compiled here from their sources
+# rather than taken from a build: the script then needs no Semel build, and never runs a
+# launcher or a library older than the sources beside it. A second or two.
+ROOT=$(cd "$HERE/.." && pwd -P)
+clang -O1 -dynamiclib -framework Foundation -o "$WORK/libSemelTestConditions.dylib" "$ROOT/test-conditions/SemelTestConditions.m"
+clang -O1 -o "$WORK/semel-confine" "$ROOT/SemelNodeKit/Sources/semel-confine/main.c"
 
 user_folder() {
     local real
@@ -71,7 +75,7 @@ epoch_of() {
 NOW=$(date -u +%s)
 
 # name | clock shift in seconds, or @ a UTC moment to move it to | TZ | Foundation locale, or - for
-# the user's own, which the node does not fix (see test-conditions.m)
+# the user's own, which the node replaces (see test-conditions/SemelTestConditions.m)
 CONDITIONS=(
     "as-the-node|0|UTC|en_US"
     "again|0|UTC|en_US"
@@ -109,12 +113,12 @@ for condition in "${CONDITIONS[@]}"; do
 PROFILE
     {
         printf 'cd %q\n' "$folder"
-        # Exported by the shell, and confine run directly: /usr/bin/env and /usr/bin/timeout
+        # Exported by the shell, and semel-confine run directly: /usr/bin/env and /usr/bin/timeout
         # are protected programs, which macOS strips the DYLD_* variables from.
         printf 'export SEMEL_CLOCK_SHIFT=%q SEMEL_LOCALE=%q DYLD_INSERT_LIBRARIES=%q TZ=%q\n' \
-            "$shift" "$locale" "$WORK/libtest-conditions.dylib" "$zone"
+            "$shift" "$locale" "$WORK/libSemelTestConditions.dylib" "$zone"
         printf 'exec'
-        printf ' %q' "$WORK/confine" 1800 "$folder.sb" "$XCTEST" ${SELECTION[@]+"${SELECTION[@]}"} "$BUNDLE"
+        printf ' %q' "$WORK/semel-confine" -t 1800 -f "$folder.sb" "$XCTEST" ${SELECTION[@]+"${SELECTION[@]}"} "$BUNDLE"
         printf ' > %q 2>&1\n' "$folder.log"
     } > "$folder.run"
 done

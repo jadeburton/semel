@@ -13,6 +13,10 @@ let package = Package(
     ],
     products: [
         .library(name: "SemelNodeKit", targets: ["SemelNodeKit"]),
+        // What a confined tool runs under in place of `sandbox-exec` (`ShippedBinary`).
+        // Built beside the executables of whatever package depends on it — `semelserv` —
+        // and beside this package's own test bundle, where the runner's tests find it.
+        .executable(name: "semel-confine", targets: ["semel-confine"]),
     ],
     dependencies: [
         .package(path: "../SemelDatabaseModels"),
@@ -25,9 +29,14 @@ let package = Package(
             ],
             path: "Sources/SemelNodeKit"
         ),
+        .executableTarget(
+            name: "semel-confine",
+            path: "Sources/semel-confine"
+        ),
         .testTarget(
             name: "SemelNodeKitTests",
-            dependencies: ["SemelNodeKit"],
+            // The launcher is built beside the test bundle, where the confined runs find it.
+            dependencies: ["SemelNodeKit", "semel-confine"],
             path: "Tests"
         ),
     ]

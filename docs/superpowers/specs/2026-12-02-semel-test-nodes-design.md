@@ -117,6 +117,10 @@ of its own:
    the user's preferences, not from `LANG`, so the node runs today in the machine
    user's region and languages. It needs a launcher of its own in place of
    `sandbox-exec`, which strips the `DYLD_*` variables the library is inserted with.
+   Built: `semel-confine` and `libSemelTestConditions.dylib` ship beside Semel's
+   executables (`ShippedBinary`), every confined tool runs under the launcher, and the
+   node inserts the library with `SEMEL_LOCALE=en_US`, its key holding both binaries'
+   bytes. `TestBundleRunnerLocaleTests` runs a bundle asserting the US locale.
 3. `SwiftCompiler` writing an index store when asked, and the static walk as a node over
    it and the project's list; the converter then gates each class's runner on its
    verdict.

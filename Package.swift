@@ -19,6 +19,9 @@ let package = Package(
         .executable(name: "semel-watch", targets: ["semel-watch"]),
         .executable(name: "semel-monitor", targets: ["semel-monitor"]),
         .executable(name: "semel-cache", targets: ["semel-cache"]),
+        // Inserted into the test runs TestBundleRunner starts; built beside the executables
+        // as `libSemelTestConditions.dylib`, and linked by nothing.
+        .library(name: "SemelTestConditions", type: .dynamic, targets: ["SemelTestConditions"]),
     ],
     dependencies: [
         .package(path: "SemelCache"),
@@ -144,9 +147,21 @@ let package = Package(
                 .product(name: "SemelApple", package: "SemelApple"),
                 .product(name: "SemelRust", package: "SemelRust"),
                 .product(name: "SemelExamples", package: "SemelExamples"),
+                // Not linked: an executable product is built beside `semelserv`, where a
+                // confined tool's runner finds it (`ShippedBinary`).
+                .product(name: "semel-confine", package: "SemelNodeKit"),
             ],
             path: "semel-server",
             sources: ["main.swift"]
+        ),
+        // The library a test run is inserted with, to fix its locale and move its clock
+        // (B-172): a product of this package, so it is built beside `semelserv` without
+        // anything linking it. A dependency on a library product links it, which would put
+        // its constructor and its clock in every process that has it.
+        .target(
+            name: "SemelTestConditions",
+            path: "test-conditions",
+            linkerSettings: [.linkedFramework("Foundation")]
         ),
         // The Swift conversion tool, outside the engine. `prepare` copies the roots'
         // resolved dependencies into `<folder>/Dependencies/<name>` so every file a build
