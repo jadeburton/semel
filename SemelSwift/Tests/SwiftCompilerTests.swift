@@ -424,6 +424,21 @@ final class SwiftCompilerTests: SemelSwiftTestCase {
         XCTAssertEqual(try infoLog(second), "Incremental: compiled 0 of 2 files from the state.\n")
     }
 
+    /// A compile asked for its call graph still runs from its state: the index is a
+    /// typecheck's of every source beside it, whatever the compile does again (B-172).
+    func test_aCompileAskedForItsCallGraphStillRunsFromItsState() throws {
+        let first = try compileIncrementally(from: nil, configuration: ["callGraph=true"])
+
+        let second = try compileIncrementally(from: first.outputValues[SwiftCompiler.outputIncrementalState],
+                                              configuration: ["callGraph=true"])
+
+        XCTAssertEqual(try state(second).runs, 1)
+        XCTAssertFalse(second.reproducible)
+        let lastTwo = executor.invocations.suffix(2)
+        XCTAssertEqual(lastTwo.filter { $0.arguments.contains("-typecheck") }.count, 1)
+        XCTAssertEqual(lastTwo.filter { $0.arguments.contains("-incremental") }.count, 1)
+    }
+
     /// A Swift module the compile imports that is not the one the state was made with:
     /// the state is used, as the driver reads what changed in the module, and the module is
     /// laid as new, as the driver takes a module as changed only when it is newer than its

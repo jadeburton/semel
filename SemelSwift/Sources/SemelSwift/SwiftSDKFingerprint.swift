@@ -34,15 +34,22 @@ private func configurationProperties(input: ProcessInput, configurationPort: Str
 /// behind the tool version its configuration names (B-17). Each line stands on its own, so
 /// a tool that finds only one of the two still declares it.
 func swiftToolCacheKeyMaterial(input: ProcessInput, configurationPort: String) throws -> String? {
-    let properties = try configurationProperties(input: input, configurationPort: configurationPort)
-    let lines = [sdkCacheKeyMaterial(configuration: properties),
-                 toolBinaryCacheKeyMaterial(configuration: properties)].compactMap { $0 }
+    swiftToolCacheKeyMaterial(configuration: try configurationProperties(input: input, configurationPort: configurationPort))
+}
+
+private func swiftToolCacheKeyMaterial(configuration properties: [String: String], extraLines: [String?] = []) -> String? {
+    let lines = ([sdkCacheKeyMaterial(configuration: properties),
+                  toolBinaryCacheKeyMaterial(configuration: properties)] + extraLines).compactMap { $0 }
     return lines.isEmpty ? nil : lines.joined(separator: "\n")
 }
 
 extension SwiftCompiler {
+    /// The Swift tools' lines, and the index store library's when the call graph is asked
+    /// for (B-172): a compile that does not ask keys as it did.
     public func cacheKeyMaterial(input: ProcessInput) throws -> String? {
-        try swiftToolCacheKeyMaterial(input: input, configurationPort: Self.configuration)
+        let properties = try configurationProperties(input: input, configurationPort: Self.configuration)
+        return swiftToolCacheKeyMaterial(configuration: properties,
+                                         extraLines: [Self.indexStoreCacheKeyMaterial(configuration: properties)])
     }
 }
 

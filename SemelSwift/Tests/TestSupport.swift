@@ -75,12 +75,18 @@ final class RecordingToolRunner: ToolRunner {
 
     var lastArguments: [String] { invocations.last?.arguments ?? [] }
 
+    /// One run at a time: a compile asked for its call graph runs its indexing run on
+    /// another thread beside it.
+    private let lock = NSLock()
+
     func execute(arguments: [String],
                  environment: [String: String],
                  inputFiles: [FileNameAndContent],
                  expectedOutputFileNames: [String],
                  expectedOutputFolders: [String],
                  output: ToolOutput) throws -> ToolExecuteResult {
+        lock.lock()
+        defer { lock.unlock() }
 
         invocations.append(.init(arguments: arguments,
                                  environment: environment,
