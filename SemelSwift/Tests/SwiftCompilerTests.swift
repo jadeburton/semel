@@ -424,18 +424,49 @@ final class SwiftCompilerTests: SemelSwiftTestCase {
         XCTAssertEqual(try infoLog(second), "Incremental: compiled 0 of 2 files from the state.\n")
     }
 
-    /// A module the compile imports that is not the one the state was made with: clean,
-    /// and the log says what differs.
-    func test_aStateMadeWithAnotherModuleIsNotUsedAndTheLogSaysWhy() throws {
+    /// A Swift module the compile imports that is not the one the state was made with:
+    /// the state is used, as the driver reads what changed in the module, and the module is
+    /// laid as new, as the driver takes a module as changed only when it is newer than its
+    /// last run.
+    func test_aStateIsUsedWhenAnImportedModuleChangedAndThatModuleIsLaidAsNew() throws {
         let first = try compileIncrementally(from: nil, module: "dependency v1")
 
         let second = try compileIncrementally(from: first.outputValues[SwiftCompiler.outputIncrementalState], module: "dependency v2")
+
+        let invocation = try XCTUnwrap(executor.invocations.last)
+        XCTAssertTrue(invocation.inputFileNames.contains("incremental/module.priors"), "\(invocation.inputFileNames)")
+        let laidAsNew = invocation.inputFilesLaidAsNew
+        XCTAssertEqual(laidAsNew.count, 1, "\(laidAsNew)")
+        XCTAssertTrue(laidAsNew.allSatisfy { $0.hasSuffix("Dependency.swiftmodule") }, "\(laidAsNew)")
+        XCTAssertEqual(try state(second).runs, 1)
+        XCTAssertFalse(second.reproducible)
+        let log = try infoLog(second)
+        XCTAssertTrue(log.hasPrefix("From the state, with 1 imported module(s) changed: Dependency.swiftmodule\n"), log)
+    }
+
+    /// A module that is the one the state was made with keeps its object's time: the
+    /// driver has nothing to read in it again.
+    func test_anImportedModuleTheStateWasMadeWithIsNotLaidAsNew() throws {
+        let first = try compileIncrementally(from: nil, module: "dependency v1")
+
+        _ = try compileIncrementally(from: first.outputValues[SwiftCompiler.outputIncrementalState], module: "dependency v1")
+
+        XCTAssertEqual(try XCTUnwrap(executor.invocations.last).inputFilesLaidAsNew, [])
+    }
+
+    /// What the compile reads besides its sources and its imported modules — here its
+    /// settings — that is not what the state was made with: clean, and the log says what
+    /// differs.
+    func test_aStateMadeUnderOtherSettingsIsNotUsedAndTheLogSaysWhy() throws {
+        let first = try compileIncrementally(from: nil, configuration: ["defines=ONE"])
+
+        let second = try compileIncrementally(from: first.outputValues[SwiftCompiler.outputIncrementalState], configuration: ["defines=TWO"])
 
         XCTAssertFalse(try XCTUnwrap(executor.invocations.last).inputFileNames.contains { $0.hasPrefix("incremental/") })
         XCTAssertEqual(try state(second).runs, 0)
         XCTAssertTrue(second.reproducible)
         XCTAssertTrue(try infoLog(second).hasPrefix("Compiled clean: what the module reads besides its sources"))
-        XCTAssertTrue(try infoLog(second).contains("Dependency"))
+        XCTAssertTrue(try infoLog(second).contains("TWO"))
     }
 
     /// After `incrementalCleanEvery` runs from a state, the next is clean.

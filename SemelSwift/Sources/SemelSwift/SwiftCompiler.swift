@@ -328,7 +328,9 @@ struct SwiftCompiler: Node {
     /// 18: a package's target finds the testing modules on every platform, where only on
     /// the Mac, and `findsTestingModules=true` gives them to a test bundle's (B-172).
     /// 19: the SDK's own testing frameworks among them, where StoreKitTest is on iOS.
-    public static let implementationVersion = 19
+    /// 20: a state is used when an imported Swift module differs from the one it was made
+    /// with, its fingerprint taking modules by their paths, and the module is laid as new.
+    public static let implementationVersion = 20
 
     /// The implicit module cache, a folder of the sandbox, as clang's is
     /// (`ClangLanguageFeatures.moduleCachePath`): the Clang modules and the SDK's modules a
@@ -848,6 +850,15 @@ struct SwiftCompiler: Node {
                 carried = handed
             }
         }
+        // The imported modules the driver has to see as changed: an interface edit in a
+        // module this one imports recompiles only the files that use what changed.
+        let changedModules = Set(carried?.importedModulesDiffering(from: stateInputs) ?? [])
+        if !changedModules.isEmpty {
+            stateNote = "From the state, with \(changedModules.count) imported module(s) changed: "
+                      + changedModules.sorted().map { ($0 as NSString).lastPathComponent }.prefix(5).joined(separator: ", ") + "\n"
+        }
+        let laidOtherFiles = changedModules.isEmpty ? otherFiles
+            : otherFiles.map { changedModules.contains($0.filePath) ? $0.laidAsNew() : $0 }
         var outputFileMap: [FileNameAndContent] = []
         var stateFiles: [FileNameAndContent] = []
         arguments.append("-c")
@@ -991,7 +1002,7 @@ struct SwiftCompiler: Node {
                 environment: incremental
                     ? inputs.configuration.environment.merging([ToolSandbox.stableAliasNameKey: stableAliasName]) { _, alias in alias }
                     : inputs.configuration.environment,
-                inputFiles: inputs.sourceFiles + otherFiles + outputFileMap + stateFiles,
+                inputFiles: inputs.sourceFiles + laidOtherFiles + outputFileMap + stateFiles,
                 expectedOutputFileNames: (isBatch ? [] : [objectOutput]) + (inputs.configuration.emitsModule ? [moduleOutput] : [])
                                        + (inputs.configuration.objectiveCHeaderName.map { [$0] } ?? []),
                 expectedOutputFolders: (isBatch ? [Self.objectsFolder] : []) + (incremental ? [SwiftIncrementalState.recordsFolder] : []))

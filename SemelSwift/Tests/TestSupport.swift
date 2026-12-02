@@ -50,6 +50,8 @@ final class RecordingToolRunner: ToolRunner {
         let inputFileNames: [String]
         /// The mode each input that states one is laid with, by its path.
         let inputFileModes: [String: UInt16]
+        /// The inputs laid with the time of the run rather than their object's.
+        let inputFilesLaidAsNew: [String]
         let expectedOutputFileNames: [String]
         let expectedOutputFolders: [String]
     }
@@ -86,6 +88,7 @@ final class RecordingToolRunner: ToolRunner {
                                  inputFileModes: Dictionary(uniqueKeysWithValues: inputFiles.compactMap { file in
                                      file.mode.map { (file.filePath, $0) }
                                  }),
+                                 inputFilesLaidAsNew: inputFiles.filter(\.isLaidAsNew).map(\.filePath),
                                  expectedOutputFileNames: expectedOutputFileNames,
                                  expectedOutputFolders: expectedOutputFolders))
 
