@@ -180,7 +180,11 @@ struct SwiftFormulaConverter: Node {
     /// by `UniffiBindgen` and compiled into the target that holds them (B-172).
     /// 32: a Swift target's objects are linked as its compiler's tree, on `objectTrees`, and
     /// a product's objects tree holds each target's (B-172).
-    public static let implementationVersion = 32
+    /// 33: with `tests: 'true'`, the converted package's test targets' folders are asked
+    /// for, with the platform, and each is built into a `<Target>.xctest/` product — the
+    /// package's targets it reaches compiled again with testing enabled — and run by a
+    /// `TestBundleRunner`, `<Target>.result`, reading the `testData` folders (B-172).
+    public static let implementationVersion = 33
 
     /// The config namespaces a formula this converter emits selects from. `prepare`
     /// writes a block for each of these and no other, because a block nothing reads is
@@ -277,6 +281,69 @@ struct SwiftFormulaConverter: Node {
     /// The property `buildRoot` reads.
     static let rootProperty = "root"
 
+    // MARK: - Tests (B-172)
+
+    /// `tests: 'true'`: the converted package's test targets are built too, each into a
+    /// `<Target>.xctest/` tree product, and run by a `TestBundleRunner` whose result is the
+    /// product `<Target>.result` — the graph's own test, run again only when what it reads
+    /// changes (FUTURE 11). A formula's choice, as `XcodeProjectConverter`'s `tests` is:
+    /// building the tests compiles every target they reach a second time, for
+    /// `@testable import`, which a build of the products alone has no use for. Only the
+    /// converted package's tests, never a dependency's, and never a vendored package's
+    /// converted on its own: SwiftPM runs a root package's tests alone.
+    static let testsProperty = "tests"
+
+    /// `testData: 'testdata=input:/SparkyKit/testdata'`: folders the tests read outside
+    /// their resources, each laid in the run's working folder under the name before the
+    /// `=`, comma-separated. A test that finds its data through `#filePath` reads it at a
+    /// path computed from where its source was compiled, which lands relative to the run's
+    /// folder; which folders those are is the package's to say, never guessed. A folder not
+    /// in the input file system is relative to the build root.
+    static let testDataProperty = "testData"
+
+    var includesTests: Bool { thisNode.properties[Self.testsProperty] == "true" }
+
+    /// The platform a test bundle is built and run in, as SwiftPM names it: the Mac that
+    /// builds, where `xctest` runs it.
+    static let testPlatform = "macos"
+
+    /// The node running a test bundle, and its settings, named as `SemelApple` registers
+    /// them: this package does not depend on it.
+    static let testBundleRunnerNode      = "TestBundleRunner"
+    static let testBundleRunnerNamespace = "apple.testBundleRunner"
+
+    /// What `prepare` writes for a package whose tests a formula may ask for: the runner's
+    /// settings, and the string catalog compiler's, since the test bundle carries every
+    /// resource bundle its code reads, which a build of the products alone never makes.
+    static let testConfigNamespaces = [testBundleRunnerNamespace, stringCatalogCompilerNamespace]
+
+    /// The test targets a conversion builds, by name in manifest order, and the folders
+    /// their runs read (`testDataProperty`).
+    struct TestBuild {
+        var targets: [String] = []
+        var data: [(name: String, folder: String)] = []
+    }
+
+    /// The `testData` folders as name and folder path, in the order written; empty without
+    /// the property.
+    func testDataFolders(root: String) throws -> [(name: String, folder: String)] {
+        guard let text = thisNode.properties[Self.testDataProperty], !text.isEmpty else {
+            return []
+        }
+        return try text.split(separator: ",").map { entry in
+            let parts = entry.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+            let folder = parts.count == 2
+                ? (parts[1].hasPrefix(FileSystemName.input + "/") ? parts[1] : resolveRelativePath(parts[1], from: root))
+                : ""
+            // A folder that climbs out of the file system resolves to nothing.
+            guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty, !folder.isEmpty else {
+                throw ErrorCondition.settingNotAccepted(key: Self.testDataProperty, value: text,
+                                                        accepted: ["<name>=<folder>, comma-separated"])
+            }
+            return (parts[0], folder)
+        }
+    }
+
     // MARK: - Processing
 
     /// A conversion's failure belongs to the package it converts, named by its folder.
@@ -309,6 +376,9 @@ struct SwiftFormulaConverter: Node {
         }
 
         let rootPackageFolder = folderManifest.baseFolderPath
+        // The converted package's tests, when the formula asks for them and the package is
+        // not a vendored one converted on its own.
+        let buildsTests = includesTests && !isVendored(rootPackageFolder, root: buildRoot(defaultingTo: rootPackageFolder))
 
         // ── root packageJSON ──────────────────────────────────────────────────
         let jsonEntry = try jsonValue.expectValue()
@@ -356,7 +426,8 @@ struct SwiftFormulaConverter: Node {
             let isDependedOn = manifestPath != rootPackageFolder
                 || isVendored(rootPackageFolder, root: buildRoot(defaultingTo: rootPackageFolder))
             let builtTargets = isDependedOn ? productsToBuild(in: manifest).flatMap(\.targets) : nil
-            for dependency in manifest.referencedDependencies(reachedFrom: builtTargets) {
+            for dependency in manifest.referencedDependencies(reachedFrom: builtTargets,
+                                                              includingTests: buildsTests && !isDependedOn) {
                 // A local path is relative to the manifest that declared it, which may
                 // itself be a dependency several levels down. A vendored package is under
                 // the root's Dependencies folder whoever declared it: one copy per package.
@@ -410,8 +481,12 @@ struct SwiftFormulaConverter: Node {
         // manifests still on their way.
         var unplacedTargets: [DefaultTargetFolders.Package] = []
         for (packageFolder, manifest) in [(rootPackageFolder, rootManifest)] + availableManifests.sorted(by: { $0.key < $1.key }) {
+            let testTargets = packageFolder == rootPackageFolder && buildsTests
+                ? manifest.targets.filter { $0.isTest && $0.path == nil }.map(\.name)
+                : []
             unplacedTargets.append(DefaultTargetFolders.Package(folder: packageFolder, name: manifest.name,
-                                                                targets: manifest.targets.filter(\.needsDefaultFolder).map(\.name)))
+                                                                targets: manifest.targets.filter(\.needsDefaultFolder).map(\.name),
+                                                                testTargets: testTargets))
         }
         let defaultFolders = DefaultTargetFolders(
             packages: unplacedTargets,
@@ -455,7 +530,9 @@ struct SwiftFormulaConverter: Node {
         // Asked for with the target folders, so it arrives while they do.
         let everyManifest = [rootManifest] + availableManifests.sorted(by: { $0.key < $1.key }).map(\.value)
         // A package macro asks too: it is built only in a build for the Mac (B-80).
-        let asksForPlatform = everyManifest.contains { manifest in
+        // So do the tests, which are built and run for the Mac alone.
+        let testTargetNames = buildsTests ? rootManifest.targets.filter(\.isTest).map(\.name) : []
+        let asksForPlatform = !testTargetNames.isEmpty || everyManifest.contains { manifest in
             manifest.targets.contains { $0.hasPlatformConditionalSetting || $0.isMacro }
         }
         if asksForPlatform {
@@ -473,7 +550,7 @@ struct SwiftFormulaConverter: Node {
         // once every manifest is in, so this is one more pass, however deep they are.
         var targetFolderSpecs: [String: GraphSpecNode] = [:]
         for (packageFolder, manifest) in [(rootPackageFolder, rootManifest)] + availableManifests.sorted(by: { $0.key < $1.key }) {
-            for target in manifest.targets where target.isCompilable {
+            for target in manifest.targets where target.isCompilable || (packageFolder == rootPackageFolder && testTargetNames.contains(target.name)) {
                 let folder = target.folder(in: packageFolder)
                 targetFolderSpecs[folder] = .folderTree(at: folder)
             }
@@ -569,6 +646,10 @@ struct SwiftFormulaConverter: Node {
         }
 
         // ── all manifests present — generate formula ──────────────────────────
+        // A test bundle is built and run for the Mac alone: `xctest` runs it on the machine
+        // that builds, which a bundle for a simulator or a device is not built for.
+        let testsBuilt = platform == Self.testPlatform ? testTargetNames : []
+        let testData = testsBuilt.isEmpty ? [] : try testDataFolders(root: buildRoot(defaultingTo: rootPackageFolder))
         let formula: String
         do {
             formula = try generateFormula(rootManifest: rootManifest,
@@ -576,6 +657,7 @@ struct SwiftFormulaConverter: Node {
                                           rootPackageFolder: rootPackageFolder,
                                           platform: platform,
                                           binaryArtifacts: binaryWalk.locations,
+                                          tests: TestBuild(targets: testsBuilt, data: testData),
                                           clangInfo: { target, folder, packageFolder in
                                               PackageClangTarget(targetFolder: folder, packageFolder: packageFolder,
                                                                  moduleName: target.moduleName,
@@ -594,6 +676,10 @@ struct SwiftFormulaConverter: Node {
         }
         // Said once the formula is made, not on the passes that wait for it, so a
         // conversion says it once.
+        if testsBuilt.count < testTargetNames.count {
+            NodeNotice.post("Test targets are built and run for the Mac alone (B-172), and this build is for "
+                          + "\(platform ?? "an unknown platform"): \(testTargetNames.joined(separator: ", ")) not built.")
+        }
         if !unlockedFolders.isEmpty {
             NodeNotice.post(DependencyLockCheck.notice(unlocked: unlockedFolders))
         }
@@ -697,7 +783,7 @@ struct SwiftFormulaConverter: Node {
     /// files and a work folder, and the commands it returns — each a node whose outputs a
     /// compile takes as sources. Until then a target builds without its plugins, and the
     /// conversion names them, rather than dropping them unsaid. A test target's are not
-    /// named: no test target is built.
+    /// named: a test target is built only when a formula asks (`includesTests`).
     private static func pluginNotice(manifests: [SPMManifest]) -> String? {
         let named = manifests.flatMap { manifest in
             manifest.targets.filter { $0.isCompilable && !$0.pluginUsages.isEmpty }.map { target in
@@ -1017,7 +1103,7 @@ struct SwiftFormulaConverter: Node {
         /// relative to the package, by target name (`DefaultTargetFolders`).
         func placingTargets(in folders: [String: String]) -> SPMManifest {
             var placed = self
-            for index in placed.targets.indices where placed.targets[index].needsDefaultFolder {
+            for index in placed.targets.indices where placed.targets[index].path == nil {
                 placed.targets[index].path = folders[placed.targets[index].name]
             }
             return placed
@@ -1133,11 +1219,14 @@ struct SwiftFormulaConverter: Node {
         /// `SharedTestUtilities` and `RemoteConfigFakeConsoleObjC` are regular targets that
         /// use OCMock, and an app linking Crashlytics never has it fetched. Nil counts every
         /// other target, as for a package converted for itself.
-        func referencedDependencies(reachedFrom builtTargets: [String]?) -> [SPMPackageDependency] {
+        ///
+        /// Unless the package's tests are built (`includingTests`): then its test targets
+        /// count as SwiftPM's resolution for the root package counts them.
+        func referencedDependencies(reachedFrom builtTargets: [String]?, includingTests: Bool = false) -> [SPMPackageDependency] {
             let localTargets = Set(targets.map(\.name))
             var referenced   = Set<String>()
             let reached      = builtTargets.map(targetsReached(from:)) ?? localTargets
-            for target in targets where target.type != "test" && reached.contains(target.name) {
+            for target in targets where (!target.isTest || includingTests) && reached.contains(target.name) {
                 for dependency in target.dependencies {
                     if let package = dependency.packageName {
                         referenced.insert(package.lowercased())
@@ -1450,6 +1539,10 @@ struct SwiftFormulaConverter: Node {
             !isSystemLibrary && !isBinary && !["test", "plugin"].contains(type ?? "")
         }
 
+        /// A `.testTarget`: built only when a formula asks for the package's tests
+        /// (`SwiftFormulaConverter.includesTests`), into a test bundle rather than a product.
+        var isTest: Bool { type == "test" }
+
         /// A `.macro` target: compiled and linked for the machine that builds, and run by
         /// the compiler of every target that reaches it rather than linked into any (B-80).
         var isMacro: Bool { type == "macro" }
@@ -1651,9 +1744,10 @@ struct SwiftFormulaConverter: Node {
             overridePackageFolder = nil
         }
 
-        // SPM default: Sources/<TargetName> relative to the package root, where the converter
-        // has not found the target under another of SwiftPM's folders (`DefaultTargetFolders`).
-        var sourcesRelativePath: String { path ?? "Sources/\(name)" }
+        // SPM default: Sources/<TargetName> relative to the package root — Tests/<TargetName>
+        // for a test target — where the converter has not found the target under another of
+        // SwiftPM's folders (`DefaultTargetFolders`).
+        var sourcesRelativePath: String { path ?? (isTest ? "Tests/\(name)" : "Sources/\(name)") }
 
         /// A target with sources in the package that names no folder for them: the ones
         /// `DefaultTargetFolders` finds a folder for.
@@ -1992,7 +2086,8 @@ struct SwiftFormulaConverter: Node {
                                  rootPackageFolder: String,
                                  platform: String?,
                                  binaryArtifacts: [String: BinaryArtifactLocation] = [:],
-                                 clangInfo: (SPMTarget, String, String) -> PackageClangTarget?,
+                                 tests: TestBuild = TestBuild(),
+                                 clangInfo:(SPMTarget, String, String) -> PackageClangTarget?,
                                  hasSwiftSource: (SPMTarget, String) -> Bool,
                                  resources: (SPMTarget, String) -> [PackageResource] = { _, _ in [] }) throws -> String {
         // Every lookup below walks the external packages in one fixed order. Dictionary
@@ -2096,61 +2191,60 @@ struct SwiftFormulaConverter: Node {
             }
         }
 
-        for product in productsToBuild(in: rootManifest) {
-
-            // Every binary target the product reaches, once, in the order met: each has its
-            // slice chosen by a node of its own, named before anything that uses it.
+        // Every binary target `roots` reach, once, in the order met: each has its slice
+        // chosen by a node of its own, named before anything that uses it. One whose
+        // artifact cannot be used is recorded against `reachingProduct` instead.
+        func sliceSelectedBinaryTargets(reachedFrom roots: [SPMTarget], reachingProduct: String) -> [SPMTarget] {
             var binaryTargets: [SPMTarget] = []
             var collectedBinary = Set<String>()
-            for productTargetName in product.targets {
-                for rootTarget in allTargetsNamed(productTargetName) {
-                    for target in collectReachableBinaryTargets(root: rootTarget, lookupAll: allTargetsNamed) {
-                        let key = binaryKey(target)
-                        guard isUsable(target) else {
-                            unbuiltBinaryTargets[key, default: (target, binaryLocation(target), [])].reachingProducts.insert(product.name)
-                            continue
-                        }
-                        guard collectedBinary.insert(key).inserted else { continue }
-                        binaryTargets.append(target)
-                        let fn = sliceFuncName(for: target.name)
-                        guard emittedFuncs.insert(fn).inserted else { continue }
-                        switch binaryLocation(target) {
-                        case .xcframework(let xcframework):
-                            blocks.append(sliceFuncDef(target: target, xcframework: xcframework, rootPackageFolder: rootPackageFolder))
-                        case .crate(let packageFolder, let crate):
-                            blocks += crateFuncDefs(target: target, crate: crate, packageFolder: packageFolder,
-                                                    rootPackageFolder: rootPackageFolder)
-                        case .missing, .notAnXCFramework:
-                            continue
-                        }
+            for rootTarget in roots {
+                for target in collectReachableBinaryTargets(root: rootTarget, lookupAll: allTargetsNamed) {
+                    let key = binaryKey(target)
+                    guard isUsable(target) else {
+                        unbuiltBinaryTargets[key, default: (target, binaryLocation(target), [])].reachingProducts.insert(reachingProduct)
+                        continue
+                    }
+                    guard collectedBinary.insert(key).inserted else { continue }
+                    binaryTargets.append(target)
+                    let fn = sliceFuncName(for: target.name)
+                    guard emittedFuncs.insert(fn).inserted else { continue }
+                    switch binaryLocation(target) {
+                    case .xcframework(let xcframework):
+                        blocks.append(sliceFuncDef(target: target, xcframework: xcframework, rootPackageFolder: rootPackageFolder))
+                    case .crate(let packageFolder, let crate):
+                        blocks += crateFuncDefs(target: target, crate: crate, packageFolder: packageFolder,
+                                                rootPackageFolder: rootPackageFolder)
+                    case .missing, .notAnXCFramework:
+                        continue
                     }
                 }
             }
+            return binaryTargets
+        }
 
-            // All transitively reachable targets in dependency-first order so each func
-            // is defined before any func that references it.  Seeded from *every* target
-            // the product vends, not just the first: a multi-target product would
-            // otherwise link only one of them, and a product whose first target is a
-            // system library would collapse to nothing at all.
+        // All transitively reachable targets in dependency-first order so each func
+        // is defined before any func that references it.  Seeded from *every* root —
+        // every target a product vends, not just the first: a multi-target product would
+        // otherwise link only one of them, and a product whose first target is a
+        // system library would collapse to nothing at all.
+        func reachedTargets(from roots: [SPMTarget]) -> (swift: [SPMTarget], clang: [SPMTarget]) {
             var allTargets: [SPMTarget] = []
             var collected = Set<String>()
             // And every C target reached, whose objects the product links too (B-54).
             var clangTargets: [SPMTarget] = []
             var collectedClang = Set<String>()
-            for productTargetName in product.targets {
-                for rootTarget in allTargetsNamed(productTargetName) {
-                    for target in collectTransitiveTargets(root: rootTarget, lookupAll: allTargetsNamed) {
-                        guard collected.insert(target.name).inserted else { continue }
-                        allTargets.append(target)
-                    }
-                    // The product's own target first when it is a C one — a C executable's
-                    // `main.c`, a library vending a C target — since the walk below starts
-                    // from a target's dependencies and never counts the target itself.
-                    let ownClangTarget = rootTarget.isClangTarget ? [rootTarget] : []
-                    for target in ownClangTarget + collectTransitiveClangTargets(root: rootTarget, lookupAll: allTargetsNamed) {
-                        guard collectedClang.insert(target.name).inserted else { continue }
-                        clangTargets.append(target)
-                    }
+            for rootTarget in roots {
+                for target in collectTransitiveTargets(root: rootTarget, lookupAll: allTargetsNamed) {
+                    guard collected.insert(target.name).inserted else { continue }
+                    allTargets.append(target)
+                }
+                // The product's own target first when it is a C one — a C executable's
+                // `main.c`, a library vending a C target — since the walk below starts
+                // from a target's dependencies and never counts the target itself.
+                let ownClangTarget = rootTarget.isClangTarget ? [rootTarget] : []
+                for target in ownClangTarget + collectTransitiveClangTargets(root: rootTarget, lookupAll: allTargetsNamed) {
+                    guard collectedClang.insert(target.name).inserted else { continue }
+                    clangTargets.append(target)
                 }
             }
             // A Swift target reached only through a C target is the product's too, compiled
@@ -2172,6 +2266,13 @@ struct SwiftFormulaConverter: Node {
                     }
                 }
             }
+            return (allTargets, clangTargets)
+        }
+
+        for product in productsToBuild(in: rootManifest) {
+            let productRoots = product.targets.flatMap(allTargetsNamed)
+            let binaryTargets = sliceSelectedBinaryTargets(reachedFrom: productRoots, reachingProduct: product.name)
+            let (allTargets, clangTargets) = reachedTargets(from: productRoots)
 
             // A product that reduces to no compilable targets — GRDB's `GRDBSQLite`
             // library vends nothing but a .systemLibrary — has no object files to link.
@@ -2428,6 +2529,70 @@ struct SwiftFormulaConverter: Node {
             blocks.append(block)
         }
 
+        // ── each test target the formula asks for (B-172) ─────────────────────
+        // Built as a product is, from the same funcs wherever they are the same nodes, with
+        // two differences: every target of the package the tests reach is compiled again
+        // with testing enabled, which is what `@testable import` reads; and the objects are
+        // linked into a loadable bundle `xctest` runs, laid out as a Mac `.xctest`.
+        for testTarget in tests.targets.compactMap({ allTargetsByName[$0] }) {
+            let binaryTargets = sliceSelectedBinaryTargets(reachedFrom: [testTarget], reachingProduct: testTarget.name)
+            let (swiftTargets, clangTargets) = reachedTargets(from: [testTarget])
+            // The package's own targets, the test target aside: SwiftPM compiles every
+            // target of a package whose tests it builds with testing enabled, and one
+            // compiled both ways would be linked twice. A dependency's are compiled once.
+            let testable = Set(swiftTargets.filter { $0.overridePackageFolder == nil && $0.name != testTarget.name }.map(\.name))
+
+            for target in clangTargets where emittedFuncs.insert(headerTreeFuncName(for: target.name)).inserted {
+                blocks.append(headerTreeFuncDef(target: target, packageFolder: rootPackageFolder))
+            }
+            for target in swiftTargets where !target.pluginUsages.isEmpty && !target.hasSwiftSource {
+                pluginOnlyTargets["\(target.overridePackageFolder ?? rootPackageFolder)/\(target.name)"] =
+                    PluginOnlyTarget(package: target.packageName ?? rootManifest.name, target: target.name,
+                                     plugins: target.pluginUsages.map(\.description))
+            }
+            blocks += try macroExecutableFuncDefs(reachedFrom: swiftTargets, packageFolder: rootPackageFolder, platform: platform,
+                                                  lookupAll: allTargetsNamed, emittedFuncs: &emittedFuncs,
+                                                  unbuilt: &macrosForAnotherPlatform)
+            for target in swiftTargets {
+                let isTestTarget = target.name == testTarget.name
+                let compiledWith = isTestTarget || testable.contains(target.name) ? testable : []
+                guard emittedFuncs.insert(compilerFuncName(for: target.name, testable: compiledWith)).inserted else { continue }
+                // The test target finds XCTest, and writes no module: nothing imports it.
+                let literals = isTestTarget ? ["findsTestingModules": "true", "emitsModule": "false"] : [:]
+                blocks.append(try buildFuncDef(target: target,
+                                               packageFolder: rootPackageFolder,
+                                               platform: platform,
+                                               lookupAll: allTargetsNamed,
+                                               binaryTargets: usableBinaryTargets(from: target),
+                                               generatedSwift: generatedSwift(for: target, packageFolder: rootPackageFolder,
+                                                                              binaryArtifacts: binaryArtifacts),
+                                               writesObjectiveCInterface: importedByObjectiveC.contains(target.name),
+                                               testable: compiledWith,
+                                               literals: literals))
+            }
+            for target in clangTargets where emittedFuncs.insert(preprocessorFuncName(for: target.name)).inserted {
+                blocks += buildPreprocessorFuncDef(target: target, packageFolder: rootPackageFolder, lookupAll: allTargetsNamed)
+            }
+            // Every resource bundle the bundle's code reads, the test target's own among them,
+            // laid out for the Mac at the `.xctest`'s top, where the generated `Bundle.module`
+            // looks for a bundle beside the code that asks.
+            var bundleWires: [String] = []
+            for target in swiftTargets + clangTargets where !target.resources.isEmpty {
+                if emittedFuncs.insert(FormulaIdentifier.bundleFunc(forTarget: target.name)).inserted {
+                    blocks += resourceBundleFuncDefs(target: target, rootPackageFolder: rootPackageFolder)
+                }
+                if emittedFuncs.insert(assetCatalogFuncName(for: target.name)).inserted,
+                   let assets = assetCatalogFuncDef(target: target, rootPackageFolder: rootPackageFolder) {
+                    blocks.append(assets)
+                }
+                bundleWires.append("        'bundle \(target.name)': \(FormulaIdentifier.macBundleFunc(forTarget: target.name))().files")
+            }
+            blocks += testBundleFuncDefs(testTarget: testTarget, swiftTargets: swiftTargets, clangTargets: clangTargets,
+                                         binaryTargets: binaryTargets, testable: testable, bundleWires: bundleWires,
+                                         rootPackageFolder: rootPackageFolder, platform: platform, lookupAll: allTargetsNamed)
+            blocks += testProducts(testTarget: testTarget, data: tests.data, rootPackageFolder: rootPackageFolder)
+        }
+
         guard unbuiltBinaryTargets.isEmpty else {
             throw SwiftPackageConversionError.binaryTargetsNotBuilt(unbuiltBinaryTargets.sorted { $0.key < $1.key }.compactMap { _, reached in
                 reached.target.binaryArtifact.map { artifact in
@@ -2464,7 +2629,8 @@ struct SwiftFormulaConverter: Node {
     // produced an empty formula and, worse, no error explaining the silence.
     //
     // Only executables are synthesised.  A library target with no product is an internal
-    // dependency of one that does have a product, and a test target is not built here.
+    // dependency of one that does have a product, and a test target is built apart from
+    // the products, only when a formula asks (`includesTests`).
     private func productsToBuild(in manifest: SPMManifest) -> [SPMProduct] {
         var result = manifest.products.filter { $0.productType != .other }
 
@@ -2787,6 +2953,13 @@ struct SwiftFormulaConverter: Node {
     // "MyTarget-A" → "compilerMyTarget_A"  (must be a valid formula identifier)
     private func compilerFuncName(for targetName: String) -> String {
         "compiler\(sanitizedIdentifier(targetName))"
+    }
+
+    /// The compiler func of `targetName` in a build whose `testable` targets are compiled
+    /// with testing enabled: `testableCompiler<Target>()` for one of them, a prefix no
+    /// target's own compiler func can have; the product's compiler func for any other.
+    private func compilerFuncName(for targetName: String, testable: Set<String>) -> String {
+        testable.contains(targetName) ? "testableCompiler\(sanitizedIdentifier(targetName))" : compilerFuncName(for: targetName)
     }
 
     private func preprocessorFuncName(for targetName: String) -> String {
@@ -3230,12 +3403,19 @@ struct SwiftFormulaConverter: Node {
                               lookupAll: (String) -> [SPMTarget],
                               binaryTargets: [SPMTarget] = [],
                               generatedSwift: (wires: [String], excluded: [String]) = ([], []),
-                              writesObjectiveCInterface: Bool = false) throws -> String {
+                              writesObjectiveCInterface: Bool = false,
+                              testable: Set<String> = [],
+                              literals: [String: String] = [:]) throws -> String {
         let pkgRoot     = target.overridePackageFolder ?? packageFolder
         let sourcesPath = target.folder(in: pkgRoot)
         // moduleName is what makes a target itself, and a config file must not be able to
         // rename it -- so it is a literal property, which is what makes it win over the file.
-        var derived = ["moduleName": target.moduleName]
+        var derived = literals.merging(["moduleName": target.moduleName]) { _, own in own }
+        // Compiled for a test bundle's `@testable import` (B-172): what makes the target that
+        // compile rather than the product's, so a literal, as Xcode's emitter states it.
+        if testable.contains(target.name) {
+            derived["arguments"] = "-enable-testing"
+        }
         // The Objective-C interface an Objective-C target that reaches this one imports,
         // under the name SwiftPM gives it (B-77 item 4).
         if writesObjectiveCInterface {
@@ -3313,7 +3493,7 @@ struct SwiftFormulaConverter: Node {
         where depTarget.name != target.name {
             // Named for the module, not the target: the compiler writes the wire's name
             // plus `.swiftmodule`, and swiftc looks for the file under the module's name.
-            let fn = compilerFuncName(for: depTarget.name)
+            let fn = compilerFuncName(for: depTarget.name, testable: testable)
             moduleWires.append("            '\(depTarget.moduleName)': \(fn)().swiftmodule")
         }
 
@@ -3375,7 +3555,7 @@ struct SwiftFormulaConverter: Node {
         if !extraSources.isEmpty {
             args += ",\n    \(SwiftCompiler.inputExtraSourceFiles): [\n" + extraSources.joined(separator: ",\n") + "\n    ]"
         }
-        return "func \(compilerFuncName(for: target.name))() =\n    SwiftCompiler(\n\(args)\n    )"
+        return "func \(compilerFuncName(for: target.name, testable: testable))() =\n    SwiftCompiler(\n\(args)\n    )"
     }
 
     /// The func carrying one target's resource bundle as a tree, every piece under
@@ -3445,6 +3625,124 @@ struct SwiftFormulaConverter: Node {
                 "        'resources': TreeMerger(under: 'Resources', input: ['contents': \(contents)]).files,\n" +
                 "        'plist': TreeBuilder(input: ['Info.plist': InfoPlistBuilder(keys: '\(Self.bundleInfoPlistKeys(target: target, packageFolder: pkgRoot, platforms: ["MacOSX"]))').plist]).files\n" +
                 "    ]).files"]
+    }
+
+    // MARK: - Test bundles (B-172)
+
+    private func testExecutableFuncName(for targetName: String) -> String {
+        "testExecutable\(sanitizedIdentifier(targetName))"
+    }
+
+    private func testBundleFuncName(for targetName: String) -> String {
+        "testBundle\(sanitizedIdentifier(targetName))"
+    }
+
+    /// The funcs making one test target's `.xctest`: the link of every object its code
+    /// reaches into a loadable bundle, `testExecutable<Target>()`, with XCTest and the
+    /// platform's testing modules; and the bundle as a tree, `testBundle<Target>()`, laid out
+    /// as Xcode lays out a Mac one — the executable in `Contents/MacOS`, an `Info.plist` in
+    /// `Contents` — with every resource bundle on `bundleWires` at its top, where the
+    /// `Bundle.module` accessor of the code in it looks (`Bundle(for:).bundleURL`).
+    ///
+    /// ISSUE: a binary target's dynamic framework is linked against and not embedded, so a
+    /// test bundle reaching one does not load; SparkyKit reaches none.
+    private func testBundleFuncDefs(testTarget: SPMTarget,
+                                    swiftTargets: [SPMTarget],
+                                    clangTargets: [SPMTarget],
+                                    binaryTargets: [SPMTarget],
+                                    testable: Set<String>,
+                                    bundleWires: [String],
+                                    rootPackageFolder: String,
+                                    platform: String?,
+                                    lookupAll: (String) -> [SPMTarget]) -> [String] {
+        let executableName = testTarget.name
+        var linkerLiterals = ["linkage":             SwiftLinkage.bundle.rawValue,
+                              "outputName":          executableName,
+                              "findsTestingModules": "true",
+                              "arguments":           "-framework,XCTest"]
+        if !binaryTargets.isEmpty {
+            linkerLiterals[SwiftLinkerConfiguration.frameworksRunpathKey] = "@loader_path"
+        }
+        let linkerConfig = Self.configurationExpression(namespace: SwiftLinkerConfiguration.settingNamespace,
+                                                        packageFolder: buildRoot(defaultingTo: rootPackageFolder),
+                                                        literals: linkerLiterals)
+        var linkerArgs = "        configuration: ['config': \(linkerConfig)]"
+        var objectWires: [String] = []
+        for target in clangTargets {
+            objectWires += clangObjectEntries(target: target, packageFolder: rootPackageFolder, lookupAll: lookupAll)
+        }
+        if !objectWires.isEmpty {
+            linkerArgs += ",\n        input: [\n" + objectWires.joined(separator: ",\n") + "\n        ]"
+        }
+        var systemLibraryWires: [String] = []
+        var wiredSystemLibraries = Set<String>()
+        for target in swiftTargets {
+            for systemLibrary in collectTransitiveSystemLibraries(root: target, lookupAll: lookupAll)
+            where wiredSystemLibraries.insert(systemLibrary.name).inserted {
+                let folder = systemLibrary.folder(in: systemLibrary.overridePackageFolder ?? rootPackageFolder)
+                systemLibraryWires.append("            '\(systemLibrary.name)': Folder(path: '\(folder)').manifest")
+            }
+        }
+        if !systemLibraryWires.isEmpty {
+            linkerArgs += ",\n        libraryFolders: [\n" + systemLibraryWires.joined(separator: ",\n") + "\n        ]"
+        }
+        let requirements = (swiftTargets + clangTargets).reduce(LinkRequirements.none) { union, target in
+            union.union(target.linkRequirements(platform: platform))
+        }
+        if !requirements.isEmpty {
+            let literals = requirements.properties.sorted { $0.key < $1.key }
+                                                  .map { "\($0.key): '\($0.value)'" }
+                                                  .joined(separator: ", ")
+            linkerArgs += ",\n        linkRequirements: ['\(testTarget.name)': SettingsLiteral(\(literals)).output]"
+        }
+        let objectTrees = swiftTargets.map { "'\($0.name)': \(compilerFuncName(for: $0.name, testable: testable))().objects" }
+                        + binaryTargets.map { "'\($0.name)': \(sliceFuncName(for: $0.name))().libraries" }
+        if !objectTrees.isEmpty {
+            linkerArgs += ",\n        objectTrees: [\n" + objectTrees.map { "            " + $0 }.joined(separator: ",\n") + "\n        ]"
+        }
+        if !binaryTargets.isEmpty {
+            linkerArgs += ",\n        frameworkTrees: [\n" + binaryTargets.map {
+                "            '\($0.name)': \(sliceFuncName(for: $0.name))().frameworks"
+            }.joined(separator: ",\n") + "\n        ]"
+        }
+
+        let pkgRoot  = testTarget.overridePackageFolder ?? rootPackageFolder
+        let plistKeys: [String: Any] = [
+            "CFBundleExecutable":            executableName,
+            "CFBundleIdentifier":            Self.targetIdentifier(target: testTarget, packageFolder: pkgRoot),
+            "CFBundleInfoDictionaryVersion": "6.0",
+            "CFBundleName":                  testTarget.name,
+            "CFBundlePackageType":           "BNDL",
+            "CFBundleSupportedPlatforms":    ["MacOSX"],
+        ]
+        let plistData = (try? JSONSerialization.data(withJSONObject: plistKeys, options: [.sortedKeys])) ?? Data("{}".utf8)
+        let plist = String(decoding: plistData, as: UTF8.self).replacingOccurrences(of: "'", with: "\\u0027")
+        let executable = "TreeBuilder(input: ['\(executableName)': \(testExecutableFuncName(for: testTarget.name))().output]).files"
+        let infoPlist  = "TreeBuilder(input: ['Info.plist': InfoPlistBuilder(keys: '\(plist)').plist]).files"
+        let bundleParts = ["        'executable': TreeMerger(under: 'Contents/MacOS', input: ['files': \(executable)]).files",
+                           "        'plist': TreeMerger(under: 'Contents', input: ['files': \(infoPlist)]).files"] + bundleWires
+        return ["func \(testExecutableFuncName(for: testTarget.name))() =\n    SwiftLinker(\n" + linkerArgs + "\n    )",
+                "func \(testBundleFuncName(for: testTarget.name))() =\n    TreeMerger(input: [\n"
+                    + bundleParts.joined(separator: ",\n") + "\n    ]).files"]
+    }
+
+    /// The products of one test target: its `.xctest` as a tree, and its run's result, the
+    /// line `TestBundleRunner` publishes when every test passed. The run reads the bundle
+    /// under its file name and each `testData` folder under its name.
+    private func testProducts(testTarget: SPMTarget, data: [(name: String, folder: String)], rootPackageFolder: String) -> [String] {
+        let bundleName = "\(testTarget.name).xctest"
+        let bundle     = "\(testBundleFuncName(for: testTarget.name))().files"
+        let selector   = Self.configSelector(namespace: Self.testBundleRunnerNamespace,
+                                            packageFolder: buildRoot(defaultingTo: rootPackageFolder))
+        var runnerArgs = "        configuration: ['config': \(selector)],\n" +
+                         "        bundle: ['\(bundleName)': \(bundle)]"
+        if !data.isEmpty {
+            runnerArgs += ",\n        data: [\n" + data.map { entry in
+                "            '\(entry.name)': FolderTreeBuilder(folder: ['folder': Folder(path: '\(entry.folder)').manifest]).files"
+            }.joined(separator: ",\n") + "\n        ]"
+        }
+        return ["product '\(bundleName)/' = \(bundle)",
+                "product '\(testTarget.name).result' =\n    \(Self.testBundleRunnerNode)(\n" + runnerArgs + "\n    ).result"]
     }
 
     /// The func compiling every asset catalog of one target in one actool run, as Xcode

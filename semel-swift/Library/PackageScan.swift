@@ -22,6 +22,9 @@ public struct PackageSummary: Equatable {
     /// The targets the converter compiles — regular and executable ones — so `prepare`
     /// can see which languages the tree holds (B-110).
     public let targets: [Target]
+    /// Whether the package declares a test target, which a formula asking for its tests
+    /// builds and runs (`SwiftFormulaConverter`'s `tests`, B-172).
+    public let hasTestTargets: Bool
 
     /// One compiled target: its folder, at the path the manifest names or SwiftPM's
     /// `Sources/<name>`, and the scope its `sources:` and `exclude:` draw inside it — a
@@ -64,13 +67,14 @@ public struct PackageSummary: Equatable {
     }
 
     public init(name: String, folder: URL, pathDependencies: [URL], platforms: [String: String],
-                targets: [Target] = [], binaryTargets: [BinaryTarget] = []) {
+                targets: [Target] = [], binaryTargets: [BinaryTarget] = [], hasTestTargets: Bool = false) {
         self.name             = name
         self.folder           = Self.normalized(folder)
         self.pathDependencies = pathDependencies.map(Self.normalized)
         self.platforms        = platforms
         self.targets          = targets
         self.binaryTargets    = binaryTargets
+        self.hasTestTargets   = hasTestTargets
     }
 
     /// One spelling per folder, whatever the source: dump-package's absolute string and a
@@ -205,8 +209,10 @@ public enum PackageScan {
                                                  resources: resources))
         }
 
+        let hasTestTargets = (object["targets"] as? [[String: Any]] ?? []).contains { $0["type"] as? String == "test" }
         return PackageSummary(name: name, folder: folder, pathDependencies: pathDependencies,
-                              platforms: platforms, targets: targets, binaryTargets: binaryTargets)
+                              platforms: platforms, targets: targets, binaryTargets: binaryTargets,
+                              hasTestTargets: hasTestTargets)
     }
 
     /// Where SwiftPM finds a target that names no `path:`: under the first of its predefined

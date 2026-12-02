@@ -80,6 +80,11 @@ public enum SemelSwift {
             + (compilingAssetCatalogs ? [SwiftFormulaConverter.assetCatalogCompilerNamespace] : [])
     }
 
+    /// The namespaces a formula asking for a package's tests (`tests: 'true'`, B-172) selects
+    /// from beside those: the test bundle runner's, and the string catalog compiler's, as the
+    /// bundle carries every resource bundle its code reads.
+    public static var testConfigNamespaces: [String] { SwiftFormulaConverter.testConfigNamespaces }
+
     /// Whether a target folder holding these entries — every file and folder at any depth,
     /// as paths relative to it — has an asset catalog the converter compiles, by the rule
     /// `PackageResources.detect` reads its folder with: an `.xcassets` folder the walk

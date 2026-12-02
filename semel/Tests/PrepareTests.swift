@@ -67,6 +67,8 @@ final class PrepareTests: XCTestCase {
                                         architecture: "arm64", recursiveHash: nil)
     private let xcstringstool = ToolDescriptor(name: "xcstringstool", version: "Xcode 26.6 (17F113)", platform: "macOS",
                                                architecture: "arm64", recursiveHash: nil)
+    private let xctest = ToolDescriptor(name: "xctest", version: "Xcode 26.6 (17F113)", platform: "macOS",
+                                        architecture: "arm64", recursiveHash: nil)
     private let codesign = ToolDescriptor(name: "codesign", version: "Apple codesign version 83.100.6", platform: "macOS",
                                           architecture: "arm64", recursiveHash: nil)
 
@@ -97,7 +99,7 @@ final class PrepareTests: XCTestCase {
                               return settings
                           })
         }
-        return ToolchainFacts(descriptors: descriptors ?? [swiftc, clang, swift, actool, ibtool, xcstringstool, codesign],
+        return ToolchainFacts(descriptors: descriptors ?? [swiftc, clang, swift, actool, ibtool, xcstringstool, xctest, codesign],
                               namespaces: namespaces, sdkIdentity: identity)
     }
 
@@ -192,6 +194,8 @@ final class PrepareTests: XCTestCase {
 
         XCTAssertEqual(summary.targets, [PackageSummary.Target(folder: folder("CLib/Sources/CLib")),
                                          PackageSummary.Target(folder: folder("CLib/Tools/Tool"))])
+        // But it says the package has tests a formula may ask for (B-172).
+        XCTAssertTrue(summary.hasTestTargets)
     }
 
     /// B-134. A target at its package's root, as PLCrashReporter's is: its folder is the
@@ -397,6 +401,23 @@ final class PrepareTests: XCTestCase {
             XCTAssertTrue(machine.contains("\(namespace).toolDescriptor.name="), "got:\n\(machine)")
         }
         XCTAssertFalse(machine.contains("clang.linker"), "got:\n\(machine)")
+    }
+
+    /// B-172. A root package with a test target may have its tests asked for, and a formula
+    /// that asks reads the test bundle runner's settings and the string catalog compiler's,
+    /// which build and run the bundle; a tree without one reads neither.
+    func test_theConfigCarriesTheTestNamespacesWhenARootHasTestTargets() throws {
+        try write("WithTests/Kit/Package.swift")
+        try write("WithoutTests/Kit/Package.swift")
+
+        try Preparation.run(folder: folder("WithTests"), platform: .macos, steps: steps(withTestTargets: ["Kit"]))
+        try Preparation.run(folder: folder("WithoutTests"), platform: .macos, steps: steps())
+
+        let withTests = try String(contentsOf: folder("WithTests").appendingPathComponent("semel.machine.config"), encoding: .utf8)
+        XCTAssertTrue(withTests.contains("apple.testBundleRunner.toolDescriptor.name=xctest"), "got:\n\(withTests)")
+        XCTAssertTrue(withTests.contains("apple.stringCatalogCompiler.toolDescriptor.name=xcstringstool"), "got:\n\(withTests)")
+        let withoutTests = try String(contentsOf: folder("WithoutTests").appendingPathComponent("semel.machine.config"), encoding: .utf8)
+        XCTAssertFalse(withoutTests.contains("apple."), "got:\n\(withoutTests)")
     }
 
     /// B-110. A target folder holding C sources and no Swift is compiled through clang, so
@@ -749,7 +770,8 @@ final class PrepareTests: XCTestCase {
     private func steps(vendored: @escaping ([URL], URL) throws -> [Vendoring.Copied] = { _, _ in [] },
                        vendoredChecking: (([URL], URL, Vendoring.ReadManifestFacts) throws -> [Vendoring.Copied])? = nil,
                        facts: ToolchainFacts? = nil,
-                       binaryTargets: [String: [PackageSummary.BinaryTarget]] = [:]) -> Preparation.Steps {
+                       binaryTargets: [String: [PackageSummary.BinaryTarget]] = [:],
+                       withTestTargets: Set<String> = []) -> Preparation.Steps {
         let vendor = vendoredChecking ?? { roots, into, _ in try vendored(roots, into) }
         return Preparation.Steps(
             summarize: { folder in
@@ -760,7 +782,8 @@ final class PrepareTests: XCTestCase {
                 return PackageSummary(name: name, folder: folder, pathDependencies: dependsOn,
                                       platforms: name == "Timeline" ? ["ios": "18.0"] : [:],
                                       targets: [.init(folder: folder.appendingPathComponent("Sources/\(name)", isDirectory: true))],
-                                      binaryTargets: binaryTargets[name] ?? [])
+                                      binaryTargets: binaryTargets[name] ?? [],
+                                      hasTestTargets: withTestTargets.contains(name))
             },
             vendor: vendor,
             vendorProject: { project, into, _ in

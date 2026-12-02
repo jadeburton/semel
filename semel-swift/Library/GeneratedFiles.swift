@@ -89,11 +89,15 @@ public enum GeneratedFiles {
     /// The config namespaces the formula for a tree of packages selects from: what
     /// `SwiftFormulaConverter` emits reads — the clang ones only when a target is a
     /// C-family one, and the asset catalog compiler's only when a target has a catalog,
-    /// since a block nothing reads is reported as unused on every build.
+    /// since a block nothing reads is reported as unused on every build. And when a root
+    /// package has test targets, what a formula asking for its tests reads (B-172): the
+    /// formula prepare writes does not ask, and the blocks are there for the line that does.
     public static func packageTreeNamespaces(forCFamilyTargets hasCFamilyTargets: Bool,
-                                             compilingAssetCatalogs: Bool) -> [String] {
+                                             compilingAssetCatalogs: Bool,
+                                             buildingTests: Bool = false) -> [String] {
         SemelSwift.converterConfigNamespaces(forCFamilyTargets: hasCFamilyTargets,
                                              compilingAssetCatalogs: compilingAssetCatalogs)
+            + (buildingTests ? SemelSwift.testConfigNamespaces : [])
     }
 
     /// Whether any of a tree's targets is compiled through clang, read from the target
