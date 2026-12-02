@@ -4131,14 +4131,34 @@ Open:
     incremental compile records under its stable alias, is pointed at the worktree for the
     run, so snapshot references are found. Running: 1,077 of 1,489 pass; the snapshot
     failures fail the same way under `xcodebuild` on this simulator. Open:
-    - The tests formula is removed after a run so an app edit does not compile the tests,
-      which drops its incremental states, and an incremental run is never cached: a run
-      with nothing changed recompiles the app's test build and the tests (55 s). Better:
-      the app's one compile writes its module when the project's config asks for tests, so
-      the formula can stay.
+    - Done (2026-12-02): the tests build in an engine of their own (`semel-build.sh`'s
+      `<worktree>-tests`), whose formula stays, so its states do: nothing changed 4 s, a
+      test-file edit 33 s. An app interface edit the tests do not use compiles none of
+      them (29 s, where 73), as a changed imported module no longer discards a compile's
+      state. A SparkyKit edit still compiles the whole app: its top-level operators have
+      no fingerprints in the driver's records.
     - `#filePath` reaching the worktree is the runner's link, not the build's; a
       non-incremental compile records a relative path, which no link reaches.
-    - Running tests in the graph (tier H, cached; tier R, never cached) is not started.
+    - Running tests in the graph is not started. Decided (the owner, 2026-12-02): a test
+      lives in one of two places, and there is no tier between them. **A node**, when its
+      result is a function of its inputs: the test binary, the host, the data it names
+      (SparkyKit's `testdata/`, which it reaches through `#filePath`) and the machine facts
+      it reads, the simulator runtime declared as the SDK's fingerprint is (B-47); the
+      sandbox fixes time zone, locale and seed, lets no network out and no write but to its
+      own folder, and a clock the test reads is injected. Its result is cached and shared
+      like any node's. **A client action**, otherwise: `semel-build.sh --tests` builds the
+      bundle in the graph and runs it with `xcodebuild` outside, where time lives; reruns,
+      flakiness and results never cross a port. No "run every time" node: that would be a
+      node whose output is not a function of its inputs. What decides that a test may be a
+      node: a static walk of each test method's calls against a list of the calls the SDK
+      makes hermetic, a call off the list or one not yet classified keeping it a client
+      action; and the sandbox, which fails a test that reads or writes what it did not
+      declare. Races neither proves: a client runs a node's tests again, in parallel and
+      under the thread sanitizer, and compares, as the end-to-end harness compares a build's
+      bytes; a difference is the node's bug, as `actool`'s order was (B-89). SparkyKit's
+      tests are candidates now (all 1,375 stable under time zone, locale, network and
+      write sandboxes, parallel runs and TSan, 2026-12-01); SparkyTests stay a client
+      action until the runtime is declared and their clock injected.
 12. ~~**An edit rebuilt slower than Xcode.**~~ Partly done (2026-12-01). Measured on Sparky
     (simulator, warm, 10-core Mac): a one-line comment in one app file took 80 s with
     Semel and 24 s with `xcodebuild`; a code line 99 s against 72; a code line in
