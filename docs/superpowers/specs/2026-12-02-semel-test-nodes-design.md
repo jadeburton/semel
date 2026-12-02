@@ -110,7 +110,13 @@ of its own:
    `-XCTest <Module>.<Class>`, and the converter emitting one per class from the
    bundle's test classes (read from the compiled module, as the walk will read them).
 2. The interposer and `semel verify-tests` as a script first: repeated, reordered and
-   shifted-clock runs of a bundle's classes, compared.
+   shifted-clock runs of a bundle's classes, compared. Built: `scripts/verify-tests.sh`
+   (FUTURE 11 has what it found on SparkyKit). Not yet: random order, which `xctest`
+   has no switch for, and the thread sanitizer, which needs the bundle built with it.
+2a. `TestBundleRunner` fixing the locale as the verifier does: Foundation reads it from
+   the user's preferences, not from `LANG`, so the node runs today in the machine
+   user's region and languages. It needs a launcher of its own in place of
+   `sandbox-exec`, which strips the `DYLD_*` variables the library is inserted with.
 3. `SwiftCompiler` writing an index store when asked, and the static walk as a node over
    it and the project's list; the converter then gates each class's runner on its
    verdict.
