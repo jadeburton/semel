@@ -29,6 +29,7 @@ public enum SemelApple {
             CodeSigner.self,
             CoreDataModelCompiler.self,
             ShellScriptPhase.self,
+            TestBundleRunner.self,
         ])
 
         // How actool, ibtool, xcstringstool, codesign and momc are found on this machine and versioned.
@@ -72,6 +73,13 @@ public enum SemelApple {
                                              machineFileWriter: prepare))
         ToolNamespaceRegistry.register(.init(namespace: StringCatalogCompilerConfiguration.settingNamespace,
                                              toolName: "xcstringstool",
+                                             machineSettingKeys: [system],
+                                             machineSettings: { _ in HostOperatingSystem.machineSettings },
+                                             machineFileWriter: prepare))
+        // A test bundle's run is told the system's build: its tests run on the system's
+        // frameworks (B-172).
+        ToolNamespaceRegistry.register(.init(namespace: TestBundleRunnerConfiguration.settingNamespace,
+                                             toolName: "xctest",
                                              machineSettingKeys: [system],
                                              machineSettings: { _ in HostOperatingSystem.machineSettings },
                                              machineFileWriter: prepare))
