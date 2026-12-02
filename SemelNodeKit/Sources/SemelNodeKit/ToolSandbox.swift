@@ -46,6 +46,52 @@ public enum ToolSandbox {
     /// runs share one. The runner takes it out of the tool's environment.
     public static let stableAliasNameKey = "SEMEL_STABLE_ALIAS_NAME"
 
+    /// The environment key a node sets to `true` to have its tool run confined: no network,
+    /// and no write outside its sandbox but to the null device and a terminal. For a tool
+    /// whose result is only a function of its inputs if it reaches nothing else — a test
+    /// bundle's run, whose tests could otherwise talk to a server or leave a file for the
+    /// next run (B-172). The runner takes it out of the tool's environment.
+    public static let confinementKey = "SEMEL_CONFINED"
+
+    /// What a confined tool runs under, `sandbox-exec`'s profile language: reads are left
+    /// alone, as a tool reads its toolchain and the system's frameworks, which the key names
+    /// by their fingerprints; the network and writes are what reach beyond the run. The
+    /// sandbox's real path is the profile's `SANDBOX` parameter.
+    ///
+    /// ISSUE: writes are also let into the user's temporary and cache folders
+    /// (`USER_TEMP`, `USER_CACHE`): a confined process's Foundation puts its temporary
+    /// files there whatever `TMPDIR` says, and AVFoundation's writers and every test that
+    /// makes a scratch file go through it. A tool could leave a file there under a name it
+    /// reads on its next run; running it twice and comparing is what finds that.
+    public static let confinementProfile = """
+        (version 1)
+        (allow default)
+        (deny network*)
+        (deny file-write*)
+        (allow file-write* (subpath (param "SANDBOX")) (subpath (param "USER_TEMP")) (subpath (param "USER_CACHE"))
+                           (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/fd/"))
+        """
+
+    /// The user's temporary and cache folders, by their real paths, as `confstr` names
+    /// them: the two a confined tool may also write in. Real by `realpath`, which keeps
+    /// `/private/var/…`, the name the profile matches against; Foundation's
+    /// `resolvingSymlinksInPath` gives `/var/…`, which matches nothing.
+    public static var userWritableFolders: (temporary: String, cache: String) {
+        func folder(_ name: Int32) -> String {
+            var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+            guard confstr(name, &buffer, buffer.count) > 0,
+                  let real = realpath(buffer, nil) else {
+                return NSTemporaryDirectory()
+            }
+            defer { free(real) }
+            return String(cString: real)
+        }
+        return (folder(_CS_DARWIN_USER_TEMP_DIR), folder(_CS_DARWIN_USER_CACHE_DIR))
+    }
+
+    /// The program that confines a tool.
+    public static let confiningProgram = "/usr/bin/sandbox-exec"
+
     /// Where the aliases are.
     public static var stableAliasFolder: URL {
         URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true).appendingPathComponent("semel-stable-aliases", isDirectory: true)
