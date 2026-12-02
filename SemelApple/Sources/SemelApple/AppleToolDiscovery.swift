@@ -24,6 +24,9 @@ enum AppleToolDiscovery {
             ToolFinder(name: "codesign", locate: { locate("codesign") }, version: codesignVersion(at:)),
             // momc answers no `--version`; the Xcode that ships it decides its output.
             ToolFinder(name: "momc", locate: { locate("momc") }, version: { _ in xcodeVersion() }),
+            // xctest answers no `--version` either; it runs a bundle with the XCTest of the
+            // Xcode that ships it.
+            ToolFinder(name: "xctest", locate: { locate("xctest") }, version: { _ in xcodeVersion() }),
         ]
     }
 

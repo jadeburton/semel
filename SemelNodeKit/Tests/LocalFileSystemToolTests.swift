@@ -258,6 +258,84 @@ final class LocalFileSystemToolTests: XCTestCase {
         XCTAssertEqual(objectTime, longAgo)
     }
 
+    /// A confined tool writes in its sandbox and nowhere else, and reaches no network; the
+    /// key that asked for it is not in its environment.
+    func test_aConfinedToolWritesOnlyInItsSandboxAndReachesNoNetwork() throws {
+        let result = try runReachingOut(environment: [ToolSandbox.confinementKey: "true"])
+
+        XCTAssertEqual(result.output.infoOutput, "wrote inside\nnetwork 7\n0\n\n", result.output.errorOutput)
+        XCTAssertNotNil(result.output.outputFiles["inside.txt"])
+        XCTAssertFalse(result.wroteOutside)
+    }
+
+    /// The same tool unconfined writes where it likes and reaches a listener, which is what
+    /// the test above relies on telling apart: curl's 52 is an empty reply from the
+    /// listener, 7 a connection it could not make.
+    func test_anUnconfinedToolWritesOutsideItsSandboxAndReachesTheNetwork() throws {
+        let result = try runReachingOut(environment: [:])
+
+        XCTAssertEqual(result.output.infoOutput, "wrote inside\nwrote outside\nnetwork 52\n0\n\n", result.output.errorOutput)
+        XCTAssertTrue(result.wroteOutside)
+    }
+
+    /// A confined tool may make a scratch file in the user's temporary folder, where a
+    /// confined process's Foundation puts its temporary files whatever `TMPDIR` says.
+    func test_aConfinedToolWritesInTheUsersTemporaryFolder() throws {
+        let scratch = "\(ToolSandbox.userWritableFolders.temporary)/semel-confined-\(UUID().uuidString)"
+        defer { try? FileManager.default.removeItem(atPath: scratch) }
+        let result = try LocalFileSystemTool(localPath: "/bin/sh")
+            .execute(arguments: ["-c", "echo scratch > '\(scratch)' && echo wrote scratch"],
+                     environment: [ToolSandbox.confinementKey: "true"],
+                     inputFiles: [],
+                     expectedOutputFileNames: [])
+
+        XCTAssertEqual(result.infoOutput, "wrote scratch\n\n", result.errorOutput)
+        XCTAssertTrue(ToolSandbox.userWritableFolders.temporary.hasPrefix("/private/"), ToolSandbox.userWritableFolders.temporary)
+    }
+
+    /// A tool that writes in its sandbox and outside it, and connects to a listener this
+    /// test starts on the loopback. Outside is `/private/tmp`, not the user's temporary
+    /// folder, which a confined tool may write in.
+    private func runReachingOut(environment: [String: String]) throws -> (output: SimplifiedToolExecuteResult, wroteOutside: Bool) {
+        let outside = "/private/tmp/semel-reaching-\(UUID().uuidString)"
+        defer { try? FileManager.default.removeItem(atPath: outside) }
+        let port = Int.random(in: 20_000...40_000)
+        let listener = Process()
+        listener.executableURL = URL(fileURLWithPath: "/usr/bin/nc")
+        listener.arguments = ["-l", "127.0.0.1", String(port)]
+        listener.standardOutput = FileHandle.nullDevice
+        try listener.run()
+        defer { listener.terminate() }
+        Thread.sleep(forTimeInterval: 0.5)
+        let script = """
+            echo inside > inside.txt && echo wrote inside
+            echo outside > '\(outside)' 2>/dev/null && echo wrote outside
+            /usr/bin/curl -s -m 5 http://127.0.0.1:\(port) >/dev/null 2>&1; echo "network $?"
+            env | grep -c SEMEL_CONFINED
+            """
+        let output = try LocalFileSystemTool(localPath: "/bin/sh")
+            .execute(arguments: ["-c", script],
+                     environment: environment,
+                     inputFiles: [],
+                     expectedOutputFileNames: ["inside.txt"])
+        return (output, FileManager.default.fileExists(atPath: outside))
+    }
+
+    /// A stream that is not UTF-8 throughout — two frontends' writes interleaved inside a
+    /// character, say — is still read, the bytes that are not replaced, rather than lost.
+    func test_aStreamWithABrokenCharacterIsStillRead() throws {
+        let result = try LocalFileSystemTool(localPath: "/bin/sh")
+            .execute(arguments: ["-c", #"printf 'before\n\342\200 broken\nafter: \342\200\230quoted\342\200\231\n' >&2; printf 'out \342\n'"#],
+                     environment: [:],
+                     inputFiles: [],
+                     expectedOutputFileNames: [])
+
+        XCTAssertEqual(result.exitCode, 0)
+        XCTAssertTrue(result.errorOutput.hasPrefix("before\n"), result.errorOutput)
+        XCTAssertTrue(result.errorOutput.contains("after: \u{2018}quoted\u{2019}\n"), result.errorOutput)
+        XCTAssertTrue(result.infoOutput.hasPrefix("out "), result.infoOutput)
+    }
+
     /// A link among the inputs is laid as the link it is, beside the files it names (B-77),
     /// and a file given a mode is laid with it, writable, where the store's objects are
     /// read-only; in an output folder a link comes back as the link it is, and what it names

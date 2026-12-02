@@ -153,9 +153,17 @@ public class LocalFileSystemTool: ToolRunner {
         }
 
         let process = Foundation.Process()
-        process.executableURL = Foundation.URL(fileURLWithPath: localPath)
-        process.arguments = arguments.map(aliased)
         process.currentDirectoryURL = Foundation.URL(fileURLWithPath: sandboxPath)
+        if environment[ToolSandbox.confinementKey] == "true" {
+            process.executableURL = Foundation.URL(fileURLWithPath: ToolSandbox.confiningProgram)
+            let userFolders = ToolSandbox.userWritableFolders
+            process.arguments = ["-p", ToolSandbox.confinementProfile, "-D", "SANDBOX=\(canonicalSandboxPath)",
+                                 "-D", "USER_TEMP=\(userFolders.temporary)", "-D", "USER_CACHE=\(userFolders.cache)", localPath]
+                              + arguments.map(aliased)
+        } else {
+            process.executableURL = Foundation.URL(fileURLWithPath: localPath)
+            process.arguments = arguments.map(aliased)
+        }
 
         var processEnvironment: [String: String] = [
             "PATH":   "/usr/bin:/bin:/usr/sbin:/sbin",
@@ -168,7 +176,7 @@ public class LocalFileSystemTool: ToolRunner {
 
         // A value may name the sandbox by `ToolSandbox.realRootToken`, for a tool that can
         // only be told to record `/semel` by naming the folder it would record instead.
-        for (key, value) in environment where key != ToolSandbox.stableAliasNameKey {
+        for (key, value) in environment where key != ToolSandbox.stableAliasNameKey && key != ToolSandbox.confinementKey {
             processEnvironment[key] = aliased(value.replacingOccurrences(of: ToolSandbox.realRootToken, with: canonicalSandboxPath))
         }
 
@@ -215,13 +223,18 @@ public class LocalFileSystemTool: ToolRunner {
 
         let exitCode = process.terminationStatus
 
-        // 5. Forward stdout and stderr to ToolOutput.
-        if let text = String(data: stdoutData, encoding: .utf8), !text.isEmpty {
-            output.logMessage(text)
+        // 5. Forward stdout and stderr to ToolOutput. Decoded with what is not UTF-8
+        // replaced: a tool whose processes write one stream at once — the Swift driver's
+        // frontends — can split a character between two writes, and a strict decode would
+        // drop the whole stream, diagnostics with it.
+        let stdoutText = String(decoding: stdoutData, as: UTF8.self)
+        if !stdoutText.isEmpty {
+            output.logMessage(stdoutText)
         }
 
-        if let text = String(data: stderrData, encoding: .utf8), !text.isEmpty {
-            output.logError(text)
+        let stderrText = String(decoding: stderrData, as: UTF8.self)
+        if !stderrText.isEmpty {
+            output.logError(stderrText)
         }
 
         // 6. Store each expected output file straight from the sandbox — hashed mapped,
