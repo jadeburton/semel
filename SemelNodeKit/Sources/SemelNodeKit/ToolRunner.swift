@@ -165,16 +165,23 @@ public struct FileNameAndContent {
     /// `codesign` writes a bundle's `_CodeSignature/CodeResources` over the one there —
     /// is handed it writable.
     public let mode: UInt16?
+    /// Whether the file is laid with a modification time of the moment it is laid, rather
+    /// than the stored object's. For a tool that keeps its own state from run to run and
+    /// takes a file as changed only when it is newer than that state, as the Swift driver
+    /// takes an imported module: a laid file's time is when its object was last stored,
+    /// which says nothing about whether it is the file the tool last saw.
+    public let isLaidAsNew: Bool
 
     public init(filePath: String, hash: String) {
         self.init(filePath: filePath, hash: hash, mode: nil)
     }
 
-    public init(filePath: String, hash: String, mode: UInt16?) {
+    public init(filePath: String, hash: String, mode: UInt16?, isLaidAsNew: Bool = false) {
         self.filePath = filePath
         self.hash = hash
         self.symbolicLinkTarget = nil
         self.mode = mode
+        self.isLaidAsNew = isLaidAsNew
     }
 
     /// A symbolic link at `filePath` to `target`, laid in the sandbox as a link.
@@ -183,6 +190,15 @@ public struct FileNameAndContent {
         self.hash = ""
         self.symbolicLinkTarget = target
         self.mode = nil
+        self.isLaidAsNew = false
+    }
+
+    /// This file, laid with a modification time of the moment it is laid.
+    public func laidAsNew() -> FileNameAndContent {
+        guard symbolicLinkTarget == nil else {
+            return self
+        }
+        return FileNameAndContent(filePath: filePath, hash: hash, mode: mode, isLaidAsNew: true)
     }
 }
 

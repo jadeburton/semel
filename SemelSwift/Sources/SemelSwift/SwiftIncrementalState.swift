@@ -12,9 +12,13 @@
 //
 //  Guards against a compiler's bug carried from run to run:
 //  - The state is used only when its fingerprint is this run's: the same configuration,
-//    tool and SDK, and the same bytes of every module, header, framework and macro the
-//    compile reads. Only the sources may differ, and the driver compares those by their
-//    content (`-enable-incremental-file-hashing`), never by a time.
+//    tool and SDK, and the same bytes of every header, framework and macro the compile
+//    reads. The sources may differ, and the driver compares those by their content
+//    (`-enable-incremental-file-hashing`). So may an imported Swift module: the compiler
+//    writes into a module what each of its declarations is, and the driver recompiles only
+//    the files that use one that changed. The driver takes a module as changed when it is
+//    newer than its last run, so a module that is not the one the state was made with is
+//    laid with the time of this run (`importedModulesDiffering`), whatever its object's.
 //  - After `incrementalCleanEvery` runs from a state, the next is clean.
 //  - A run that used a state is not `reproducible`: what it wrote is never cached, so an
 //    object it kept wrongly reaches no other build and no other machine.
@@ -106,8 +110,9 @@ struct SwiftIncrementalState {
         return text
     }
 
+    /// What a state is used under: every line of `inputs`, an imported module's by its path.
     static func fingerprint(ofInputs inputs: String) -> String {
-        SHA256.hash(data: Data(inputs.utf8)).map { String(format: "%02x", $0) }.joined()
+        SHA256.hash(data: Data(withoutImportedModuleContent(inputs).utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
     /// The lines of `inputs` that are not this state's, a few, for a run to say why it did
@@ -115,6 +120,38 @@ struct SwiftIncrementalState {
     func linesDiffering(from inputs: String) -> [String] {
         let mine = Set(self.inputs.split(separator: "\n"))
         return inputs.split(separator: "\n").filter { !mine.contains($0) }.prefix(8).map(String.init)
+    }
+
+    /// Whether the input at `path` is an imported Swift module, which the driver follows
+    /// from run to run itself: `modules/GRDB.swiftmodule`.
+    static func isImportedSwiftModule(_ path: Substring) -> Bool {
+        path.hasSuffix(".swiftmodule")
+    }
+
+    /// The paths of the imported Swift modules in `inputs` that are not the ones this state
+    /// was made with, in path order: the ones the driver has to see as changed.
+    func importedModulesDiffering(from inputs: String) -> [String] {
+        let mine = Set(self.inputs.split(separator: "\n"))
+        return inputs.split(separator: "\n")
+            .filter { line in !mine.contains(line) && Self.isImportedSwiftModule(Self.path(ofLine: line)) }
+            .map { String(Self.path(ofLine: $0)) }
+    }
+
+    /// The path a line of `inputs` names, or the whole line for one of the configuration's.
+    private static func path(ofLine line: Substring) -> Substring {
+        line.split(separator: "\t", maxSplits: 1, omittingEmptySubsequences: false).first ?? line
+    }
+
+    /// `inputs` as the fingerprint is taken of it: an imported Swift module by its path
+    /// alone, as its bytes are the driver's to compare.
+    private static func withoutImportedModuleContent(_ inputs: String) -> String {
+        inputs.split(separator: "\n", omittingEmptySubsequences: false).map { line in
+            let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
+            guard fields.count == 3, isImportedSwiftModule(fields[0]) else {
+                return String(line)
+            }
+            return "\(fields[0])\t\t\(fields[2])"
+        }.joined(separator: "\n")
     }
 
     /// One line saying what the driver compiled, from its `-driver-show-incremental`

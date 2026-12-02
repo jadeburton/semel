@@ -235,6 +235,29 @@ final class LocalFileSystemToolTests: XCTestCase {
                        .engine(.toolWroteNothing(tool: "clang", status: 0, paths: ["out.o"])))
     }
 
+    /// A file laid as new has the time it is laid at, where another keeps its stored
+    /// object's, which here is a year 2001's; the object keeps its own.
+    func test_aFileLaidAsNewHasTheTimeItIsLaidAt() throws {
+        let hash = try "module".intern()
+        let objectPath = DataObjectStore.shared.objectURL(hash: hash).path
+        let longAgo = Date(timeIntervalSince1970: 1_000_000_000)
+        try FileManager.default.setAttributes([.modificationDate: longAgo], ofItemAtPath: objectPath)
+        let laid = FileNameAndContent(filePath: "new/A.swiftmodule", hash: hash)
+        let result = try LocalFileSystemTool(localPath: "/bin/sh")
+            .execute(arguments: ["-c", "stat -f %m old/A.swiftmodule new/A.swiftmodule"],
+                     environment: [:],
+                     inputFiles: [FileNameAndContent(filePath: "old/A.swiftmodule", hash: hash), laid.laidAsNew()],
+                     expectedOutputFileNames: [])
+
+        XCTAssertEqual(result.exitCode, 0, result.errorOutput)
+        let times = result.infoOutput.split(separator: "\n").compactMap { TimeInterval(String($0)) }
+        XCTAssertEqual(times.count, 2, result.infoOutput)
+        XCTAssertEqual(times.first, longAgo.timeIntervalSince1970)
+        XCTAssertGreaterThan(times.last ?? 0, Date().timeIntervalSince1970 - 60)
+        let objectTime = try FileManager.default.attributesOfItem(atPath: objectPath)[.modificationDate] as? Date
+        XCTAssertEqual(objectTime, longAgo)
+    }
+
     /// A link among the inputs is laid as the link it is, beside the files it names (B-77),
     /// and a file given a mode is laid with it, writable, where the store's objects are
     /// read-only; in an output folder a link comes back as the link it is, and what it names

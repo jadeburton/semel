@@ -106,6 +106,10 @@ public class LocalFileSystemTool: ToolRunner {
                 if let mode = inputFile.mode {
                     try fileManager.setAttributes([.posixPermissions: NSNumber(value: mode)], ofItemAtPath: destinationURL.path)
                 }
+                // The clone's own time, not the stored object's, which it shares no inode with.
+                if inputFile.isLaidAsNew {
+                    try fileManager.setAttributes([.modificationDate: Date()], ofItemAtPath: destinationURL.path)
+                }
 
             } catch {
                 throw LocalFileSystemToolError.failedToWriteInputFile(fileName: inputFile.filePath,
