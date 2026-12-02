@@ -23,6 +23,7 @@ public enum SemelSwift {
             SwiftFormulaConverter.self,
             ModuleMapWriter.self,
             ResourceBundleAccessorWriter.self,
+            SwiftCallGraph.self,
         ])
         // A Package.swift is not discovered as a project of its own. A formula names the
         // package it builds — `include SwiftFormulaConverter(path: <.>).formula` — and the
