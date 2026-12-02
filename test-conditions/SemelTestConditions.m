@@ -1,18 +1,18 @@
 //
-//  test-conditions.m
-//  verify-tests
+//  SemelTestConditions.m
+//  SemelTestConditions
 //
 //  Sets the conditions a test run must not depend on, in the process it is inserted into:
 //  moves the wall clock by SEMEL_CLOCK_SHIFT seconds, and sets Foundation's locale to
-//  SEMEL_LOCALE, so a test whose result depends on either shows it (B-172).
+//  SEMEL_LOCALE, so a test whose result depends on either shows it (B-172). Semel ships it
+//  beside its executables: TestBundleRunner inserts it to fix the locale of every run, and
+//  scripts/verify-tests.sh to move the clock, the zone and the locale and compare.
 //
 //  The locale is here because nothing outside the process sets it: Locale.current is read
 //  from the user's preferences (AppleLocale, with its region), not from LANG or LC_ALL,
 //  `xctest` refuses the `-AppleLocale` argument that would set it, and a preferences home
 //  of its own (CFFIXED_USER_HOME) does not move it. Set in the argument domain, in memory,
-//  before any test runs, it takes. ISSUE: TestBundleRunner sets LANG and LC_ALL and so
-//  does not fix the locale: a node's tests see the region of the machine's user, an input
-//  no key holds. The verifier's "user-locale" run is the one that shows a test reading it.
+//  before any test runs, it takes, with the language alone as the preferred languages.
 //
 //  Inserted with DYLD_INSERT_LIBRARIES; each replacement is installed by dyld through the
 //  __interpose section, and so reaches every reader in the process: the test, the code

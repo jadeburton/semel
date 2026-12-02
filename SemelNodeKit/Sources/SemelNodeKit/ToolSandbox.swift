@@ -53,7 +53,7 @@ public enum ToolSandbox {
     /// next run (B-172). The runner takes it out of the tool's environment.
     public static let confinementKey = "SEMEL_CONFINED"
 
-    /// What a confined tool runs under, `sandbox-exec`'s profile language: reads are left
+    /// What a confined tool runs under, in `sandbox-exec`'s profile language: reads are left
     /// alone, as a tool reads its toolchain and the system's frameworks, which the key names
     /// by their fingerprints; the network and writes are what reach beyond the run. The
     /// sandbox's real path is the profile's `SANDBOX` parameter.
@@ -89,8 +89,18 @@ public enum ToolSandbox {
         return (folder(_CS_DARWIN_USER_TEMP_DIR), folder(_CS_DARWIN_USER_CACHE_DIR))
     }
 
-    /// The program that confines a tool.
-    public static let confiningProgram = "/usr/bin/sandbox-exec"
+    /// The program that confines a tool, with `sandbox-exec`'s arguments: Semel's own
+    /// launcher, because `sandbox-exec` is protected and strips the `DYLD_*` variables a
+    /// confined test run needs (`ShippedBinary.confiningLauncher`).
+    public static func confiningProgram() throws -> String {
+        try ShippedBinary.confiningLauncher.requirePath()
+    }
+
+    /// What a node whose tool runs confined adds to its key: the launcher's bytes, which
+    /// are part of the run.
+    public static var confinementCacheKeyMaterial: String {
+        ShippedBinary.confiningLauncher.cacheKeyMaterial
+    }
 
     /// Where the aliases are.
     public static var stableAliasFolder: URL {

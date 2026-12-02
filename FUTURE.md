@@ -4188,7 +4188,12 @@ Open:
       user's preferences (here `en_US@rg=dezzzz`, a comma for a decimal point), so a
       node's tests read the region and languages of the machine's user, an input no key
       holds. `xctest` refuses `-AppleLocale`, and `sandbox-exec` strips `DYLD_*`, so the
-      node needs the verifier's route: its own confining launcher and the library.
+      node needs the verifier's route: its own confining launcher and the library. Step 2a
+      takes it (2026-12-02): Semel builds and ships `semel-confine` (SemelNodeKit) and
+      `libSemelTestConditions.dylib` (the root package) beside its executables
+      (`ShippedBinary`); every confined tool runs under the launcher, and
+      `TestBundleRunner` inserts the library with `SEMEL_LOCALE=en_US`, keys its runs by
+      both binaries' bytes, and fails a run the library did not get into.
 12. ~~**An edit rebuilt slower than Xcode.**~~ Partly done (2026-12-01). Measured on Sparky
     (simulator, warm, 10-core Mac): a one-line comment in one app file took 80 s with
     Semel and 24 s with `xcodebuild`; a code line 99 s against 72; a code line in

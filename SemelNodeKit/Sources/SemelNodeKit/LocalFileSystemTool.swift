@@ -155,7 +155,7 @@ public class LocalFileSystemTool: ToolRunner {
         let process = Foundation.Process()
         process.currentDirectoryURL = Foundation.URL(fileURLWithPath: sandboxPath)
         if environment[ToolSandbox.confinementKey] == "true" {
-            process.executableURL = Foundation.URL(fileURLWithPath: ToolSandbox.confiningProgram)
+            process.executableURL = Foundation.URL(fileURLWithPath: try ToolSandbox.confiningProgram())
             let userFolders = ToolSandbox.userWritableFolders
             process.arguments = ["-p", ToolSandbox.confinementProfile, "-D", "SANDBOX=\(canonicalSandboxPath)",
                                  "-D", "USER_TEMP=\(userFolders.temporary)", "-D", "USER_CACHE=\(userFolders.cache)", localPath]

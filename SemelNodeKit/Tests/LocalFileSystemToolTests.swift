@@ -293,6 +293,54 @@ final class LocalFileSystemToolTests: XCTestCase {
         XCTAssertTrue(ToolSandbox.userWritableFolders.temporary.hasPrefix("/private/"), ToolSandbox.userWritableFolders.temporary)
     }
 
+    /// A confined tool keeps the `DYLD_*` variables it is given, which `sandbox-exec` would
+    /// strip: a test run is inserted with a library through one. The tool is compiled here,
+    /// because every program the system ships is protected and is stripped of them anyway.
+    func test_aConfinedToolKeepsTheDyldVariables() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("semel-dyld-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let source = folder.appendingPathComponent("printer.c")
+        let printer = folder.appendingPathComponent("printer")
+        let program = """
+            #include <stdio.h>
+            #include <stdlib.h>
+            int main(void) {
+                const char *value = getenv("DYLD_FALLBACK_LIBRARY_PATH");
+                puts(value ? value : "none");
+                return 0;
+            }
+
+            """
+        try Data(program.utf8).write(to: source)
+        let compiler = try LocalFileSystemTool(localPath: "/usr/bin/cc")
+            .execute(arguments: ["-o", printer.path, source.path], environment: [:], inputFiles: [], expectedOutputFileNames: [])
+        XCTAssertEqual(compiler.exitCode, 0, compiler.errorOutput)
+
+        let result = try LocalFileSystemTool(localPath: printer.path)
+            .execute(arguments: [],
+                     environment: [ToolSandbox.confinementKey: "true", "DYLD_FALLBACK_LIBRARY_PATH": "/semel-kept"],
+                     inputFiles: [],
+                     expectedOutputFileNames: [])
+
+        XCTAssertEqual(result.infoOutput, "/semel-kept\n\n", result.errorOutput)
+    }
+
+    /// Without the launcher beside Semel's executables a confined tool does not run at all,
+    /// and the error says where it was looked for.
+    func test_withoutTheLauncherAConfinedToolDoesNotRun() throws {
+        let searchFolders = ShippedBinary.searchFolders
+        defer { ShippedBinary.searchFolders = searchFolders }
+        ShippedBinary.searchFolders = [URL(fileURLWithPath: "/semel-nowhere")]
+
+        let tool = try LocalFileSystemTool(localPath: "/bin/sh")
+        XCTAssertThrowsError(try tool.execute(arguments: ["-c", "true"], environment: [ToolSandbox.confinementKey: "true"],
+                                              inputFiles: [], expectedOutputFileNames: [])) { error in
+            XCTAssertTrue("\(error)".contains("semel-confine"), "\(error)")
+            XCTAssertTrue("\(error)".contains("/semel-nowhere"), "\(error)")
+        }
+    }
+
     /// A tool that writes in its sandbox and outside it, and connects to a listener this
     /// test starts on the loopback. Outside is `/private/tmp`, not the user's temporary
     /// folder, which a confined tool may write in.
