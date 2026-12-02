@@ -258,6 +258,21 @@ final class LocalFileSystemToolTests: XCTestCase {
         XCTAssertEqual(objectTime, longAgo)
     }
 
+    /// A stream that is not UTF-8 throughout — two frontends' writes interleaved inside a
+    /// character, say — is still read, the bytes that are not replaced, rather than lost.
+    func test_aStreamWithABrokenCharacterIsStillRead() throws {
+        let result = try LocalFileSystemTool(localPath: "/bin/sh")
+            .execute(arguments: ["-c", #"printf 'before\n\342\200 broken\nafter: \342\200\230quoted\342\200\231\n' >&2; printf 'out \342\n'"#],
+                     environment: [:],
+                     inputFiles: [],
+                     expectedOutputFileNames: [])
+
+        XCTAssertEqual(result.exitCode, 0)
+        XCTAssertTrue(result.errorOutput.hasPrefix("before\n"), result.errorOutput)
+        XCTAssertTrue(result.errorOutput.contains("after: \u{2018}quoted\u{2019}\n"), result.errorOutput)
+        XCTAssertTrue(result.infoOutput.hasPrefix("out "), result.infoOutput)
+    }
+
     /// A link among the inputs is laid as the link it is, beside the files it names (B-77),
     /// and a file given a mode is laid with it, writable, where the store's objects are
     /// read-only; in an output folder a link comes back as the link it is, and what it names
