@@ -478,7 +478,8 @@ public enum Preparation {
             let vendoredSummaries = try vendoredManifestFolders(in: dependencies).map(summarizeVendored)
             namespaces = GeneratedFiles.packageTreeNamespaces(
                 forCFamilyTargets:      GeneratedFiles.hasCFamilyTargets(in: summaries + vendoredSummaries),
-                compilingAssetCatalogs: GeneratedFiles.hasAssetCatalogs(in: summaries + vendoredSummaries))
+                compilingAssetCatalogs: GeneratedFiles.hasAssetCatalogs(in: summaries + vendoredSummaries),
+                buildingTests:          report.roots.contains(where: \.hasTestTargets))
             allSummaries = summaries + vendoredSummaries
         }
 

@@ -16,9 +16,10 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
 
     // MARK: - Helpers
 
-    private func makeConverter(root: String? = nil) throws -> SwiftFormulaConverter {
-        try SwiftFormulaConverter(thisNode: NodeRecord(id: 1, kind: SwiftFormulaConverter.kind,
-                                                       properties: root.map { [SwiftFormulaConverter.rootProperty: $0] } ?? [:]))
+    private func makeConverter(root: String? = nil, properties: [String: String] = [:]) throws -> SwiftFormulaConverter {
+        var allProperties = properties
+        allProperties[SwiftFormulaConverter.rootProperty] = root
+        return try SwiftFormulaConverter(thisNode: NodeRecord(id: 1, kind: SwiftFormulaConverter.kind, properties: allProperties))
     }
 
     /// The converter asks for every compilable target's folder as a tree before generating
@@ -65,7 +66,8 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
                          linkerSettings: String? = nil,
                          supplyTargetFolders: Bool = true,
                          root: String? = nil,
-                         crates: [String: String] = [:]) throws -> ProcessOutput {
+                         crates: [String: String] = [:],
+                         properties: [String: String] = [:]) throws -> ProcessOutput {
         let manifest = FolderManifest(baseFolderPath: packageFolder, entries: folderContents[packageFolder] ?? [])
         var externalValues = [String: NodeValue]()
         for (path, externalJSON) in externalManifests {
@@ -93,7 +95,7 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
         // of each package whose lock is there, from `contentRoots`. The linker's settings,
         // asked for when a linker setting is conditional on a platform (B-55), from
         // `linkerSettings`, and left unanswered without it.
-        let converter = try makeConverter(root: root)
+        let converter = try makeConverter(root: root, properties: properties)
         for _ in 0..<8 {
             let output = try converter.process(input: ProcessInput(inputValues: inputValues))
             func asked(_ port: String) -> [String] {
@@ -3328,5 +3330,135 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
 
         XCTAssertEqual(try externalSpecs(output).keys.sorted(),
                        ["input:/repo/Packages/DatabaseModels/Dependencies/GRDB.swift"])
+    }
+
+    // MARK: - Tests (B-172)
+
+    /// A library with a resource and a test target beside it, at SwiftPM's default
+    /// `Tests/KitTests`, with resources of its own.
+    private let packageWithTests = """
+        {
+          "name": "Kit",
+          "dependencies": [],
+          "products": [{"name": "Kit", "targets": ["Kit"], "type": {"library": ["automatic"]}}],
+          "targets": [
+            {"name": "Kit", "type": "regular", "dependencies": [],
+             "resources": [{"path": "Strings.txt", "rule": {"copy": {}}}]},
+            {"name": "KitTests", "type": "test", "dependencies": [{"byName": ["Kit", null]}],
+             "resources": [{"path": "Resources/vector.json", "rule": {"copy": {}}}]}
+          ]
+        }
+        """
+
+    private var packageWithTestsFolders: [String: [FolderManifestEntry]] {
+        ["input:/pkg":                         [folder("Sources"), folder("Tests"), file("Package.swift")],
+         "input:/pkg/Tests":                   [folder("KitTests")],
+         "input:/pkg/Sources/Kit":             [file("Kit.swift"), file("Strings.txt")],
+         "input:/pkg/Tests/KitTests":          [file("KitTests.swift"), folder("Resources")],
+         "input:/pkg/Tests/KitTests/Resources": [file("vector.json")]]
+    }
+
+    private func testsFormula(properties: [String: String], sdk: String = "macosx") throws -> String {
+        let output = try convert(json: packageWithTests, folderContents: packageWithTestsFolders,
+                                 linkerSettings: "sdk=\(sdk)\n", properties: properties)
+        return try XCTUnwrap(output.outputValues[SwiftFormulaConverter.formulaOutput]).expectValue().resolveAsString()
+    }
+
+    /// The library is compiled again with testing enabled, for the tests' `@testable
+    /// import`, and the product's own compile is left as it was; the tests compile against
+    /// the testable module, find XCTest, and carry their own resource bundle's accessor.
+    func test_testsAskedForCompileTheTestTargetAgainstATestableCompileOfTheLibrary() throws {
+        let result = try testsFormula(properties: ["tests": "true"])
+
+        let testable = try funcDefinition("testableCompilerKit", in: result)
+        XCTAssertTrue(testable.contains("arguments: '-enable-testing'"), "got:\n\(testable)")
+        XCTAssertTrue(testable.contains("resourceBundleName: 'Kit_Kit'"), "got:\n\(testable)")
+        XCTAssertFalse(try funcDefinition("compilerKit", in: result).contains("enable-testing"), "got:\n\(result)")
+
+        let tests = try funcDefinition("compilerKitTests", in: result)
+        XCTAssertTrue(tests.contains("Folder(path: 'input:/pkg/Tests/KitTests').manifest"), "got:\n\(tests)")
+        XCTAssertTrue(tests.contains("'Kit': testableCompilerKit().swiftmodule"), "got:\n\(tests)")
+        XCTAssertTrue(tests.contains("findsTestingModules: 'true'"), "got:\n\(tests)")
+        XCTAssertTrue(tests.contains("resourceBundleName: 'Kit_KitTests'"), "got:\n\(tests)")
+        XCTAssertFalse(tests.contains("enable-testing"), "got:\n\(tests)")
+    }
+
+    /// The objects are linked into a loadable bundle with XCTest, the testable library's
+    /// and not the product's, and laid out as a Mac `.xctest` with every resource bundle
+    /// at its top, where `Bundle.module` looks.
+    func test_testsAskedForLinkAMacTestBundleCarryingEveryResourceBundle() throws {
+        let result = try testsFormula(properties: ["tests": "true"])
+
+        let executable = try funcDefinition("testExecutableKitTests", in: result)
+        XCTAssertTrue(executable.contains("linkage: 'bundle'"), "got:\n\(executable)")
+        XCTAssertTrue(executable.contains("arguments: '-framework,XCTest'"), "got:\n\(executable)")
+        XCTAssertTrue(executable.contains("findsTestingModules: 'true'"), "got:\n\(executable)")
+        XCTAssertTrue(executable.contains("'Kit': testableCompilerKit().objects"), "got:\n\(executable)")
+        XCTAssertTrue(executable.contains("'KitTests': compilerKitTests().objects"), "got:\n\(executable)")
+        XCTAssertFalse(executable.contains("compilerKit()"), "got:\n\(executable)")
+
+        let bundle = try funcDefinition("testBundleKitTests", in: result)
+        XCTAssertTrue(bundle.contains("TreeMerger(under: 'Contents/MacOS', input: ['files': TreeBuilder(input: "
+                                      + "['KitTests': testExecutableKitTests().output]).files]).files"), "got:\n\(bundle)")
+        XCTAssertTrue(bundle.contains(#""CFBundleExecutable":"KitTests""#), "got:\n\(bundle)")
+        XCTAssertTrue(bundle.contains(#""CFBundleIdentifier":"pkg.KitTests""#), "got:\n\(bundle)")
+        XCTAssertTrue(bundle.contains("'bundle Kit': macBundle_Kit().files"), "got:\n\(bundle)")
+        XCTAssertTrue(bundle.contains("'bundle KitTests': macBundle_KitTests().files"), "got:\n\(bundle)")
+        let resources = try funcDefinition("bundleContents_KitTests", in: result)
+        XCTAssertTrue(resources.contains("'vector.json': StaticFile(path: 'input:/pkg/Tests/KitTests/Resources/vector.json').output"),
+                      "got:\n\(resources)")
+    }
+
+    /// The bundle is a tree product, and its run the product the graph tests by, reading
+    /// its settings under the runner's namespace and the declared data folders under their
+    /// names: one in the input file system as it stands, one relative to the build root.
+    func test_testsAskedForPublishTheBundleAndItsRunWithTheDeclaredData() throws {
+        let result = try testsFormula(properties: ["tests": "true",
+                                                   "testData": "testdata=input:/shared/testdata, fixtures=Fixtures"])
+
+        XCTAssertTrue(result.contains("product 'KitTests.xctest/' = testBundleKitTests().files"), "got:\n\(result)")
+        let run = try productBlock("KitTests.result", in: result)
+        XCTAssertTrue(run.contains("TestBundleRunner("), "got:\n\(run)")
+        XCTAssertTrue(run.contains("configuration: ['config': ConfigFilter(prefix: 'apple.testBundleRunner'"), "got:\n\(run)")
+        XCTAssertTrue(run.contains("bundle: ['KitTests.xctest': testBundleKitTests().files]"), "got:\n\(run)")
+        XCTAssertTrue(run.contains("'testdata': FolderTreeBuilder(folder: ['folder': Folder(path: 'input:/shared/testdata').manifest]).files"),
+                      "got:\n\(run)")
+        XCTAssertTrue(run.contains("'fixtures': FolderTreeBuilder(folder: ['folder': Folder(path: 'input:/pkg/Fixtures').manifest]).files"),
+                      "got:\n\(run)")
+        XCTAssertTrue(run.hasSuffix(").result"), "got:\n\(run)")
+    }
+
+    /// Without `tests: 'true'` a test target is neither asked for nor built, and the
+    /// library is compiled once.
+    func test_testsNotAskedForBuildNothingOfTheTestTarget() throws {
+        let output = try convert(json: packageWithTests, folderContents: packageWithTestsFolders, linkerSettings: "sdk=macosx\n")
+        let result = try XCTUnwrap(output.outputValues[SwiftFormulaConverter.formulaOutput]).expectValue().resolveAsString()
+
+        for absent in ["KitTests", "testableCompiler", "TestBundleRunner", "enable-testing", ".xctest"] {
+            XCTAssertFalse(result.contains(absent), "\(absent) in:\n\(result)")
+        }
+        XCTAssertNil(output.inputWireSpecs[SwiftFormulaConverter.targetFolders]?["input:/pkg/Tests/KitTests"])
+    }
+
+    /// A test bundle is built and run for the Mac alone; a build for another platform says
+    /// which tests it leaves out rather than building a bundle nothing here can run.
+    func test_testsAskedForInABuildForAnotherPlatformAreNamedAndNotBuilt() throws {
+        var result = ""
+        let said = try notices {
+            result = try testsFormula(properties: ["tests": "true"], sdk: "iphonesimulator")
+        }
+
+        XCTAssertFalse(result.contains("KitTests"), "got:\n\(result)")
+        XCTAssertTrue(said.contains { $0.contains("Mac alone") && $0.contains("KitTests") }, "said: \(said)")
+    }
+
+    /// A `testData` entry with no name or no folder is the property's error, naming it.
+    func test_aTestDataEntryWithoutAFolderIsRefused() throws {
+        XCTAssertThrowsError(try testsFormula(properties: ["tests": "true", "testData": "testdata"])) { error in
+            guard case ErrorCondition.settingNotAccepted(let key, _, _) = error else {
+                return XCTFail("got \(error)")
+            }
+            XCTAssertEqual(key, "testData")
+        }
     }
 }

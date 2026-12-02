@@ -4159,6 +4159,19 @@ Open:
       tests are candidates now (all 1,375 stable under time zone, locale, network and
       write sandboxes, parallel runs and TSan, 2026-12-01); SparkyTests stay a client
       action until the runtime is declared and their clock injected.
+    - Done (2026-12-02): `SwiftFormulaConverter(…, tests: 'true')` builds the converted
+      package's test targets for macOS — the package's targets they reach compiled again
+      with `-enable-testing` (`testableCompiler<Target>()`), the test target with
+      `findsTestingModules`, a `linkage=bundle` link with XCTest, a Mac `.xctest` with
+      every resource bundle at its top — as `<Target>.xctest/`, and runs each with
+      `TestBundleRunner` as `<Target>.result`; `testData: 'testdata=input:/SparkyKit/testdata'`
+      names what the run reads outside the resources. SparkyKit, converter only: 1,375
+      tests pass in one node; a build 46 s, a rebuild after `reset` 0.7 s from the cache.
+      `prepare` writes `apple.testBundleRunner` and `apple.stringCatalogCompiler` for a
+      tree whose root package has test targets. Open: a binary target's dynamic framework
+      is linked into a test bundle and not embedded; the static check that admits a
+      bundle as a node (docs/superpowers/specs/2026-12-02-semel-test-nodes-design.md) is
+      not built, so `tests: 'true'` is the formula's own claim.
 12. ~~**An edit rebuilt slower than Xcode.**~~ Partly done (2026-12-01). Measured on Sparky
     (simulator, warm, 10-core Mac): a one-line comment in one app file took 80 s with
     Semel and 24 s with `xcodebuild`; a code line 99 s against 72; a code line in

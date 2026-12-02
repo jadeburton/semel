@@ -311,6 +311,23 @@ include package(p: <Timeline>)
 include package(p: <Explore>)
 ```
 
+A package's test targets are built and run when a formula asks, with `tests: 'true'`. Each test target becomes two products: `<Target>.xctest/`, a Mac
+test bundle whose code is linked against the package's targets compiled again with testing enabled, for `@testable import`, with every resource bundle
+it reads at the bundle's top; and `<Target>.result`, which a `TestBundleRunner` publishes: `SparkyKitTests.xctest: 1375 tests passed.`, or the run's
+failure. The run is a node like any other: confined, in UTC and `en_US`, and run again only when the bundle or the data it reads changes, its result
+cached. Only the converted package's tests are built, never a dependency's, and only in a build for macOS, where `xctest` runs them. Tests that read
+data outside their resources name the folders with `testData`, each laid in the run's working folder under the name before the `=`:
+
+```
+// SparkyKit/semel.fmla: SparkyKit's tests read testdata/ beside the package through #filePath
+func package(p) = SwiftFormulaConverter(path: p, root: <.>, tests: 'true', testData: 'testdata=input:/SparkyKit/testdata').formula
+include package(p: <.>)
+```
+
+A folder is written as its path in the input file system, or relative to the build root (`testData: 'testdata=testdata'`); several are
+comma-separated. `semel-swift prepare` writes the runner's settings, and the string catalog compiler's, for a tree whose root package has test
+targets; the formula it writes builds no tests until `tests: 'true'` is added.
+
 ### Products that are folders
 
 A product name may contain slashes, so a folder can be a set of products under one name: `product 'Hello.app/Hello'`, `product 'Hello.app/Info.plist'`. When a tool decides the file set itself — an asset catalog compiles to `Assets.car` plus one PNG per icon size — its node puts a *tree* on one port, a manifest of files with their content and modes, and a product named with a trailing `/` publishes every entry of it:

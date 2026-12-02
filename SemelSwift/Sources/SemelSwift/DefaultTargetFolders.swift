@@ -25,11 +25,18 @@ public struct DefaultTargetFolders {
     /// folder on disk by the same list.
     public static let predefinedFolders = ["Sources", "Source", "src", "srcs"]
 
-    /// One package, by its folder, and the targets in it that declare no `path:`.
+    /// SwiftPM's predefined folders for a test target, in the order it tries them: `Tests`
+    /// first, then the others, as SwiftPM's `predefinedTestDirectories` lists them.
+    public static let predefinedTestFolders = ["Tests"] + predefinedFolders
+
+    /// One package, by its folder, and the targets in it that declare no `path:`: its
+    /// regular, executable and system-library ones, and the test targets a build of its
+    /// tests places (`SwiftFormulaConverter.includesTests`).
     struct Package {
         let folder: String
         let name: String
         let targets: [String]
+        var testTargets: [String] = []
     }
 
     /// A target no predefined folder holds.
@@ -56,13 +63,15 @@ public struct DefaultTargetFolders {
     private(set) var missing: [Missing] = []
 
     init(packages: [Package], manifests: [String: FolderManifest]) {
-        for package in packages where !package.targets.isEmpty {
+        for package in packages where !package.targets.isEmpty || !package.testTargets.isEmpty {
             specs[package.folder] = .folderManifest(at: package.folder)
             guard let packageManifest = manifests[package.folder] else {
                 awaited.append(package.folder)
                 continue
             }
-            let bases = Self.predefinedFolders.compactMap { Self.folderNamed($0, in: packageManifest) }
+            // The test folders hold every other predefined folder, `Tests` first.
+            let searched = package.testTargets.isEmpty ? Self.predefinedFolders : Self.predefinedTestFolders
+            let bases = searched.compactMap { Self.folderNamed($0, in: packageManifest) }
             var basesAwaited = false
             for base in bases {
                 let path = "\(package.folder)/\(base)"
@@ -75,13 +84,16 @@ public struct DefaultTargetFolders {
             guard !basesAwaited else {
                 continue
             }
-            for target in package.targets {
-                let placed = bases.lazy.compactMap { base in
+            for target in package.targets + package.testTargets {
+                let predefined = package.testTargets.contains(target) ? Self.predefinedTestFolders : Self.predefinedFolders
+                let placed = predefined.lazy.compactMap { predefinedBase in
+                    Self.folderNamed(predefinedBase, in: packageManifest)
+                }.compactMap { base in
                     manifests["\(package.folder)/\(base)"].flatMap { Self.folderNamed(target, in: $0) }.map { "\(base)/\($0)" }
                 }.first
                 guard let placed else {
                     missing.append(Missing(package: package.name, packageFolder: package.folder, target: target,
-                                           tried: Self.predefinedFolders.map { "\($0)/\(target)" }))
+                                           tried: predefined.map { "\($0)/\(target)" }))
                     continue
                 }
                 found[package.folder, default: [:]][target] = placed
