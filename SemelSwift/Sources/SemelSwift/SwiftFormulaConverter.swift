@@ -184,7 +184,10 @@ struct SwiftFormulaConverter: Node {
     /// for, with the platform, and each is built into a `<Target>.xctest/` product — the
     /// package's targets it reaches compiled again with testing enabled — and run by a
     /// `TestBundleRunner`, `<Target>.result`, reading the `testData` folders (B-172).
-    public static let implementationVersion = 33
+    /// 34: each test class is run by a runner of its own, through `testRun<Target>`, called
+    /// per class by the formula an included `TestClassLister` writes over the bundle; the
+    /// classes' lines joined are `<Target>.result` (B-172).
+    public static let implementationVersion = 34
 
     /// The config namespaces a formula this converter emits selects from. `prepare`
     /// writes a block for each of these and no other, because a block nothing reads is
@@ -311,11 +314,16 @@ struct SwiftFormulaConverter: Node {
     /// them: this package does not depend on it.
     static let testBundleRunnerNode      = "TestBundleRunner"
     static let testBundleRunnerNamespace = "apple.testBundleRunner"
+    /// The node listing a bundle's test classes, and its settings: the formula it writes
+    /// runs each class in a runner of its own.
+    static let testClassListerNode      = "TestClassLister"
+    static let testClassListerNamespace = "apple.testClassLister"
 
     /// What `prepare` writes for a package whose tests a formula may ask for: the runner's
-    /// settings, and the string catalog compiler's, since the test bundle carries every
-    /// resource bundle its code reads, which a build of the products alone never makes.
-    static let testConfigNamespaces = [testBundleRunnerNamespace, stringCatalogCompilerNamespace]
+    /// and the lister's settings, and the string catalog compiler's, since the test bundle
+    /// carries every resource bundle its code reads, which a build of the products alone
+    /// never makes.
+    static let testConfigNamespaces = [testBundleRunnerNamespace, testClassListerNamespace, stringCatalogCompilerNamespace]
 
     /// The test targets a conversion builds, by name in manifest order, and the folders
     /// their runs read (`testDataProperty`).
@@ -3726,23 +3734,51 @@ struct SwiftFormulaConverter: Node {
                     + bundleParts.joined(separator: ",\n") + "\n    ]).files"]
     }
 
-    /// The products of one test target: its `.xctest` as a tree, and its run's result, the
-    /// line `TestBundleRunner` publishes when every test passed. The run reads the bundle
-    /// under its file name and each `testData` folder under its name.
+    private func testRunFuncName(for targetName: String) -> String {
+        "testRun\(sanitizedIdentifier(targetName))"
+    }
+
+    /// The products of one test target: its `.xctest` as a tree, and its result, one line
+    /// per test class (`<Target>.result`).
+    ///
+    /// Each class runs in a `TestBundleRunner` of its own (`-XCTest`), so a class whose
+    /// verdict changes, or that reads the environment, moves its own node and no other. The
+    /// classes are not read here: which classes a bundle runs is what XCTest finds in the
+    /// built bundle, through any chain of base classes, which a scan of the sources would
+    /// guess at. So this formula holds the func running one class, `testRun<Target>`, reading
+    /// the bundle under its file name and each `testData` folder under its name, and includes
+    /// a `TestClassLister` over the bundle, whose formula calls it once per class and joins
+    /// the lines into the product. Until the bundle is built and listed, the include is
+    /// pending, and with it every product of the formula (B-125).
+    ///
+    /// ISSUE: every class's runner reads the whole bundle, so an edit to one test file
+    /// relinks it and every class runs again. A link per class of the objects its tests
+    /// reach would move only that class's key.
+    ///
+    /// ISSUE: a test target that does not build leaves the include pending, so the
+    /// formula's other products are not published either.
     private func testProducts(testTarget: SPMTarget, data: [(name: String, folder: String)], rootPackageFolder: String) -> [String] {
         let bundleName = "\(testTarget.name).xctest"
         let bundle     = "\(testBundleFuncName(for: testTarget.name))().files"
-        let selector   = Self.configSelector(namespace: Self.testBundleRunnerNamespace,
-                                            packageFolder: buildRoot(defaultingTo: rootPackageFolder))
-        var runnerArgs = "        configuration: ['config': \(selector)],\n" +
+        let root       = buildRoot(defaultingTo: rootPackageFolder)
+        let runner     = Self.configSelector(namespace: Self.testBundleRunnerNamespace, packageFolder: root)
+        let lister     = Self.configSelector(namespace: Self.testClassListerNamespace, packageFolder: root)
+        let runFunc    = testRunFuncName(for: testTarget.name)
+        var runnerArgs = "        testClass: testClass,\n" +
+                         "        configuration: ['config': \(runner)],\n" +
                          "        bundle: ['\(bundleName)': \(bundle)]"
         if !data.isEmpty {
             runnerArgs += ",\n        data: [\n" + data.map { entry in
                 "            '\(entry.name)': FolderTreeBuilder(folder: ['folder': Folder(path: '\(entry.folder)').manifest]).files"
             }.joined(separator: ",\n") + "\n        ]"
         }
+        let listerArgs = "        runner: '\(runFunc)',\n" +
+                         "        result: '\(testTarget.name).result',\n" +
+                         "        configuration: ['config': \(lister)],\n" +
+                         "        bundle: ['\(bundleName)': \(bundle)]"
         return ["product '\(bundleName)/' = \(bundle)",
-                "product '\(testTarget.name).result' =\n    \(Self.testBundleRunnerNode)(\n" + runnerArgs + "\n    ).result"]
+                "func \(runFunc)(testClass) =\n    \(Self.testBundleRunnerNode)(\n" + runnerArgs + "\n    ).result",
+                "include \(Self.testClassListerNode)(\n" + listerArgs + "\n    ).formula"]
     }
 
     /// The func compiling every asset catalog of one target in one actool run, as Xcode

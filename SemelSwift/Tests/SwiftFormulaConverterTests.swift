@@ -3409,16 +3409,17 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
                       "got:\n\(resources)")
     }
 
-    /// The bundle is a tree product, and its run the product the graph tests by, reading
-    /// its settings under the runner's namespace and the declared data folders under their
-    /// names: one in the input file system as it stands, one relative to the build root.
-    func test_testsAskedForPublishTheBundleAndItsRunWithTheDeclaredData() throws {
+    /// The bundle is a tree product, and one class's run a func, reading its settings under
+    /// the runner's namespace and the declared data folders under their names: one in the
+    /// input file system as it stands, one relative to the build root.
+    func test_testsAskedForPublishTheBundleAndRunAClassWithTheDeclaredData() throws {
         let result = try testsFormula(properties: ["tests": "true",
                                                    "testData": "testdata=input:/shared/testdata, fixtures=Fixtures"])
 
         XCTAssertTrue(result.contains("product 'KitTests.xctest/' = testBundleKitTests().files"), "got:\n\(result)")
-        let run = try productBlock("KitTests.result", in: result)
-        XCTAssertTrue(run.contains("TestBundleRunner("), "got:\n\(run)")
+        let run = try XCTUnwrap(result.components(separatedBy: "\n\n").first { $0.hasPrefix("func testRunKitTests(testClass) =") },
+                                "got:\n\(result)")
+        XCTAssertTrue(run.contains("TestBundleRunner(\n        testClass: testClass,"), "got:\n\(run)")
         XCTAssertTrue(run.contains("configuration: ['config': ConfigFilter(prefix: 'apple.testBundleRunner'"), "got:\n\(run)")
         XCTAssertTrue(run.contains("bundle: ['KitTests.xctest': testBundleKitTests().files]"), "got:\n\(run)")
         XCTAssertTrue(run.contains("'testdata': FolderTreeBuilder(folder: ['folder': Folder(path: 'input:/shared/testdata').manifest]).files"),
@@ -3428,13 +3429,29 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
         XCTAssertTrue(run.hasSuffix(").result"), "got:\n\(run)")
     }
 
+    /// The target's result is not a run of the whole bundle: the formula includes a listing
+    /// of the built bundle's classes, which writes the product as one run per class through
+    /// `testRun<Target>`, with the lister's settings under its own namespace.
+    func test_testsAskedForRunEachClassThroughAListingOfTheBuiltBundle() throws {
+        let result = try testsFormula(properties: ["tests": "true"])
+
+        XCTAssertNil(result.components(separatedBy: "\n\n").first { $0.hasPrefix("product 'KitTests.result'") }, "got:\n\(result)")
+        let include = try XCTUnwrap(result.components(separatedBy: "\n\n").first { $0.hasPrefix("include TestClassLister(") },
+                                    "got:\n\(result)")
+        XCTAssertTrue(include.contains("runner: 'testRunKitTests',"), "got:\n\(include)")
+        XCTAssertTrue(include.contains("result: 'KitTests.result',"), "got:\n\(include)")
+        XCTAssertTrue(include.contains("configuration: ['config': ConfigFilter(prefix: 'apple.testClassLister'"), "got:\n\(include)")
+        XCTAssertTrue(include.contains("bundle: ['KitTests.xctest': testBundleKitTests().files]"), "got:\n\(include)")
+        XCTAssertTrue(include.hasSuffix(").formula"), "got:\n\(include)")
+    }
+
     /// Without `tests: 'true'` a test target is neither asked for nor built, and the
     /// library is compiled once.
     func test_testsNotAskedForBuildNothingOfTheTestTarget() throws {
         let output = try convert(json: packageWithTests, folderContents: packageWithTestsFolders, linkerSettings: "sdk=macosx\n")
         let result = try XCTUnwrap(output.outputValues[SwiftFormulaConverter.formulaOutput]).expectValue().resolveAsString()
 
-        for absent in ["KitTests", "testableCompiler", "TestBundleRunner", "enable-testing", ".xctest"] {
+        for absent in ["KitTests", "testableCompiler", "TestBundleRunner", "TestClassLister", "enable-testing", ".xctest"] {
             XCTAssertFalse(result.contains(absent), "\(absent) in:\n\(result)")
         }
         XCTAssertNil(output.inputWireSpecs[SwiftFormulaConverter.targetFolders]?["input:/pkg/Tests/KitTests"])

@@ -38,6 +38,16 @@ struct TestBundleRunnerConfiguration {
 public struct TestBundleRunner: Node {
     public static let kind: UInt = 51
 
+    /// 2: with `testClass`, one class is run (`-XCTest`) and named on the result line (B-172).
+    public static let implementationVersion = 2
+
+    /// The one test class a run runs, as XCTest names it — `SparkyKitTests.AppLockTests`,
+    /// the module and the class — passed as `-XCTest`; without it the whole bundle runs.
+    /// One node per class is what `SwiftFormulaConverter` emits (`TestClassLister`), so a
+    /// class whose verdict changes, or that reads the environment, moves its own node and
+    /// no other.
+    static let testClassProperty = "testClass"
+
     // MARK: Ports
 
     static let configuration = "configuration"
@@ -74,9 +84,24 @@ public struct TestBundleRunner: Node {
         appleToolCacheKeyMaterial(try toolBinaryCacheKeyMaterial(input: input, configurationPort: Self.configuration))
     }
 
-    /// A failed run belongs to the bundle.
+    /// The class a run runs, when it runs one.
+    var testClass: String? {
+        thisNode.properties[Self.testClassProperty].flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// What a run is named by on its result line and its error: the bundle, and the class
+    /// without its module when the run is one class's — `SparkyKitTests.xctest AppLockTests`.
+    func runName(bundle: String) -> String {
+        guard let testClass else {
+            return bundle
+        }
+        let className = testClass.split(separator: ".").last.map(String.init) ?? testClass
+        return "\(bundle) \(className)"
+    }
+
+    /// A failed run belongs to the bundle, or to the class it ran.
     public func errorSubject(input: ProcessInput?) -> ErrorDocument.Subject? {
-        input?.inputValues[Self.bundle]?.keys.min().map { .target(name: $0) }
+        input?.inputValues[Self.bundle]?.keys.min().map { .target(name: runName(bundle: $0)) }
     }
 
     public func process(input: ProcessInput) throws -> ProcessOutput {
@@ -84,9 +109,31 @@ public struct TestBundleRunner: Node {
         let configuration = try TestBundleRunnerConfiguration(properties: [String: String](plainText: configurationText))
 
         let bundleWire = try input.onlyWire(onRequiredPort: Self.bundle)
+        let bundleFiles = try Self.bundleFiles(bundleWire)
+        let dataFiles = try TreeManifest.inputFiles(in: input, port: Self.data)
+
+        let tool = try ToolRunnerRegistry.instance.tool(descriptor: configuration.toolDescriptor,
+                                                        namespace:  TestBundleRunnerConfiguration.settingNamespace)
+        let selection = testClass.map { ["-XCTest", $0] } ?? []
+        let run = try tool.execute(arguments: selection + [bundleWire.key],
+                                   environment: Self.environment.merging([ToolSandbox.confinementKey: "true"]) { _, confined in confined },
+                                   inputFiles: bundleFiles + dataFiles,
+                                   expectedOutputFileNames: [])
+        let log = run.infoOutput + run.errorOutput
+        guard run.exitCode == 0, let passed = Self.testsPassed(in: log) else {
+            let error = try run.failureDocument(tool: "xctest", subject: .target(name: runName(bundle: bundleWire.key))).published()
+            return .init(outputValues: [Self.result: error, Self.infoLog: .value(try log.intern())], inputWireSpecs: [:])
+        }
+        return .init(outputValues: [Self.result:  .value(try "\(runName(bundle: bundleWire.key)): \(passed) tests passed.\n".intern()),
+                                    Self.infoLog: .value(try log.intern())],
+                     inputWireSpecs: [:])
+    }
+
+    /// The `.xctest` tree on a `bundle` wire, laid under the wire's key, with each file's
+    /// mode: the bundle's executable is laid as one.
+    static func bundleFiles(_ bundleWire: (key: String, value: NodeValue)) throws -> [FileNameAndContent] {
         let bundleTree: TreeManifest = try TypeRegistry.decodeAndCast(encodedJSON: try bundleWire.value.expectValue().resolveAsString())
-        // With each file's mode: the bundle's executable is laid as one.
-        let bundleFiles = bundleTree.entries.map { entry -> FileNameAndContent in
+        return bundleTree.entries.map { entry -> FileNameAndContent in
             let placed = entry.placed(under: Path(bundleWire.key))
             switch placed.content {
             case .file(let hash, let mode):
@@ -95,22 +142,6 @@ public struct TestBundleRunner: Node {
                 return FileNameAndContent(symbolicLinkAt: placed.path, target: target)
             }
         }
-        let dataFiles = try TreeManifest.inputFiles(in: input, port: Self.data)
-
-        let tool = try ToolRunnerRegistry.instance.tool(descriptor: configuration.toolDescriptor,
-                                                        namespace:  TestBundleRunnerConfiguration.settingNamespace)
-        let run = try tool.execute(arguments: [bundleWire.key],
-                                   environment: Self.environment.merging([ToolSandbox.confinementKey: "true"]) { _, confined in confined },
-                                   inputFiles: bundleFiles + dataFiles,
-                                   expectedOutputFileNames: [])
-        let log = run.infoOutput + run.errorOutput
-        guard run.exitCode == 0, let passed = Self.testsPassed(in: log) else {
-            let error = try run.failureDocument(tool: "xctest", subject: .target(name: bundleWire.key)).published()
-            return .init(outputValues: [Self.result: error, Self.infoLog: .value(try log.intern())], inputWireSpecs: [:])
-        }
-        return .init(outputValues: [Self.result:  .value(try "\(bundleWire.key): \(passed) tests passed.\n".intern()),
-                                    Self.infoLog: .value(try log.intern())],
-                     inputWireSpecs: [:])
     }
 
     /// How many tests the whole run executed, from xctest's last summary line —

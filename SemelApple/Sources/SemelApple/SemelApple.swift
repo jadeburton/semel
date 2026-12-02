@@ -30,6 +30,8 @@ public enum SemelApple {
             CoreDataModelCompiler.self,
             ShellScriptPhase.self,
             TestBundleRunner.self,
+            TestClassLister.self,
+            TestResultJoiner.self,
         ])
 
         // How actool, ibtool, xcstringstool, codesign and momc are found on this machine and versioned.
@@ -37,6 +39,8 @@ public enum SemelApple {
         AppleToolDiscovery.finders.forEach(ToolDiscovery.register)
         // The shell a run-script phase runs in (B-172).
         ToolDiscovery.register(ShellScriptPhase.finder)
+        // The helper listing a test bundle's classes, beside the toolchain's swift (B-172).
+        ToolDiscovery.register(TestClassLister.finder)
 
         // What `tools` prints under each namespace, and the machine file `semel-swift
         // prepare` writes for an app (B-119). The plist builder runs no tool. Prepare
@@ -80,6 +84,12 @@ public enum SemelApple {
         // frameworks (B-172).
         ToolNamespaceRegistry.register(.init(namespace: TestBundleRunnerConfiguration.settingNamespace,
                                              toolName: "xctest",
+                                             machineSettingKeys: [system],
+                                             machineSettings: { _ in HostOperatingSystem.machineSettings },
+                                             machineFileWriter: prepare))
+        // So is its listing, which loads the bundle with the same XCTest.
+        ToolNamespaceRegistry.register(.init(namespace: TestClassListerConfiguration.settingNamespace,
+                                             toolName: "swiftpm-xctest-helper",
                                              machineSettingKeys: [system],
                                              machineSettings: { _ in HostOperatingSystem.machineSettings },
                                              machineFileWriter: prepare))

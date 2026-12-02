@@ -109,8 +109,14 @@ extension FormulaFile {
         // formula only once the formula includes it too. A scope is a prelude's namespace,
         // or `nil` for the formula; an unnamespaced text — a package's generated formula —
         // is merged into its includer's scope, so what it includes, its includer sees.
+        //
+        // An include written in an included text is resolved against that text's funcs as
+        // well as the formula's: a generated formula may include a node over its own funcs —
+        // a package's tests, listed from the bundle its funcs build (B-172). Never against a
+        // sibling's, so what an include can call does not depend on the order of the walk.
+        let topFile = file
         let own = FormulaResolver(file, wildcardExpander: wildcardExpander, fileReader: fileReader)
-        var pending = file.includes.map { (include: $0, scope: String?.none) }
+        var pending = file.includes.map { (include: $0, scope: String?.none, resolver: own) }
         var broughtProducts: [String: Bool] = [:]
         var namespaceOfSpec: [String: String?] = [:]
         var visible: [String?: Set<String>] = [:]
@@ -119,8 +125,8 @@ extension FormulaFile {
         // whichever of them is still on its way; the products wait for all of them (B-125).
         var anIncludeIsMissing = false
         while !pending.isEmpty {
-            let (include, scope) = pending.removeFirst()
-            let includedNode = try own.resolve(include: include.expr)
+            let (include, scope, resolver) = pending.removeFirst()
+            let includedNode = try resolver.resolve(include: include.expr)
             let spec = includedNode.asString(omitOutputPort: false)
             if let brought = broughtProducts[spec], brought || include.funcsOnly {
                 // Merged already, but this includer sees it too.
@@ -143,8 +149,13 @@ extension FormulaFile {
                 visible[scope, default: []].insert(namespace)
             }
             file = try file.merging(include.funcsOnly ? includedFile.withoutProducts() : includedFile)
+            guard !includedFile.includes.isEmpty else {
+                continue
+            }
+            let includedResolver = FormulaResolver(try topFile.merging(includedFile),
+                                                   wildcardExpander: wildcardExpander, fileReader: fileReader)
             pending += includedFile.includes.map {
-                (FormulaInclude(expr: $0.expr, funcsOnly: $0.funcsOnly || include.funcsOnly), parsed.namespace ?? scope)
+                (FormulaInclude(expr: $0.expr, funcsOnly: $0.funcsOnly || include.funcsOnly), parsed.namespace ?? scope, includedResolver)
             }
         }
         // Until every included text is on its wire nothing can be resolved — the formula's

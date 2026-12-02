@@ -69,6 +69,8 @@ final class PrepareTests: XCTestCase {
                                                architecture: "arm64", recursiveHash: nil)
     private let xctest = ToolDescriptor(name: "xctest", version: "Xcode 26.6 (17F113)", platform: "macOS",
                                         architecture: "arm64", recursiveHash: nil)
+    private let xctestHelper = ToolDescriptor(name: "swiftpm-xctest-helper", version: "Xcode 26.6 (17F113)", platform: "macOS",
+                                              architecture: "arm64", recursiveHash: nil)
     private let codesign = ToolDescriptor(name: "codesign", version: "Apple codesign version 83.100.6", platform: "macOS",
                                           architecture: "arm64", recursiveHash: nil)
 
@@ -99,7 +101,7 @@ final class PrepareTests: XCTestCase {
                               return settings
                           })
         }
-        return ToolchainFacts(descriptors: descriptors ?? [swiftc, clang, swift, actool, ibtool, xcstringstool, xctest, codesign],
+        return ToolchainFacts(descriptors: descriptors ?? [swiftc, clang, swift, actool, ibtool, xcstringstool, xctest, xctestHelper, codesign],
                               namespaces: namespaces, sdkIdentity: identity)
     }
 
@@ -404,7 +406,7 @@ final class PrepareTests: XCTestCase {
     }
 
     /// B-172. A root package with a test target may have its tests asked for, and a formula
-    /// that asks reads the test bundle runner's settings and the string catalog compiler's,
+    /// that asks reads the test bundle runner's, the test class lister's and the string catalog compiler's settings,
     /// which build and run the bundle; a tree without one reads neither.
     func test_theConfigCarriesTheTestNamespacesWhenARootHasTestTargets() throws {
         try write("WithTests/Kit/Package.swift")
@@ -415,6 +417,7 @@ final class PrepareTests: XCTestCase {
 
         let withTests = try String(contentsOf: folder("WithTests").appendingPathComponent("semel.machine.config"), encoding: .utf8)
         XCTAssertTrue(withTests.contains("apple.testBundleRunner.toolDescriptor.name=xctest"), "got:\n\(withTests)")
+        XCTAssertTrue(withTests.contains("apple.testClassLister.toolDescriptor.name=swiftpm-xctest-helper"), "got:\n\(withTests)")
         XCTAssertTrue(withTests.contains("apple.stringCatalogCompiler.toolDescriptor.name=xcstringstool"), "got:\n\(withTests)")
         let withoutTests = try String(contentsOf: folder("WithoutTests").appendingPathComponent("semel.machine.config"), encoding: .utf8)
         XCTAssertFalse(withoutTests.contains("apple."), "got:\n\(withoutTests)")
