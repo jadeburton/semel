@@ -25,14 +25,14 @@ final class TestBundleRunnerTests: SemelAppleTestCase {
         return .value(try TreeManifest(entries: entries).toJSON().intern())
     }
 
-    private func process(data: [String: NodeValue] = [:]) throws -> ProcessOutput {
+    private func process(data: [String: NodeValue] = [:], properties: [String: String] = [:]) throws -> ProcessOutput {
         let configuration = """
             toolDescriptor.name=\(descriptor.name)
             toolDescriptor.version=\(descriptor.version)
             toolDescriptor.platform=\(descriptor.platform)
             toolDescriptor.architecture=\(descriptor.architecture)
             """
-        let node = try TestBundleRunner(thisNode: NodeRecord(id: 1, kind: TestBundleRunner.kind))
+        let node = try TestBundleRunner(thisNode: NodeRecord(id: 1, kind: TestBundleRunner.kind, properties: properties))
         var inputs: [String: [String: NodeValue]] = [
             TestBundleRunner.configuration: ["configuration": .value(try configuration.intern())],
             TestBundleRunner.bundle: ["KitTests.xctest": try tree(["Contents/MacOS/KitTests": "binary", "Contents/Info.plist": "plist"])],
@@ -74,6 +74,31 @@ final class TestBundleRunnerTests: SemelAppleTestCase {
         XCTAssertEqual(try XCTUnwrap(output.outputValues[TestBundleRunner.result]).expectValue().resolveAsString(),
                        "KitTests.xctest: 1375 tests passed.\n")
         XCTAssertTrue(try XCTUnwrap(output.outputValues[TestBundleRunner.infoLog]).expectValue().resolveAsString().contains("23.2"))
+    }
+
+    /// A run of one class names it to xctest, as XCTest names it, and publishes its line under
+    /// the bundle and the class: the target's result joins one such line per class.
+    func test_aRunOfOneClassRunsThatClassAndNamesItOnTheResult() throws {
+        executor.errorOutput = """
+            Test Suite 'Selected tests' passed.
+            \t Executed 12 tests, with 0 failures (0 unexpected) in 0.5 (0.6) seconds
+            """
+
+        let output = try process(properties: [TestBundleRunner.testClassProperty: "KitTests.AppLockTests"])
+
+        XCTAssertEqual(executor.lastArguments, ["-XCTest", "KitTests.AppLockTests", "KitTests.xctest"])
+        XCTAssertEqual(try XCTUnwrap(output.outputValues[TestBundleRunner.result]).expectValue().resolveAsString(),
+                       "KitTests.xctest AppLockTests: 12 tests passed.\n")
+    }
+
+    /// A failed class is that class's error, so a report names the class that failed.
+    func test_aFailedClassIsThatClassesError() throws {
+        let node = try TestBundleRunner(thisNode: NodeRecord(id: 1, kind: TestBundleRunner.kind,
+                                                             properties: [TestBundleRunner.testClassProperty: "KitTests.AppLockTests"]))
+
+        let subject = node.errorSubject(input: ProcessInput(inputValues: [TestBundleRunner.bundle: ["KitTests.xctest": .value(try "".intern())]]))
+
+        XCTAssertEqual(subject, .target(name: "KitTests.xctest AppLockTests"))
     }
 
     /// A failed test is the bundle's error, with what xctest said.

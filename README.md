@@ -313,9 +313,10 @@ include package(p: <Explore>)
 
 A package's test targets are built and run when a formula asks, with `tests: 'true'`. Each test target becomes two products: `<Target>.xctest/`, a Mac
 test bundle whose code is linked against the package's targets compiled again with testing enabled, for `@testable import`, with every resource bundle
-it reads at the bundle's top; and `<Target>.result`, which a `TestBundleRunner` publishes: `SparkyKitTests.xctest: 1375 tests passed.`, or the run's
-failure. The run is a node like any other: confined, in UTC and `en_US`, and run again only when the bundle or the data it reads changes, its result
-cached. Only the converted package's tests are built, never a dependency's, and only in a build for macOS, where `xctest` runs them. Tests that read
+it reads at the bundle's top; and `<Target>.result`, a line per test class, `SparkyKitTests.xctest AppLockTests: 12 tests passed.`, or a class's
+failure. Each class is run by a `TestBundleRunner` of its own (`xctest -XCTest <Module>.<Class>`), over the classes a `TestClassLister` finds in the
+built bundle with SwiftPM's `swiftpm-xctest-helper`. A run is a node like any other: confined, in UTC and `en_US`, and run again only when the
+bundle or the data it reads changes, its result cached. The formula's products wait for the bundle to be built and listed. Only the converted package's tests are built, never a dependency's, and only in a build for macOS, where `xctest` runs them. Tests that read
 data outside their resources name the folders with `testData`, each laid in the run's working folder under the name before the `=`:
 
 ```

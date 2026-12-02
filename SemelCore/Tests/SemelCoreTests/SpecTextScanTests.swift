@@ -37,6 +37,7 @@ final class SpecTextScanTests: XCTestCase {
         "XcodeFormulaEmitter.swift":  "emits a project's formula",
         "XcodeFrameworkEmitter.swift": "emits a referenced project's framework target into a project's formula",
         "GeneratedFiles.swift":       "prepare writes a project's formula",
+        "TestClassLister.swift":      "emits a test bundle's runs, one per class, for the converter's formula to include",
     ]
 
     /// A type call with a quoted value inside and a port suffix after, inside a string

@@ -740,6 +740,53 @@ final class FormulaParserTests: SemelCoreTestCase {
         XCTAssertTrue(result.isEmpty)
     }
 
+    /// An included text may include a node over its own funcs — a package's formula, a
+    /// listing of the test bundle its funcs build (B-172) — and that text's products may
+    /// call its includer's funcs in turn.
+    func test_anIncludedTextMayIncludeANodeOverItsOwnFuncs() throws {
+        let package = """
+            func bundle() = StaticFile(path: 'input:/repo/bundle').output
+            func run(testClass) = Runner(testClass: testClass, input: ['bundle': bundle()]).result
+            include Lister(input: ['bundle': bundle()]).formula
+            """
+        var listed: [GraphSpecNode] = []
+        let result = try FormulaFile.parse("include \(source)", basePath: Path("input:/repo"),
+                                           wildcardExpander: { _ in [] },
+                                           includeReader: { included in
+                                               guard included.typeName == "Lister" else {
+                                                   return package
+                                               }
+                                               listed.append(included)
+                                               return "product 'Kit.result' = run(testClass: 'KitTests')"
+                                           })
+
+        let bundle = try XCTUnwrap(listed.first?.inputs.first?.wires.first?.node)
+        XCTAssertEqual(bundle.typeName, "StaticFile")
+        let run = try XCTUnwrap(result["Kit.result"])
+        XCTAssertEqual(run.typeName, "Runner")
+        XCTAssertEqual(run.properties.map(\.value), ["KitTests"])
+        XCTAssertEqual(run.inputs.first?.wires.first?.node.typeName, "StaticFile")
+    }
+
+    /// A sibling's funcs are not callable from an include: what one can call does not
+    /// depend on the order the texts are merged in.
+    func test_anIncludeCannotCallASiblingTextsFuncs() throws {
+        let other = "StaticFile(path: 'input:/repo/other.txt').output"
+        let texts = [source: "func bundle() = StaticFile(path: 'input:/repo/bundle').output",
+                     other:  "include Lister(input: ['bundle': bundle()]).formula"]
+        var asked: [String] = []
+        _ = try FormulaFile.parse("include \(source)\ninclude \(other)", basePath: Path("input:/repo"),
+                                  wildcardExpander: { _ in [] },
+                                  includeReader: { included in
+                                      let spec = included.asString(omitOutputPort: false)
+                                      asked.append(spec)
+                                      return texts[spec]
+                                  })
+
+        XCTAssertEqual(asked.count, 3)
+        XCTAssertFalse(asked.contains { $0.contains("input:/repo/bundle") }, "asked: \(asked)")
+    }
+
     func test_twoIncludesAreMergedInOrder() throws {
         let other = "StaticFile(path: 'input:/repo/other.txt').output"
         let result = try parse("include \(source)\ninclude \(other)", included: [

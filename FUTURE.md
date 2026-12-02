@@ -4176,6 +4176,17 @@ Open:
       calls kept by each project, and shifted clocks from an interposer Semel ships
       rather than from a variable the project's clock reads. The doc's "Order of work"
       is the plan.
+    - Done (2026-12-02), step 1: a `TestBundleRunner` per test class (`testClass`,
+      `-XCTest <Module>.<Class>`). The converter's formula holds `testRun<Target>(testClass)`
+      and includes a `TestClassLister` over the built bundle, which lists its classes
+      with `swiftpm-xctest-helper` (what `swift test list` runs) and writes one run per
+      class, joined by a `TestResultJoiner` into `<Target>.result`. An include written
+      in an included text now resolves against that text's funcs. SparkyKit (main
+      checkout): 143 classes, 1,466 tests; first build 124 s with no cache, unchanged
+      0.35 s, after an edit to one test file 75 s, every class run again: each runner
+      reads the whole bundle, and the edit relinks it. Open: a run per class over a link
+      of only the objects that class's tests reach, so an edit moves one class's key;
+      the formula's products wait for the bundle to be built and listed (B-125).
 12. ~~**An edit rebuilt slower than Xcode.**~~ Partly done (2026-12-01). Measured on Sparky
     (simulator, warm, 10-core Mac): a one-line comment in one app file took 80 s with
     Semel and 24 s with `xcodebuild`; a code line 99 s against 72; a code line in
