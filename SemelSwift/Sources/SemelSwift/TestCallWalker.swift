@@ -17,6 +17,11 @@ import SemelDatabaseModels
 public struct TestCallWalker: Node {
     public static let kind: UInt = 55
 
+    /// 2: a symbol of a walked module that no graph defines is skipped, not classified; a
+    /// `usr:` pattern may end in `*`.
+    /// 3: a call to a framework's Objective-C method reaches none of the project's overrides.
+    public static let implementationVersion = 3
+
     // MARK: Ports
 
     /// One `SwiftCallGraph` for the test module and one for each module it links.
@@ -27,6 +32,10 @@ public struct TestCallWalker: Node {
     static let verdicts = "verdicts"
     /// Text for people: a line for each class, then the list lines still to be written.
     static let report = "report"
+    /// A `TestSelection` of the classes that may be a node, `pure` and `clock` (the owner,
+    /// 2026-12-02: a clock reader is one while the shifted-clock runs agree): what the
+    /// test runner runs.
+    static let admitted = "admitted"
 
     /// The class every XCTest case inherits from, which no module in the graphs defines.
     static let testCaseUSR = "c:objc(cs)XCTestCase"
@@ -39,7 +48,7 @@ public struct TestCallWalker: Node {
 
     public static let descriptor = NodeDescriptor(
         inputPorts: [.required(callGraphs, .many), .required(list)],
-        outputPorts: [verdicts, report]
+        outputPorts: [verdicts, report, admitted]
     )
 
     // MARK: Processing
@@ -56,8 +65,15 @@ public struct TestCallWalker: Node {
 
         let verdicts = TestCallWalk(graphs: graphs, list: list).verdicts()
         return .init(outputValues: [Self.verdicts: .value(try verdicts.toJSON().intern()),
-                                    Self.report:   .value(try Self.report(of: verdicts).intern())],
+                                    Self.report:   .value(try Self.report(of: verdicts).intern()),
+                                    Self.admitted: .value(try Self.admitted(by: verdicts).toJSON().intern())],
                      inputWireSpecs: [:])
+    }
+
+    /// The classes whose tests may run as a node.
+    static func admitted(by verdicts: TestClassVerdicts) -> TestSelection {
+        let classes = verdicts.classes.filter { $0.verdict != .ambient }.map(\.testClass)
+        return TestSelection(classes: classes, classesSeen: verdicts.classes.count)
     }
 
     /// A line for each class, then what the list lacks as lines to paste into it.
@@ -90,6 +106,10 @@ struct TestCallWalk {
     private var implementationsByUSR: [String: [SwiftCallGraph.Definition]] = [:]
     private var definitionsByContainer: [String: [SwiftCallGraph.Definition]] = [:]
     private var externalsByUSR: [String: SwiftCallGraph.Symbol] = [:]
+    /// The modules the graphs are of. A symbol of one that no graph defines has no body
+    /// the index records: a stored property, an enum case, an initializer or conformance
+    /// the compiler wrote. It reaches nothing, and is the project's own, not the list's.
+    private var walkedModules: Set<String> = []
     /// The test classes by USR, with the module that defines them.
     private var testClasses: [String: (module: String, type: SwiftCallGraph.TypeDefinition)] = [:]
 
@@ -98,6 +118,7 @@ struct TestCallWalk {
         // Graphs in module order whatever order they arrived in, so a USR two graphs both
         // define resolves the same way every run.
         let ordered = graphs.sorted { $0.module < $1.module }
+        walkedModules = Set(graphs.map(\.module))
 
         var typesByUSR: [String: (module: String, type: SwiftCallGraph.TypeDefinition)] = [:]
         for graph in ordered {
@@ -147,6 +168,21 @@ struct TestCallWalk {
         return TestClassVerdicts(classes: classes, unclassified: Array(unclassified.values))
     }
 
+    /// What a call to `usr` may reach through dynamic dispatch: every definition that
+    /// overrides or implements it, except for a framework's Objective-C method. A call to
+    /// one from the project is `super.setUp()` or a framework object's own method; taking
+    /// every override would lead each test class's `super.setUpWithError()` into every
+    /// other test class's. A framework calling back into an override is not a call the
+    /// index records either way, and the overrides of a test class are walked from it.
+    private func implementations(of usr: String) -> [SwiftCallGraph.Definition] {
+        guard definitionsByUSR[usr] != nil || !usr.hasPrefix(Self.objectiveCUSRPrefix) else {
+            return []
+        }
+        return implementationsByUSR[usr] ?? []
+    }
+
+    static let objectiveCUSRPrefix = "c:objc("
+
     /// The test class and every test class it inherits from, whose methods its tests include.
     private func hierarchy(of usr: String) -> Set<String> {
         var found: Set<String> = []
@@ -177,7 +213,7 @@ struct TestCallWalk {
             let definition = queue[next]
             next += 1
             for callee in definition.calls {
-                let targets = [definitionsByUSR[callee]].compactMap { $0 } + (implementationsByUSR[callee] ?? [])
+                let targets = [definitionsByUSR[callee]].compactMap { $0 } + implementations(of: callee)
                 for target in targets where seen.insert(target.symbol.usr).inserted {
                     parents[target.symbol.usr] = definition.symbol.usr
                     queue.append(target)
@@ -185,6 +221,7 @@ struct TestCallWalk {
                 // A symbol some graph defines is walked into, not classified: the list is
                 // for what the project's own modules do not contain.
                 guard definitionsByUSR[callee] == nil, let external = externalsByUSR[callee],
+                      external.module.map(walkedModules.contains) != true,
                       reachedExternals.insert(callee).inserted else {
                     continue
                 }

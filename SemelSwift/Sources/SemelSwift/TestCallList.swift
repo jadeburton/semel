@@ -58,6 +58,8 @@ struct TestCallList {
     private var byName: [String: TestCallClass] = [:]
     /// Prefixes, longest first, so the first that matches is the most specific.
     private var prefixes: [(prefix: String, callClass: TestCallClass)] = []
+    /// Prefixes of USRs, `usr:c:objc(cs)NSFileManager*`, longest first.
+    private var usrPrefixes: [(prefix: String, callClass: TestCallClass)] = []
 
     static let usrPrefix = "usr:"
 
@@ -88,14 +90,32 @@ struct TestCallList {
             seen[pattern] = (callClass, number)
             try add(pattern: pattern, callClass: callClass, line: number)
         }
-        prefixes.sort { $0.prefix.count > $1.prefix.count || ($0.prefix.count == $1.prefix.count && $0.prefix < $1.prefix) }
+        let longestFirst: ((prefix: String, callClass: TestCallClass), (prefix: String, callClass: TestCallClass)) -> Bool = {
+            $0.prefix.count > $1.prefix.count || ($0.prefix.count == $1.prefix.count && $0.prefix < $1.prefix)
+        }
+        prefixes.sort(by: longestFirst)
+        usrPrefixes.sort(by: longestFirst)
     }
 
     private mutating func add(pattern: String, callClass: TestCallClass, line: Int) throws {
         if pattern.hasPrefix(Self.usrPrefix) {
             let usr = String(pattern.dropFirst(Self.usrPrefix.count))
-            guard !usr.isEmpty else {
+            guard !usr.isEmpty, usr != "*" else {
                 throw TestCallListError(line: line, problem: "`usr:` names no USR")
+            }
+            // An Objective-C class's members share its USR's start, `c:objc(cs)NSFileManager`,
+            // and have no module to name them by, so a prefix of a USR is how one line takes
+            // a class.
+            if usr.hasSuffix("*") {
+                let prefix = String(usr.dropLast())
+                guard !prefix.contains("*") else {
+                    throw TestCallListError(line: line, problem: "`*` may only end a pattern: `\(pattern)`")
+                }
+                usrPrefixes.append((prefix, callClass))
+                return
+            }
+            guard !usr.contains("*") else {
+                throw TestCallListError(line: line, problem: "`*` may only end a pattern: `\(pattern)`")
             }
             byUSR[usr] = callClass
             return
@@ -115,13 +135,16 @@ struct TestCallList {
     }
 
     /// The class a line gives the symbol, nil when none matches. Most specific wins: its USR,
-    /// then its exact name, then the longest prefix of its name.
+    /// then its exact name, then the longest prefix of its USR, then of its name.
     func classify(_ symbol: SwiftCallGraph.Symbol) -> TestCallClass? {
         if let callClass = byUSR[symbol.usr] {
             return callClass
         }
         let name = Self.name(of: symbol)
         if let callClass = byName[name] {
+            return callClass
+        }
+        if let callClass = usrPrefixes.first(where: { symbol.usr.hasPrefix($0.prefix) })?.callClass {
             return callClass
         }
         return prefixes.first { name.hasPrefix($0.prefix) }?.callClass
