@@ -11,7 +11,8 @@ document is about what admits a test bundle to it.
   (`ToolSandbox.confinementKey`: no network, writes only in its sandbox and the user's
   temporary and cache folders), in UTC and `en_US`, with the data it reads as declared
   inputs, and publishes `"<bundle>: N tests passed."` or the bundle's error.
-- SparkyKit's 1,375 tests run as one such node from a hand-written formula: computed
+- `SwiftFormulaConverter(…, tests: 'true')` emits one for each test target (#219);
+  SparkyKit's 1,375 tests run as one such node (`semel-build.sh --kit-tests`): computed
   in 22 s, from the cache in 0.3 s, run again when `testdata/` changes.
 
 What is not: deciding that a bundle *may* be such a node. The sandbox makes a test that
@@ -49,10 +50,12 @@ result (`let start = Date()` used only for a log line); C and Objective-C reache
 a function pointer the index cannot follow. The first two keep a test out that could be
 in, the last can let one in that should not be, which is what the check after is for.
 
-**The list.** Kept in this repository, one entry per symbol (USR), grouped by framework,
-each with its class and a line of why. It starts small (Foundation's value types, the
-standard library, XCTest's assertions) and grows as projects need it; every unclassified
-symbol a walk meets is printed, so the list is written from what real tests call.
+**The list.** Kept by each project, beside its `semel.config`, and pushed into `input:` as
+an input of the walk, so a project classifies its own dependencies' calls and a change to
+its list runs only its walks again (the owner, 2026-12-02). One entry per symbol (USR),
+grouped by framework, each with its class and a line of why. Semel ships no list; a
+project starts from an empty one, and every unclassified symbol a walk meets is printed,
+so the list is written from what that project's tests call.
 
 ## 2. After: a client that runs a node's tests again and compares
 
@@ -63,10 +66,15 @@ For a bundle a formula makes a node, `semel verify-tests <product>` (or a script
   parallel, under the thread sanitizer;
 - and under shifted clocks and zones: the far future, a daylight-saving change, the
   last second of a year, `Pacific/Kiritimati` and `America/St_Johns`, a German locale.
-  The clock is shifted by a small interposer library (`DYLD_INSERT_LIBRARIES` over
-  `clock_gettime`, `gettimeofday`, `mach_absolute_time`'s epoch), which `xctest`
+  The clock is shifted by a small interposer library Semel builds and ships
+  (`DYLD_INSERT_LIBRARIES` over `clock_gettime` and `gettimeofday` for the wall clock;
+  the monotonic clocks are left alone, so timeouts keep real time), which `xctest`
   accepts: it is signed ad hoc, without the hardened runtime (checked with `codesign`,
-  Xcode 27.2, 2026-12-02);
+  Xcode 27.2, 2026-12-02). Chosen over an environment variable the project's clock
+  reads (the owner, 2026-12-02): that would shift only the reads already routed through
+  the project's clock, and the check exists to find the ones that are not. If a later
+  Xcode signs `xctest` with the hardened runtime, the shifted runs fail to start and the
+  client says so; it never passes a bundle it could not shift;
 - and compares: every run must pass, with the same tests. A difference names the test
   and the condition, and is that test's bug, as a byte difference in the roster is a
   tool's (B-89).
@@ -79,20 +87,30 @@ work, which moves it from evidence to construction.
 
 A formula asks for it (`SwiftFormulaConverter(…, tests: 'true')`, as
 `XcodeProjectConverter` already does for app tests), and the converter emits a
-`TestBundleRunner` product for each test target whose static verdict is `pure` for every
-class, or whose `ambient` paths are all clock reads (the decision above). The rest of the
-targets' bundles are still built, as products a client runs (`semel-build.sh --tests`).
+`TestBundleRunner` per test **class** (`xctest -XCTest <Module>.<Class>`; the owner,
+2026-12-02), for each class whose static verdict is `pure`, or whose `ambient` paths are
+all clock reads (the decision above). One class that reads the environment keeps only
+itself out, and an edit that changes one class's verdict moves one node. The classes are
+the walk's output, so the runners are demanded from it, as a converter demands its
+targets' compilers. The classes left out still run, from the same bundle, as a client
+action (`semel-build.sh --tests`).
 
 Whether the verifying client has passed a bundle is not an input to the graph — it is a
 record of runs — so it gates nothing inside the engine. It is a check a person or CI runs
 after a change to the tests, as the end-to-end harness is.
 
-## Open questions for the owner
 
-1. Granularity: a node per test target (simplest; one `ambient` class keeps the whole
-   target out) or per class (`xctest -XCTest <Class>`; more nodes, more of each target in).
-2. Where the list lives: in Semel (shared by every project) or per project beside
-   `semel.config` (a project can classify its own dependencies' calls).
-3. The interposer: a small library Semel builds and ships, or the verifier is told the
-   shift through an environment variable the project's code reads (needs the project's
-   cooperation, which is what clock injection is anyway).
+## Order of work
+
+The owner's answers (2026-12-02) settle the three questions this document left open:
+per class, a list per project, the interposer. They are built in this order, each a PR
+of its own:
+
+1. `TestBundleRunner` per class: an optional `testClass` property passed as
+   `-XCTest <Module>.<Class>`, and the converter emitting one per class from the
+   bundle's test classes (read from the compiled module, as the walk will read them).
+2. The interposer and `semel verify-tests` as a script first: repeated, reordered and
+   shifted-clock runs of a bundle's classes, compared.
+3. `SwiftCompiler` writing an index store when asked, and the static walk as a node over
+   it and the project's list; the converter then gates each class's runner on its
+   verdict.

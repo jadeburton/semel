@@ -4171,7 +4171,11 @@ Open:
       tree whose root package has test targets. Open: a binary target's dynamic framework
       is linked into a test bundle and not embedded; the static check that admits a
       bundle as a node (docs/superpowers/specs/2026-12-02-semel-test-nodes-design.md) is
-      not built, so `tests: 'true'` is the formula's own claim.
+      not built, so `tests: 'true'` is the formula's own claim. The owner's answers to
+      its three questions (2026-12-02): a node per test class, the list of classified
+      calls kept by each project, and shifted clocks from an interposer Semel ships
+      rather than from a variable the project's clock reads. The doc's "Order of work"
+      is the plan.
 12. ~~**An edit rebuilt slower than Xcode.**~~ Partly done (2026-12-01). Measured on Sparky
     (simulator, warm, 10-core Mac): a one-line comment in one app file took 80 s with
     Semel and 24 s with `xcodebuild`; a code line 99 s against 72; a code line in
