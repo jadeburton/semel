@@ -47,8 +47,13 @@ __attribute__((constructor)) static void setConditions(void) {
     if (locale != NULL && strcmp(locale, "-") != 0) {
         NSString *identifier = [NSString stringWithUTF8String:locale];
         NSString *language = [[identifier componentsSeparatedByString:@"_"] firstObject];
-        [[NSUserDefaults standardUserDefaults] setVolatileDomain:@{ @"AppleLocale": identifier, @"AppleLanguages": @[ language ] }
-                                                         forName:NSArgumentDomain];
+        // Added to the argument domain, never put in its place: it holds the process's own
+        // arguments, and xctest reads its -XCTest selection from there.
+        NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+        NSMutableDictionary *arguments = [[defaults volatileDomainForName:NSArgumentDomain] mutableCopy] ?: [NSMutableDictionary dictionary];
+        arguments[@"AppleLocale"] = identifier;
+        arguments[@"AppleLanguages"] = @[ language ];
+        [defaults setVolatileDomain:arguments forName:NSArgumentDomain];
     }
     fprintf(stderr, "semel-test-conditions: active, clock moved %lld seconds, locale %s\n",
             shiftSeconds(), locale ? locale : "-");
