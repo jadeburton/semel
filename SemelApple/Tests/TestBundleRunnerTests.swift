@@ -45,7 +45,7 @@ final class TestBundleRunnerTests: SemelAppleTestCase {
         return .value(try TreeManifest(entries: entries).toJSON().intern())
     }
 
-    private func process(data: [String: NodeValue] = [:]) throws -> ProcessOutput {
+    private func process(data: [String: NodeValue] = [:], classes: TestSelection? = nil) throws -> ProcessOutput {
         let configuration = """
             toolDescriptor.name=\(descriptor.name)
             toolDescriptor.version=\(descriptor.version)
@@ -60,6 +60,8 @@ final class TestBundleRunnerTests: SemelAppleTestCase {
         if !data.isEmpty {
             inputs[TestBundleRunner.data] = data
         }
+        // Every port the type declares is present, wired or not.
+        inputs[TestBundleRunner.classes] = try classes.map { ["classes": .value(try $0.toJSON().intern())] } ?? [:]
         return try node.process(input: ProcessInput(inputValues: inputs))
     }
 
@@ -79,6 +81,7 @@ final class TestBundleRunnerTests: SemelAppleTestCase {
         XCTAssertEqual(environment["TZ"], "UTC")
         XCTAssertEqual(environment["LC_ALL"], "en_US.UTF-8")
         XCTAssertEqual(environment["SEMEL_LOCALE"], "en_US")
+        XCTAssertEqual(environment["SWIFT_DETERMINISTIC_HASHING"], "1")
         XCTAssertEqual(environment["DYLD_INSERT_LIBRARIES"],
                        shippedFolder.appendingPathComponent(ShippedBinary.testConditionsLibrary.rawValue).path)
     }
@@ -142,6 +145,64 @@ final class TestBundleRunnerTests: SemelAppleTestCase {
         XCTAssertEqual(try XCTUnwrap(output.outputValues[TestBundleRunner.result]).expectValue().resolveAsString(),
                        "KitTests.xctest: 1375 tests passed.\n")
         XCTAssertTrue(try XCTUnwrap(output.outputValues[TestBundleRunner.infoLog]).expectValue().resolveAsString().contains("23.2"))
+    }
+
+    // MARK: - The classes a walk admits (B-172)
+
+    private func resultLine(_ output: ProcessOutput) throws -> String {
+        try XCTUnwrap(output.outputValues[TestBundleRunner.result]).expectValue().resolveAsString()
+    }
+
+    /// With classes wired, xctest is told to run those and no others, in one run, and the
+    /// result says how many of the bundle's classes they were; the tests counted are theirs.
+    func test_withClassesWiredXCTestRunsOnlyThoseInOneRun() throws {
+        executor.errorOutput = active + "\t Executed 7 tests, with 0 failures (0 unexpected) in 0.1 (0.1) seconds\n"
+
+        let output = try process(classes: TestSelection(classes: ["KitTests.BTests", "KitTests.ATests"], classesSeen: 5))
+
+        XCTAssertEqual(executor.invocations.count, 1)
+        XCTAssertEqual(executor.lastArguments, ["-XCTest", "KitTests.ATests,KitTests.BTests", "KitTests.xctest"])
+        XCTAssertEqual(try resultLine(output), "KitTests.xctest: 7 tests passed, in 2 of 5 classes.\n")
+        XCTAssertEqual(executor.lastInputFileNames.sorted(),
+                       ["KitTests.xctest/Contents/Info.plist", "KitTests.xctest/Contents/MacOS/KitTests"])
+    }
+
+    func test_oneClassIsOneOfManyAndTheEnvironmentIsTheSame() throws {
+        executor.errorOutput = active + "\t Executed 1 test, with 0 failures (0 unexpected) in 0.1 (0.1) seconds\n"
+
+        let output = try process(classes: TestSelection(classes: ["KitTests.ATests"], classesSeen: 130))
+
+        XCTAssertEqual(executor.lastArguments, ["-XCTest", "KitTests.ATests", "KitTests.xctest"])
+        XCTAssertEqual(try resultLine(output), "KitTests.xctest: 1 tests passed, in 1 of 130 classes.\n")
+        let environment = try XCTUnwrap(executor.invocations.last?.environment)
+        XCTAssertEqual(environment["SWIFT_DETERMINISTIC_HASHING"], "1")
+        XCTAssertEqual(environment[ToolSandbox.confinementKey], "true")
+    }
+
+    /// An empty selection must not reach xctest, which would run every class, the ones the
+    /// walk did not admit among them: the line says none may run, and nothing runs.
+    func test_withNoClassAdmittedNothingRunsAndTheLineSaysSo() throws {
+        let output = try process(classes: TestSelection(classes: [], classesSeen: 4))
+
+        XCTAssertTrue(executor.invocations.isEmpty)
+        XCTAssertEqual(try resultLine(output), "KitTests.xctest: no test class may run as a node (0 of 4 classes).\n")
+        XCTAssertEqual(try XCTUnwrap(output.outputValues[TestBundleRunner.infoLog]).expectValue().resolveAsString(), "")
+    }
+
+    /// Unwired, the whole bundle runs as it did, and the line has no classes in it.
+    func test_withoutClassesWiredTheWholeBundleRuns() throws {
+        executor.errorOutput = active + "\t Executed 3 tests, with 0 failures (0 unexpected) in 0.1 (0.1) seconds\n"
+
+        let output = try process()
+
+        XCTAssertEqual(executor.lastArguments, ["KitTests.xctest"])
+        XCTAssertEqual(try resultLine(output), "KitTests.xctest: 3 tests passed.\n")
+    }
+
+    func test_theNodeDeclaresTheClassesPortAndItsVersion() {
+        XCTAssertEqual(TestBundleRunner.implementationVersion, 3)
+        XCTAssertEqual(TestBundleRunner.classes, "classes")
+        XCTAssertTrue(TestBundleRunner.descriptor.inputPorts.contains { $0.name == "classes" })
     }
 
     /// A failed test is the bundle's error, with what xctest said.

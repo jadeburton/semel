@@ -36,9 +36,15 @@ final class TestCallWalkerTests: SemelSwiftTestCase {
     private let uuidInit = SwiftCallGraph.Symbol(usr: "s:UUID.init", module: "Foundation", qualifiedName: "UUID.init()")
     private let arrayAppend = SwiftCallGraph.Symbol(usr: "s:Array.append", module: "Swift", qualifiedName: "Array.append(_:)")
 
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        try TypeRegistry.register(types: [TestSelection.self])
+    }
+
     private struct Output {
         let verdicts: TestClassVerdicts
         let report: String
+        let admitted: TestSelection
     }
 
     private func walk(_ graphs: [SwiftCallGraph], list: String) throws -> Output {
@@ -53,7 +59,9 @@ final class TestCallWalkerTests: SemelSwiftTestCase {
         ]))
         let verdictsJSON = try XCTUnwrap(output.outputValues[TestCallWalker.verdicts]).expectValue().resolveAsString()
         let report = try XCTUnwrap(output.outputValues[TestCallWalker.report]).expectValue().resolveAsString()
-        return Output(verdicts: try TypeRegistry.decodeAndCast(encodedJSON: verdictsJSON), report: report)
+        let admittedJSON = try XCTUnwrap(output.outputValues[TestCallWalker.admitted]).expectValue().resolveAsString()
+        return Output(verdicts: try TypeRegistry.decodeAndCast(encodedJSON: verdictsJSON), report: report,
+                      admitted: try TypeRegistry.decodeAndCast(encodedJSON: admittedJSON))
     }
 
     private let basicList = """
@@ -249,8 +257,130 @@ final class TestCallWalkerTests: SemelSwiftTestCase {
     }
 
     func test_theNodeDeclaresItsPortsAndKinds() {
-        XCTAssertEqual(TestCallWalker.descriptor.outputPorts, ["verdicts", "report"])
+        XCTAssertEqual(TestCallWalker.descriptor.outputPorts, ["verdicts", "report", "admitted"])
         XCTAssertEqual(TestCallWalker.descriptor.inputPorts.map(\.name), ["callGraphs", "list"])
         XCTAssertEqual([TestCallWalker.kind, TestClassVerdicts.kind], [55, 56])
+        XCTAssertEqual(TestCallWalker.implementationVersion, 3)
+    }
+
+    // MARK: - What the runner is told to run
+
+    /// A class whose verdict is pure or clock is admitted, an ambient one is not, and the
+    /// selection says how many classes the walk saw.
+    func test_admittedHoldsTheClassesWhoseVerdictIsPureOrClock() throws {
+        let graph = SwiftCallGraph(
+            module: "KitTests", types: [testClass("ZPureTests"), testClass("ClockTests"), testClass("AmbientTests")],
+            definitions: [method("testPure", in: "ZPureTests", calls: [arrayAppend.usr]),
+                          method("testClock", in: "ClockTests", calls: [dateInit.usr]),
+                          method("testAmbient", in: "AmbientTests", calls: [uuidInit.usr])],
+            externals: [arrayAppend, dateInit, uuidInit])
+        let output = try walk([graph], list: basicList)
+
+        XCTAssertEqual(output.verdicts.classes.map(\.verdict), [.ambient, .clock, .pure])
+        XCTAssertEqual(output.admitted, TestSelection(classes: ["KitTests.ClockTests", "KitTests.ZPureTests"], classesSeen: 3))
+        XCTAssertEqual(output.admitted.classes, ["KitTests.ClockTests", "KitTests.ZPureTests"])
+    }
+
+    func test_admittedIsEmptyWhenNoClassMayRun() throws {
+        let graph = SwiftCallGraph(
+            module: "KitTests", types: [testClass("AmbientTests")],
+            definitions: [method("testAmbient", in: "AmbientTests", calls: [uuidInit.usr])], externals: [uuidInit])
+        let output = try walk([graph], list: basicList)
+
+        XCTAssertEqual(output.admitted, TestSelection(classes: [], classesSeen: 1))
+    }
+
+    // MARK: - Symbols of the walked modules
+
+    /// A symbol of a module whose graph is walked that no graph defines has no body the
+    /// index records, a stored property or a compiler-written initializer: it is neither
+    /// classified nor left for the list, while a symbol of any other module still is.
+    func test_aSymbolOfAWalkedModuleNoGraphDefinesIsSkipped() throws {
+        let storedProperty = symbol("s:Kit.AppLock.timeout", "Kit", "AppLock.timeout")
+        let kit = SwiftCallGraph(module: "Kit", types: [], definitions: [], externals: [])
+        let tests = SwiftCallGraph(
+            module: "KitTests", types: [testClass("SkipTests")],
+            definitions: [method("testTimeout", in: "SkipTests", calls: [storedProperty.usr, arrayAppend.usr])],
+            externals: [storedProperty, arrayAppend])
+
+        let output = try walk([tests, kit], list: "pure Swift.*")
+        XCTAssertEqual(output.verdicts.classes.map(\.verdict), [.pure])
+        XCTAssertTrue(output.verdicts.unclassified.isEmpty, "\(output.verdicts.unclassified)")
+        XCTAssertFalse(output.report.contains("TODO"), output.report)
+
+        let withoutKit = try walk([tests], list: "pure Swift.*")
+        XCTAssertEqual(withoutKit.verdicts.classes.map(\.verdict), [.ambient], "Kit is not walked here, so the list decides")
+        XCTAssertEqual(withoutKit.verdicts.unclassified, [storedProperty])
+    }
+
+    // MARK: - Objective-C methods
+
+    private static let frameworkSetUp = "c:objc(cs)XCTestCase(im)setUp"
+
+    private func objectiveCOverrideGraph(callingFrom usr: String) -> SwiftCallGraph {
+        let setUpExternal = symbol(usr, "XCTest", "XCTestCase.setUp()")
+        func setUpOverride(_ name: String, calls: [String]) -> Definition {
+            Definition(symbol: symbol("s:\(name).setUp", "KitTests", "\(name).setUp()"), container: "c:\(name)",
+                       calls: calls, overrides: [usr])
+        }
+        return SwiftCallGraph(
+            module: "KitTests", types: [testClass("FirstTests"), testClass("SecondTests")],
+            definitions: [setUpOverride("FirstTests", calls: [usr]),
+                          setUpOverride("SecondTests", calls: [dateInit.usr]),
+                          method("testFirst", in: "FirstTests", calls: []),
+                          method("testSecond", in: "SecondTests", calls: [])],
+            externals: [setUpExternal, dateInit])
+    }
+
+    /// Each class's `super.setUp()` is a call to the framework's method, and takes no other
+    /// class's override: SecondTests reads the clock, FirstTests does not.
+    func test_aCallToAFrameworksObjectiveCMethodDoesNotReachTheProjectsOverrides() throws {
+        let graph = objectiveCOverrideGraph(callingFrom: Self.frameworkSetUp)
+        let output = try walk([graph], list: basicList + "\npure XCTest.*\n")
+
+        XCTAssertEqual(output.verdicts.classes.map(\.testClass), ["KitTests.FirstTests", "KitTests.SecondTests"])
+        XCTAssertEqual(output.verdicts.classes.map(\.verdict), [.pure, .clock])
+        XCTAssertEqual(output.admitted.classes, ["KitTests.FirstTests", "KitTests.SecondTests"])
+    }
+
+    /// The same shape through a Swift symbol still fans out: only a USR in the Objective-C
+    /// namespace no graph defines is cut.
+    func test_aCallToASwiftRequirementStillReachesEveryImplementation() throws {
+        let graph = objectiveCOverrideGraph(callingFrom: "s:XCTest.setUp")
+        let output = try walk([graph], list: basicList + "\npure XCTest.*\n")
+
+        XCTAssertEqual(output.verdicts.classes.map(\.verdict), [.clock, .clock])
+    }
+
+    /// An Objective-C method some graph defines is the project's own: a call to it reaches
+    /// its overrides.
+    func test_aCallToAnObjectiveCMethodAGraphDefinesReachesItsOverrides() throws {
+        let base = "c:objc(cs)Legacy(im)run"
+        let kit = SwiftCallGraph(
+            module: "Kit", types: [],
+            definitions: [Definition(symbol: symbol(base, "Kit", "Legacy.run()"), container: nil, calls: [], overrides: []),
+                          Definition(symbol: symbol("s:Modern.run", "Kit", "Modern.run()"), container: nil,
+                                     calls: [dateInit.usr], overrides: [base])],
+            externals: [dateInit])
+        let tests = SwiftCallGraph(
+            module: "KitTests", types: [testClass("LegacyTests")],
+            definitions: [method("testRun", in: "LegacyTests", calls: [base])], externals: [])
+
+        let output = try walk([tests, kit], list: basicList)
+
+        XCTAssertEqual(output.verdicts.classes.first?.verdict, .clock)
+        XCTAssertEqual(output.verdicts.classes.first?.path, ["testRun", "Modern.run()", "Date.init()"])
+    }
+
+    // MARK: - A list's prefix of a USR, through the walk
+
+    func test_aUSRPrefixLineClassifiesAnObjectiveCClassesMembers() throws {
+        let fileExists = symbol("c:objc(cs)NSFileManager(im)fileExistsAtPath:", nil, "NSFileManager.fileExists(atPath:)")
+        let graph = SwiftCallGraph(
+            module: "KitTests", types: [testClass("FilesTests")],
+            definitions: [method("testExists", in: "FilesTests", calls: [fileExists.usr])], externals: [fileExists])
+
+        XCTAssertEqual(try walk([graph], list: "ambient usr:c:objc(cs)NSFileManager*").verdicts.classes.first?.verdict, .ambient)
+        XCTAssertEqual(try walk([graph], list: "pure usr:c:objc(cs)NSFileManager*").verdicts.classes.first?.verdict, .pure)
     }
 }

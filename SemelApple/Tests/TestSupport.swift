@@ -21,7 +21,7 @@ class SemelAppleTestCase: XCTestCase {
         // The manifests the nodes decode resolve through the same process-global registry
         // production uses.
         try TypeRegistry.register(types: [FolderManifest.self, FolderSubtreeManifest.self, TreeManifest.self,
-                                          ErrorDocument.self])
+                                          ErrorDocument.self, TestSelection.self])
         try SemelApple.register()
     }
 

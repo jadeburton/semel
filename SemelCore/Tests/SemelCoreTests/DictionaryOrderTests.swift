@@ -163,6 +163,10 @@ final class DictionaryOrderTests: XCTestCase {
             "appends the borrowed files, which each target sorts once every group is read",
         "SemelSwift/Sources/SemelSwift/SwiftCompiler.swift: { fileName, nodeValue in":
             "the discovered and extra sources are sorted by path once the two halves are joined",
+        "SemelSwift/Sources/SemelSwift/TestCallWalker.swift: typesByUSR":
+            "widens a set of USRs until nothing joins: the set that results does not depend on the order it grew in",
+        "SemelSwift/Sources/SemelSwift/TestCallWalker.swift: unclassified.values":
+            "`TestClassVerdicts` sorts the symbols by USR when it is made",
 
         // ── a set turned into a sequence: order-free at the far end ─────────────
         "SemelCore/Sources/SemelCore/ErrorReport.swift: Set(upstream)":
