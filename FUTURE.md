@@ -4175,7 +4175,20 @@ Open:
       its three questions (2026-12-02): a node per test class, the list of classified
       calls kept by each project, and shifted clocks from an interposer Semel ships
       rather than from a variable the project's clock reads. The doc's "Order of work"
-      is the plan.
+      is the plan. Step 2 is `scripts/verify-tests.sh` (2026-12-02): ten runs of a bundle,
+      confined, with the clock moved by an inserted library and the locale set the same
+      way, compared test by test. A canary bundle is caught by exactly the run each of its
+      tests depends on. On SparkyKit (2 min 18 s), the differences fall in three kinds:
+      81 tests read text in the app's language, and fail when it is German, because the
+      string catalog translates it; `CameraStampTests` verifies a stamp at `Date()`, which
+      fails before the stamp was signed; and `OwnPhotoCopiesTests` compares `Date()` with
+      file times the kernel writes, which no shift moves, so it fails at every shift: the
+      check's own limit, not the test's bug. **Found on the way:** `TestBundleRunner`
+      sets `LANG` and `LC_ALL`, which Foundation ignores: `Locale.current` comes from the
+      user's preferences (here `en_US@rg=dezzzz`, a comma for a decimal point), so a
+      node's tests read the region and languages of the machine's user, an input no key
+      holds. `xctest` refuses `-AppleLocale`, and `sandbox-exec` strips `DYLD_*`, so the
+      node needs the verifier's route: its own confining launcher and the library.
 12. ~~**An edit rebuilt slower than Xcode.**~~ Partly done (2026-12-01). Measured on Sparky
     (simulator, warm, 10-core Mac): a one-line comment in one app file took 80 s with
     Semel and 24 s with `xcodebuild`; a code line 99 s against 72; a code line in
