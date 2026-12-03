@@ -72,7 +72,9 @@ USER_CACHE=$(user_folder DARWIN_USER_CACHE_DIR)
 epoch_of() {
     date -j -u -f "%Y-%m-%dT%H:%M:%S" "$1" +%s
 }
-NOW=$(date -u +%s)
+# The moment the node starts the wall clock at (TestBundleRunner.environment); every
+# condition's shift is from it.
+CLOCK_START=1767225600
 
 # name | clock shift in seconds, or @ a UTC moment to move it to | TZ | Foundation locale, or - for
 # the user's own, which the node replaces (see test-conditions/SemelTestConditions.m)
@@ -96,7 +98,7 @@ SELECTION=()
 for condition in "${CONDITIONS[@]}"; do
     IFS='|' read -r name shift zone locale <<< "$condition"
     case "$shift" in
-        @*) shift=$(( $(epoch_of "${shift#@}") - NOW )) ;;
+        @*) shift=$(( $(epoch_of "${shift#@}") - CLOCK_START )) ;;
     esac
     folder="$WORK/$name"
     mkdir -p "$folder"
@@ -115,9 +117,9 @@ PROFILE
         printf 'cd %q\n' "$folder"
         # Exported by the shell, and semel-confine run directly: /usr/bin/env and /usr/bin/timeout
         # are protected programs, which macOS strips the DYLD_* variables from.
-        # The node's random seed in every run (TestBundleRunner.environment).
-        printf 'export SEMEL_CLOCK_SHIFT=%q SEMEL_LOCALE=%q SEMEL_RANDOM_SEED=1 DYLD_INSERT_LIBRARIES=%q TZ=%q\n' \
-            "$shift" "$locale" "$WORK/libSemelTestConditions.dylib" "$zone"
+        # The node's random seed and clock start in every run (TestBundleRunner.environment).
+        printf 'export SEMEL_CLOCK_START=%q SEMEL_CLOCK_SHIFT=%q SEMEL_LOCALE=%q SEMEL_RANDOM_SEED=1 DYLD_INSERT_LIBRARIES=%q TZ=%q\n' \
+            "$CLOCK_START" "$shift" "$locale" "$WORK/libSemelTestConditions.dylib" "$zone"
         printf 'exec'
         printf ' %q' "$WORK/semel-confine" -t 1800 -f "$folder.sb" "$XCTEST" ${SELECTION[@]+"${SELECTION[@]}"} "$BUNDLE"
         printf ' > %q 2>&1\n' "$folder.log"

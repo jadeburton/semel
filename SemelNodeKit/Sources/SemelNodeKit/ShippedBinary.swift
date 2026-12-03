@@ -30,8 +30,8 @@ public enum ShippedBinary: String, CaseIterable, Sendable {
     case confiningLauncher = "semel-confine"
 
     /// `libSemelTestConditions.dylib`: inserted with `DYLD_INSERT_LIBRARIES`, it sets
-    /// Foundation's locale from `SEMEL_LOCALE`, moves the wall clock by
-    /// `SEMEL_CLOCK_SHIFT` and seeds every random generator from `SEMEL_RANDOM_SEED`,
+    /// Foundation's locale from `SEMEL_LOCALE`, starts the wall clock at `SEMEL_CLOCK_START`,
+    /// moves it by `SEMEL_CLOCK_SHIFT` and seeds every random generator from `SEMEL_RANDOM_SEED`,
     /// before any test runs.
     case testConditionsLibrary = "libSemelTestConditions.dylib"
 

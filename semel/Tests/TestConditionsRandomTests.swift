@@ -9,7 +9,6 @@
 //
 
 import Foundation
-import SemelNodeKit
 import XCTest
 
 /// One seed gives one sequence: two runs of a program with the same `SEMEL_RANDOM_SEED`
@@ -36,11 +35,11 @@ final class TestConditionsRandomTests: XCTestCase {
                                  "P256.Signing", "SymmetricKey", "AES.GCM.Nonce"]
 
     func test_oneSeedGivesTheSameValuesOnEveryRouteAndAnotherSeedOthers() throws {
-        let probe = try compileProbe()
+        let probe = try ConditionsProbe(source: Self.source, in: folder)
 
-        let first  = try values(of: probe, seed: "1")
-        let second = try values(of: probe, seed: "1")
-        let other  = try values(of: probe, seed: "2")
+        let first  = try probe.values(["SEMEL_RANDOM_SEED": "1"])
+        let second = try probe.values(["SEMEL_RANDOM_SEED": "1"])
+        let other  = try probe.values(["SEMEL_RANDOM_SEED": "2"])
 
         XCTAssertEqual(Set(first.keys), Set(Self.routes))
         for route in Self.routes {
@@ -51,37 +50,16 @@ final class TestConditionsRandomTests: XCTestCase {
 
     /// Without the variable, each call goes to the system's own generator.
     func test_withoutASeedTheSystemsGeneratorAnswers() throws {
-        let probe = try compileProbe()
+        let probe = try ConditionsProbe(source: Self.source, in: folder)
 
-        let first  = try values(of: probe, seed: nil)
-        let second = try values(of: probe, seed: nil)
+        let first  = try probe.values(["SEMEL_RANDOM_SEED": nil])
+        let second = try probe.values(["SEMEL_RANDOM_SEED": nil])
 
         XCTAssertNotEqual(first["UUID()"], second["UUID()"])
     }
 
-    // MARK: - Helpers
-
-    /// What the probe printed, by route, run with the library and the seed.
-    private func values(of probe: URL, seed: String?) throws -> [String: String] {
-        var environment = ["DYLD_INSERT_LIBRARIES": try ShippedBinary.testConditionsLibrary.requirePath(),
-                           "SEMEL_LOCALE": "-"]
-        environment["SEMEL_RANDOM_SEED"] = seed
-        let output = try run(probe.path, [], environment: environment)
-        XCTAssertTrue(output.contains("semel-test-conditions: active"), "the library was not inserted:\n\(output)")
-        var values: [String: String] = [:]
-        for line in output.split(separator: "\n") {
-            let fields = line.split(separator: "\t", maxSplits: 1)
-            if fields.count == 2 {
-                values[String(fields[0])] = String(fields[1])
-            }
-        }
-        return values
-    }
-
     /// A program that prints one value from each route, a name and a tab before each.
-    private func compileProbe() throws -> URL {
-        let source = folder.appendingPathComponent("main.swift")
-        try Data(#"""
+    private static let source = #"""
             import CryptoKit
             import Foundation
             import Security
@@ -110,37 +88,5 @@ final class TestConditionsRandomTests: XCTestCase {
                 print("\(route)\t\(value)")
             }
 
-            """#.utf8).write(to: source)
-        let probe = folder.appendingPathComponent("random-probe")
-        _ = try run("/usr/bin/xcrun", ["swiftc", source.path, "-o", probe.path], environment: nil)
-        return probe
-    }
-
-    /// What `program` printed to either stream; an error with it when it fails.
-    private func run(_ program: String, _ arguments: [String], environment: [String: String]?) throws -> String {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: program)
-        process.arguments = arguments
-        if let environment {
-            process.environment = ProcessInfo.processInfo.environment.merging(environment) { _, given in given }
-                .filter { environment["SEMEL_RANDOM_SEED"] != nil || $0.key != "SEMEL_RANDOM_SEED" }
-        }
-        let outputFile = folder.appendingPathComponent("run-\(UUID().uuidString).log")
-        FileManager.default.createFile(atPath: outputFile.path, contents: nil)
-        let handle = try FileHandle(forWritingTo: outputFile)
-        process.standardOutput = handle
-        process.standardError  = handle
-        try process.run()
-        process.waitUntilExit()
-        try handle.close()
-        let output = String(decoding: try Data(contentsOf: outputFile), as: UTF8.self)
-        guard process.terminationStatus == 0 else {
-            throw ProbeError.failed(command: ([program] + arguments).joined(separator: " "), output: output)
-        }
-        return output
-    }
-
-    private enum ProbeError: Error {
-        case failed(command: String, output: String)
-    }
+        """#
 }

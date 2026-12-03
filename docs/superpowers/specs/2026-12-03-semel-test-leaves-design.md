@@ -51,7 +51,7 @@ function of the inputs by construction rather than by a verdict about the code.
 
 | Source | Leaf | Held by | Today |
 |---|---|---|---|
-| Wall clock | `clock_gettime`, `gettimeofday`, `time` | `SemelTestConditions`: fixed (see question 1) | Shifted, for the verifier only |
+| Wall clock | `clock_gettime`, `gettimeofday`, `time` | `SemelTestConditions`: starts at `SEMEL_CLOCK_START` and runs on (decision 1) | Held: 2026-01-01T00:00:00Z in every run, every route in `TestConditionsClockTests`; the verifier shifts it from there |
 | Locale | the argument domain | `SemelTestConditions` | Fixed: `en_US` |
 | Time zone | `TZ` | the runner's environment | Fixed: UTC |
 | Randomness | `getentropy`, `arc4random*`, `uuid_generate*`, `SecRandomCopyBytes`, `CCRandomGenerateBytes`, corecrypto's `ccrng` | `SemelTestConditions`: one generator seeded from `SEMEL_RANDOM_SEED` | Held: every route in `TestConditionsRandomTests`, CryptoKit's keys and nonces through `ccrng` |
@@ -114,11 +114,14 @@ Each a PR of its own:
 
 1. (Built.) Seeded randomness in `SemelTestConditions`, with the
    boundary tests above, and a list of the routes that escape.
-2. The clock fixed as decided in question 1, in the node; the verifier keeps shifting it.
+2. (Built.) The clock fixed as decided in decision 1, in the node; the verifier keeps shifting it.
 3. The runner passing a declared environment, and `semel-confine`'s profile denying
    daemons.
 4. The shipped list in Semel, the project list made optional and layered on it, and the
    converter reading both.
-5. `verify-tests.sh` running a second seed and environment.
+5. `verify-tests.sh` running a second seed and environment. A test that differs under a
+   shifted clock or another seed depends on a declared input, so the verifier reports it
+   as information, apart from a difference between two runs under the node's own
+   conditions, which no input explains and which still fails the check.
 6. One app's package re-walked, its list trimmed to what the shipped one does not cover,
    and the classes admitted counted.

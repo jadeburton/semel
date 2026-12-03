@@ -3,10 +3,16 @@
 //  SemelTestConditions
 //
 //  Sets the conditions a test run must not depend on, in the process it is inserted into:
-//  moves the wall clock by SEMEL_CLOCK_SHIFT seconds, and sets Foundation's locale to
-//  SEMEL_LOCALE, so a test whose result depends on either shows it (B-172). Semel ships it
-//  beside its executables: TestBundleRunner inserts it to fix the locale of every run, and
+//  starts the wall clock at SEMEL_CLOCK_START (seconds since 1970) and lets it run from
+//  there, moves it by SEMEL_CLOCK_SHIFT seconds, and sets Foundation's locale to
+//  SEMEL_LOCALE (B-172). Semel ships it beside its executables: TestBundleRunner inserts it
+//  to fix the clock's start, the locale and the random seed of every run, and
 //  scripts/verify-tests.sh to move the clock, the zone and the locale and compare.
+//
+//  The clock starts at a fixed moment rather than standing still there (the owner,
+//  2026-12-03): a frozen clock never reaches a deadline a test waits for. So two runs read
+//  times a few milliseconds apart, and a test whose result shows them differs; that is
+//  left to the verifier.
 //
 //  The locale is here because nothing outside the process sets it: Locale.current is read
 //  from the user's preferences (AppleLocale, with its region), not from LANG or LC_ALL,
@@ -17,7 +23,7 @@
 //  Inserted with DYLD_INSERT_LIBRARIES; each replacement is installed by dyld through the
 //  __interpose section, and so reaches every reader in the process: the test, the code
 //  under test, its dependencies and Foundation's Date and CFAbsoluteTimeGetCurrent. Only
-//  the wall clock moves: CLOCK_MONOTONIC, CLOCK_UPTIME_RAW and mach_absolute_time keep
+//  the wall clock is set: CLOCK_MONOTONIC, CLOCK_UPTIME_RAW and mach_absolute_time keep
 //  real time, so timeouts and expectations still expire when they should.
 //
 //  With SEMEL_RANDOM_SEED, every source of random bytes another image can call is replaced
@@ -31,12 +37,14 @@
 //
 //  ISSUE: XCTest's own "started at" line does not move; it reads the time by a route
 //  these four calls do not cover. Code under test that took the same route would read the
-//  real time unseen. Date(), Date.now and CFAbsoluteTimeGetCurrent are checked to move.
+//  real time unseen. SemelCLITests' TestConditionsClockTests checks Date(), Date.now,
+//  CFAbsoluteTimeGetCurrent, time and gettimeofday start where the run says.
 //
 
 #import <CommonCrypto/CommonRandom.h>
 #import <Foundation/Foundation.h>
 #import <Security/SecRandom.h>
+#include <dispatch/dispatch.h>
 #include <errno.h>
 #include <os/lock.h>
 #include <sys/random.h>
@@ -52,6 +60,29 @@
 static long long shiftSeconds(void) {
     const char *text = getenv("SEMEL_CLOCK_SHIFT");
     return text ? atoll(text) : 0;
+}
+
+enum { nanosecondsPerSecond = 1000000000, microsecondsPerSecond = 1000000, nanosecondsPerMicrosecond = 1000 };
+
+/// What is added to the real wall clock, in nanoseconds: with SEMEL_CLOCK_START, the
+/// distance from the real time of the first read to that start, so the clock reads the
+/// start then and runs on from it; then SEMEL_CLOCK_SHIFT. Taken once per process.
+static int64_t clockOffset(void) {
+    static dispatch_once_t once;
+    static int64_t offset;
+    dispatch_once(&once, ^{
+        const char *start = getenv("SEMEL_CLOCK_START");
+        int64_t realNow = (int64_t)clock_gettime_nsec_np(CLOCK_REALTIME);
+        int64_t fromStart = (start != NULL && *start != '\0')
+            ? strtoll(start, NULL, 10) * nanosecondsPerSecond - realNow : 0;
+        offset = fromStart + shiftSeconds() * nanosecondsPerSecond;
+    });
+    return offset;
+}
+
+/// The wall clock as the run sees it, in nanoseconds since 1970.
+static int64_t wallClock(void) {
+    return (int64_t)clock_gettime_nsec_np(CLOCK_REALTIME) + clockOffset();
 }
 
 /// Sets the locale, unless SEMEL_LOCALE is absent or `-`, which leaves the user's own; then
@@ -72,36 +103,45 @@ __attribute__((constructor)) static void setConditions(void) {
         [defaults setVolatileDomain:arguments forName:NSArgumentDomain];
     }
     const char *seed = getenv("SEMEL_RANDOM_SEED");
-    fprintf(stderr, "semel-test-conditions: active, clock moved %lld seconds, locale %s, random seed %s\n",
-            shiftSeconds(), locale ? locale : "-", seed ? seed : "-");
+    const char *start = getenv("SEMEL_CLOCK_START");
+    clockOffset();
+    fprintf(stderr, "semel-test-conditions: active, clock moved %lld seconds, clock start %s, locale %s, random seed %s\n",
+            shiftSeconds(), start ? start : "-", locale ? locale : "-", seed ? seed : "-");
 }
 
 static int shifted_clock_gettime(clockid_t clockID, struct timespec *time) {
-    int result = clock_gettime(clockID, time);
-    if (result == 0 && clockID == CLOCK_REALTIME) {
-        time->tv_sec += shiftSeconds();
+    if (clockID != CLOCK_REALTIME) {
+        return clock_gettime(clockID, time);
     }
-    return result;
+    if (time == NULL) {
+        errno = EFAULT;
+        return -1;
+    }
+    int64_t now = wallClock();
+    time->tv_sec = (time_t)(now / nanosecondsPerSecond);
+    time->tv_nsec = (long)(now % nanosecondsPerSecond);
+    return 0;
 }
 
 static uint64_t shifted_clock_gettime_nsec_np(clockid_t clockID) {
-    uint64_t nanoseconds = clock_gettime_nsec_np(clockID);
-    if (clockID == CLOCK_REALTIME && nanoseconds != 0) {
-        nanoseconds += (uint64_t)(shiftSeconds() * 1000000000LL);
+    if (clockID != CLOCK_REALTIME) {
+        return clock_gettime_nsec_np(clockID);
     }
-    return nanoseconds;
+    return (uint64_t)wallClock();
 }
 
 static int shifted_gettimeofday(struct timeval *time, void *zone) {
     int result = gettimeofday(time, zone);
     if (result == 0 && time != NULL) {
-        time->tv_sec += shiftSeconds();
+        int64_t microseconds = wallClock() / nanosecondsPerMicrosecond;
+        time->tv_sec = (time_t)(microseconds / microsecondsPerSecond);
+        time->tv_usec = (suseconds_t)(microseconds % microsecondsPerSecond);
     }
     return result;
 }
 
 static time_t shifted_time(time_t *output) {
-    time_t now = time(NULL) + (time_t)shiftSeconds();
+    time_t now = (time_t)(wallClock() / nanosecondsPerSecond);
     if (output != NULL) {
         *output = now;
     }
