@@ -43,7 +43,7 @@ public struct TestBundleRunner: Node {
     // MARK: Ports
 
     static let configuration = "configuration"
-    /// The `.xctest` bundle as a tree, one wire, laid under the wire's key: `SparkyKitTests.xctest`.
+    /// The `.xctest` bundle as a tree, one wire, laid under the wire's key: `ModelsTests.xctest`.
     static let bundle = "bundle"
     /// What the tests read besides the bundle, each tree laid under its wire's key: a test
     /// that finds `testdata/` beside the path its source was compiled from reads it here.

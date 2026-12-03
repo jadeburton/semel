@@ -69,7 +69,7 @@ struct SwiftCompilerConfiguration {
     /// compile on one core writing one object; or `batch`, the module's files compiled by
     /// `batchJobs` frontends at once, one object each, as Xcode compiles a Debug build. A
     /// project's choice in its config: the objects are the same code either way. On a
-    /// 10-core Mac a one-line edit to Sparky's app rebuilt in 48 s where it took 80 (B-172).
+    /// 10-core Mac a one-line edit to an iOS app rebuilt in 48 s where it took 80 (B-172).
     let isBatch: Bool
     /// `batchJobs`: how many frontends a batch compile runs at once; 8 when not stated. A
     /// number on the command line, so a fixed one, not this machine's cores.

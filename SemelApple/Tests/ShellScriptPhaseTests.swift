@@ -25,7 +25,7 @@ final class ShellScriptPhaseTests: XCTestCase {
         ToolRunnerRegistry.instance.registerTool(descriptor: descriptor, toolExecutor: try LocalFileSystemTool(localPath: "/bin/sh"))
     }
 
-    /// Sparky's phase: the file copied into the bundle when the checkout has it, and
+    /// An app's phase: the file copied into the bundle when the checkout has it, and
     /// nothing when it does not.
     private func run(withSecret: Bool, enabled: Bool = true) throws -> (added: TreeManifest, log: String) {
         let script = """
@@ -63,7 +63,7 @@ final class ShellScriptPhaseTests: XCTestCase {
     }
 
     /// The engine runs the phase without such a file, rather than holding it as an input
-    /// that has no value: Sparky's gitignored `GoogleService-Info.plist` is not in an
+    /// that has no value: an app's gitignored `GoogleService-Info.plist` is not in an
     /// agent's worktree.
     func test_thePhaseRunsWithoutAFileTheCheckoutLacks() {
         XCTAssertTrue(ShellScriptPhase.descriptor.toleratesAbsentValue(onInputPort: ShellScriptPhase.files))

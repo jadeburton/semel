@@ -14,7 +14,7 @@ import SemelNodeKit
 public struct SwiftCallGraph: PolySerializable, Equatable {
     public static let kind: UInt = 54
 
-    /// The module the graph is of: `SparkyKit`.
+    /// The module the graph is of: `Models`.
     public let module: String
     /// Every type the module defines, sorted by USR.
     public let types: [TypeDefinition]

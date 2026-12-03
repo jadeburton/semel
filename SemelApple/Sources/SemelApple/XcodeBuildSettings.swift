@@ -197,8 +197,8 @@ struct XcodeBuildSettings {
     /// returns. A nil lookup leaves the reference as it is, for `InfoPlistBuilder` to
     /// report if it reaches a plist.
     ///
-    /// A reference may be built from another: `$(SPARKY_TEST_TOOLS_$(SPARKY_TESTER_BUILD))`
-    /// is `$(SPARKY_TEST_TOOLS_YES)` once the inner one is replaced, and that is then
+    /// A reference may be built from another: `$(APP_TEST_TOOLS_$(APP_TESTER_BUILD))`
+    /// is `$(APP_TEST_TOOLS_YES)` once the inner one is replaced, and that is then
     /// replaced in turn, as Xcode does. The pattern matches only a reference with no other
     /// inside it, so each round replaces the innermost; the rounds stop when one changes
     /// nothing, or after `nestingLimit`, which no real setting reaches.

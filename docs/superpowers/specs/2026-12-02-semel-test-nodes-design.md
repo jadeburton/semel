@@ -12,7 +12,7 @@ document is about what admits a test bundle to it.
   temporary and cache folders), in UTC and `en_US`, with the data it reads as declared
   inputs, and publishes `"<bundle>: N tests passed."` or the bundle's error.
 - `SwiftFormulaConverter(…, tests: 'true')` emits one for each test target (#219);
-  SparkyKit's 1,375 tests run as one such node (`semel-build.sh --kit-tests`): computed
+  one app package's 1,375 tests run as one such node (`semel-build.sh --kit-tests`): computed
   in 22 s, from the cache in 0.3 s, run again when `testdata/` changes.
 
 What is not: deciding that a bundle *may* be such a node. The sandbox makes a test that
@@ -40,7 +40,7 @@ a protocol requirement, a closure, an `@objc` method — is resolved conservativ
 implementation the index knows is reached.
 
 **Output.** Per test class, `pure` or the shortest path from a test method to an
-`ambient` call (`SparkyKitTests.AppLockTests.testLockAfterAMinute → AppLock.isLocked →
+`ambient` call (`ModelsTests.AppLockTests.testLockAfterAMinute → AppLock.isLocked →
 Date()`), so a person sees what to inject. The walk is a function of the index stores and
 the list, so it is itself a node, cached like a compile, and runs again only when either
 changes.
@@ -111,7 +111,7 @@ of its own:
    bundle's test classes (read from the compiled module, as the walk will read them).
 2. The interposer and `semel verify-tests` as a script first: repeated, reordered and
    shifted-clock runs of a bundle's classes, compared. Built: `scripts/verify-tests.sh`
-   (FUTURE 11 has what it found on SparkyKit). Not yet: random order, which `xctest`
+   (FUTURE 11 has what it found on one app's package). Not yet: random order, which `xctest`
    has no switch for, and the thread sanitizer, which needs the bundle built with it.
 2a. `TestBundleRunner` fixing the locale as the verifier does: Foundation reads it from
    the user's preferences, not from `LANG`, so the node runs today in the machine
@@ -129,6 +129,6 @@ of its own:
    later). The walk has two refinements: a symbol of a walked module that no graph
    defines (no body, so no verdict) is skipped, and a call to an Objective-C framework
    method does not fan out to the project's overrides, which had led each class's
-   `super.setUpWithError()` into every other class's. SparkyKit with a starter list
+   `super.setUpWithError()` into every other class's. One app's package with a starter list
    admits 51 of 130 classes (361 tests); most of the rest are blocked by `UUID()` in
    two `AppDatabase` methods.

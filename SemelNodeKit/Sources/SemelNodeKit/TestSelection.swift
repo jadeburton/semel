@@ -12,7 +12,7 @@ import Foundation
 public struct TestSelection: PolySerializable, Equatable {
     public static let kind: UInt = 57
 
-    /// As `xctest -XCTest` takes them, `SparkyKitTests.AppLockTests`, sorted and unique.
+    /// As `xctest -XCTest` takes them, `ModelsTests.AppLockTests`, sorted and unique.
     public let classes: [String]
     /// How many test classes the walk saw, admitted or not: what the run's result line
     /// reports beside how many it ran.

@@ -3995,22 +3995,22 @@ built, and a Core Data model and lex scanners with item 4 (its 1), and are built
 target for another platform embedded in the app (a watchOS app) and App Intents metadata
 surfaced with item 5 (its 9 and 10), and are open.
 
-**B-172** `open` — **Sparky builds with Semel.** The owner's own iOS app, Sparky (private,
-so not in the roster): an XcodeGen project, `Sparky.xcodeproj`, with the app and a
-Notification Service extension; three local packages beside or below it — SparkyKit, Pow,
-and the Nearby framework at `../nearby-framework/ios`, which reaches NearbyChat at
-`../../nearby-chat` with its Rust Olm engine as a prebuilt `.xcframework` binary target —
+**B-172** `open` — **An iOS app builds with Semel.** The owner's own iOS app, App (private,
+so not in the roster): an XcodeGen project, `App.xcodeproj`, with the app and a
+Notification Service extension; three local packages beside or below it — Models, Pow,
+and a framework package at `../framework/ios`, which reaches a chat package at
+`../../chat` with its Rust engine as a prebuilt `.xcframework` binary target —
 and remote ones: Firebase Crashlytics (with GoogleUtilities, nanopb, promises, the
 binary abseil and gRPC), GRDB, Nuke, PhoneNumberKit, TelemetryDeck. Built from copies of
-the three repositories side by side: `semel-swift prepare sparky --platform
-ios-simulator`, then `base <parent>`, `build sparky`. Done (2026-12-01), for the simulator:
-868 nodes, `Sparky.app` with the extension under `PlugIns/`, every package's resource
+the three repositories side by side: `semel-swift prepare app --platform
+ios-simulator`, then `base <parent>`, `build app`. Done (2026-12-01), for the simulator:
+868 nodes, `App.app` with the extension under `PlugIns/`, every package's resource
 bundle, and the app installs and runs on an iOS 27.2 simulator to its first screen. What
 stopped it, in the order met:
 
 1. ~~**XcodeGen's group for an xcconfig.**~~ Done. XcodeGen puts a `configFiles` xcconfig
    beside the project in a group no group holds, named and pathed for the folder it was
-   generated in (Sparky's checked-in project says `sparky-merge-presence`, a worktree).
+   generated in (the app's checked-in project says `app-merge-presence`, a worktree).
    Xcode reads the file from the project's folder; so does `XcodeProject.path(of:)`, which
    now adds nothing for a group outside the main group's tree. `XcodeProjectTests`.
 2. ~~**A dependency's test helpers waited for.**~~ Done. Firebase's `SharedTestUtilities`
@@ -4027,14 +4027,14 @@ stopped it, in the order met:
    table there, which the snapshot refused (`SQLITE_READONLY`), and the engine stopped.
    Both now look their names up before the read. `HeldTreeTests`. The fatal message now
    carries the SQLite code (it said `error 1`).
-4. ~~**A setting named through another.**~~ Done. Sparky's xcconfig says
-   `$(SPARKY_TEST_TOOLS_$(SPARKY_TESTER_BUILD))`; references are now replaced innermost
+4. ~~**A setting named through another.**~~ Done. The app's xcconfig says
+   `$(APP_TEST_TOOLS_$(APP_TESTER_BUILD))`; references are now replaced innermost
    first until nothing changes, as Xcode does. `XcodeProjectTests`.
 5. ~~**Empty tree products counted as never up to date.**~~ Done. An app whose packages
    all link statically has an empty `Frameworks/`; the summary said `15 of 17 products up
    to date` with no error. A tree product with a value and no file is up to date.
    `ProductReachTests`.
-6. ~~**The simulator's entitlements.**~~ Done. Sparky's first Keychain read, in its own
+6. ~~**The simulator's entitlements.**~~ Done. The app's first Keychain read, in its own
    access group, failed and the app stopped at launch: a simulator checks no signature
    and reads what an app may do from its executable's `__TEXT,__entitlements` section,
    which Xcode writes for every simulator build it signs "to run locally". `SwiftLinker`
@@ -4042,7 +4042,7 @@ stopped it, in the order met:
    `CODE_SIGN_ENTITLEMENTS` file to it for a simulator build, with
    `application-identifier`; and a simulator build of a target with a `DEVELOPMENT_TEAM`
    has the team's `AppIdentifierPrefix` and `TeamIdentifierPrefix`, as Xcode gives it, so
-   the group Sparky's Info.plist names and the one its entitlements grant agree. Xcode
+   the group the app's Info.plist names and the one its entitlements grant agree. Xcode
    also writes the DER form, `__ents_der`; the iOS 27.2 simulator does not need it.
    `SwiftLinkerTests`, `XcodeProjectTests`, `XcodeFormulaEmitterTests`.
 
@@ -4055,8 +4055,8 @@ Open:
    node type's version (`implementationVersions` in its metadata), and at start each node
    of a type whose version moved is made pending and scheduled
    (`rescheduleNodesOfChangedTypes`). `VersionMarkerTests`.
-8. ~~**The Rust library is prebuilt.**~~ Done (2026-12-01). NearbyChat's
-   `nearby_chat_olmFFI.xcframework` and its Swift bindings came from
+8. ~~**The Rust library is prebuilt.**~~ Done (2026-12-01). The chat package's
+   `chat_coreFFI.xcframework` and its Swift bindings came from
    `scripts/build-apple.sh` (cargo for five targets, `lipo`, uniffi, `xcodebuild
    -create-xcframework`); both are gitignored, so a clean checkout did not build. Now:
    - A package says which binary target is a crate in a `semel.rust` beside its manifest,
@@ -4081,12 +4081,12 @@ Open:
      --locked` for all of them into `Dependencies/Cargo`, writes `rust.cargo` (cargo, and
      the rustc beside it) into the machine file, and stands an empty `.xcframework` where a
      crate's artifact is missing while SwiftPM resolves, which refuses a missing one.
-   Sparky's device build, with no `.xcframework` and no generated Swift in nearby-chat,
+   The app's device build, with no `.xcframework` and no generated Swift in the chat package,
    links vodozemac and is signed. `CargoLibraryTests`, `UniffiBindgenTests`,
    `SwiftFormulaConverterTests`, `PrepareCratesTests`, `LocalFileSystemToolTests`.
-   The simulator build from source runs to the welcome screen too. Open: nearby-chat's own
+   The simulator build from source runs to the welcome screen too. Open: the chat package's own
    `semel.rust` is not committed there yet (the owner's repo).
-9. ~~**Run script phases.**~~ Done (2026-12-01), opt in. Sparky's two post-build scripts —
+9. ~~**Run script phases.**~~ Done (2026-12-01), opt in. The app's two post-build scripts —
    copy `GoogleService-Info.plist` when present, upload dSYMs to Crashlytics in Release —
    were not run, as no script phase was. `XcodeProject` now reads each target's
    `PBXShellScriptBuildPhase` (`ScriptPhase`: the script, its shell, and whether it
@@ -4097,7 +4097,7 @@ Open:
    bundle, which the emitter merges into the product. Only with
    `apple.shellScript.enabled=true` in the project's config: a project's scripts are
    arbitrary programs, and a roster project's (NetNewsWire's `xcrun swift VerifyNoBS`)
-   would fail its build. Sparky's copies its plist into `Sparky.app`.
+   would fail its build. The app's copies its plist into `App.app`.
    `XcodeProjectTests`, `XcodeFormulaEmitterTests`, `ShellScriptPhaseTests`.
 10. ~~**A device build.**~~ Done (2026-12-01). `prepare --platform ios` (a new
     `Platform`, `iphoneos`) chooses as Xcode's automatic signing does: for each bundle
@@ -4112,7 +4112,7 @@ Open:
     its profile, the entitlements gain `application-identifier` and
     `com.apple.developer.team-identifier`, and `CodeSigner` signs with the certificate,
     `--keychain` named because a tool's `HOME` is its sandbox, keeping every entitlement
-    and adding the profile's `get-task-allow`. Sparky's device build passes
+    and adding the profile's `get-task-allow`. The app's device build passes
     `codesign --verify --deep --strict`, signs what Xcode signs, and every entitlement is
     one its profile grants. Not yet installed on a phone. `ProvisioningProfilesTests`,
     `CodeSignerTests`, `XcodeFormulaEmitterTests`, `PrepareSigningTests`.
@@ -4125,7 +4125,7 @@ Open:
     StoreKitTest among them), and linked with `linkage=bundle` and `-bundle_loader` against
     the app's executable (`SwiftLinker.bundleLoader`). A package's target finds the testing
     modules on every platform now (SnapshotTesting imports XCTest on iOS), and the
-    fingerprint covers every platform's. Sparky's `scripts/semel-build.sh --tests` writes
+    fingerprint covers every platform's. The app's `scripts/semel-build.sh --tests` writes
     that formula beside its own, builds, removes it, and runs the bundle with
     `xcodebuild test-without-building` and a written `.xctestrun`; `#filePath`, which an
     incremental compile records under its stable alias, is pointed at the worktree for the
@@ -4135,14 +4135,14 @@ Open:
       `<worktree>-tests`), whose formula stays, so its states do: nothing changed 4 s, a
       test-file edit 33 s. An app interface edit the tests do not use compiles none of
       them (29 s, where 73), as a changed imported module no longer discards a compile's
-      state. A SparkyKit edit still compiles the whole app: its top-level operators have
+      state. A Models edit still compiles the whole app: its top-level operators have
       no fingerprints in the driver's records.
     - `#filePath` reaching the worktree is the runner's link, not the build's; a
       non-incremental compile records a relative path, which no link reaches.
     - Running tests in the graph is not started. Decided (the owner, 2026-12-02): a test
       lives in one of two places, and there is no tier between them. **A node**, when its
       result is a function of its inputs: the test binary, the host, the data it names
-      (SparkyKit's `testdata/`, which it reaches through `#filePath`) and the machine facts
+      (Models' `testdata/`, which it reaches through `#filePath`) and the machine facts
       it reads, the simulator runtime declared as the SDK's fingerprint is (B-47); the
       sandbox fixes time zone, locale and seed, lets no network out and no write but to its
       own folder, and a clock the test reads is injected. Its result is cached and shared
@@ -4155,17 +4155,17 @@ Open:
       action; and the sandbox, which fails a test that reads or writes what it did not
       declare. Races neither proves: a client runs a node's tests again, in parallel and
       under the thread sanitizer, and compares, as the end-to-end harness compares a build's
-      bytes; a difference is the node's bug, as `actool`'s order was (B-89). SparkyKit's
+      bytes; a difference is the node's bug, as `actool`'s order was (B-89). Models'
       tests are candidates now (all 1,375 stable under time zone, locale, network and
-      write sandboxes, parallel runs and TSan, 2026-12-01); SparkyTests stay a client
+      write sandboxes, parallel runs and TSan, 2026-12-01); AppTests stay a client
       action until the runtime is declared and their clock injected.
     - Done (2026-12-02): `SwiftFormulaConverter(…, tests: 'true')` builds the converted
       package's test targets for macOS — the package's targets they reach compiled again
       with `-enable-testing` (`testableCompiler<Target>()`), the test target with
       `findsTestingModules`, a `linkage=bundle` link with XCTest, a Mac `.xctest` with
       every resource bundle at its top — as `<Target>.xctest/`, and runs each with
-      `TestBundleRunner` as `<Target>.result`; `testData: 'testdata=input:/SparkyKit/testdata'`
-      names what the run reads outside the resources. SparkyKit, converter only: 1,375
+      `TestBundleRunner` as `<Target>.result`; `testData: 'testdata=input:/Models/testdata'`
+      names what the run reads outside the resources. Models, converter only: 1,375
       tests pass in one node; a build 46 s, a rebuild after `reset` 0.7 s from the cache.
       `prepare` writes `apple.testBundleRunner` and `apple.stringCatalogCompiler` for a
       tree whose root package has test targets. Open: a binary target's dynamic framework
@@ -4178,7 +4178,7 @@ Open:
       is the plan. Step 2 is `scripts/verify-tests.sh` (2026-12-02): ten runs of a bundle,
       confined, with the clock moved by an inserted library and the locale set the same
       way, compared test by test. A canary bundle is caught by exactly the run each of its
-      tests depends on. On SparkyKit (2 min 18 s), the differences fall in three kinds:
+      tests depends on. On Models (2 min 18 s), the differences fall in three kinds:
       81 tests read text in the app's language, and fail when it is German, because the
       string catalog translates it; `CameraStampTests` verifies a stamp at `Date()`, which
       fails before the stamp was signed; and `OwnPhotoCopiesTests` compares `Date()` with
@@ -4194,10 +4194,10 @@ Open:
       (`ShippedBinary`); every confined tool runs under the launcher, and
       `TestBundleRunner` inserts the library with `SEMEL_LOCALE=en_US`, keys its runs by
       both binaries' bytes, and fails a run the library did not get into.
-12. ~~**An edit rebuilt slower than Xcode.**~~ Partly done (2026-12-01). Measured on Sparky
+12. ~~**An edit rebuilt slower than Xcode.**~~ Partly done (2026-12-01). Measured on the app
     (simulator, warm, 10-core Mac): a one-line comment in one app file took 80 s with
     Semel and 24 s with `xcodebuild`; a code line 99 s against 72; a code line in
-    SparkyKit 119 s against 105. Each Swift target was one single-threaded
+    Models 119 s against 105. Each Swift target was one single-threaded
     `-whole-module-optimization` compile: 95,644 lines in the app's module. Now
     `swift.compiler.compilationMode=batch`, a project's config setting, compiles the
     files with `batchJobs` frontends (8; 16 was no faster here), one object each. The
@@ -4207,10 +4207,10 @@ Open:
 
     Incremental compiles, opt in (2026-12-01): `swift.compiler.incremental=true` (a batch
     compile) carries the driver's dependency records from one run of a compiler node to
-    the next, and the driver compiles only what an edit reaches. Measured on Sparky, warm:
+    the next, and the driver compiles only what an edit reaches. Measured on the app, warm:
     a comment in one app file 10.6 s (1 of 170 files compiled), a line in a function body
     17.9 s (1 of 170), against 24 s and 72 s with `xcodebuild`. A new member of an
-    extension of `Never` compiles 155 of 170, as Xcode's driver does; an edit to SparkyKit's
+    extension of `Never` compiles 155 of 170, as Xcode's driver does; an edit to Models'
     interface compiles the app clean (below). How:
     - **Carried state, in the graph.** A node may name an output port as carried
       (`NodeDescriptor.carriedStatePort`); the engine hands its last value back as
@@ -4249,24 +4249,24 @@ Open:
     build.
 
     Measured, and not needed: a separate interface compile per target. An edit inside a
-    SparkyKit function body rebuilt in 23 s, and `explain` showed the app's compile came
-    from the cache. SparkyKit's `.swiftmodule` came out byte-identical, so its key did not
+    Models function body rebuilt in 23 s, and `explain` showed the app's compile came
+    from the cache. Models' `.swiftmodule` came out byte-identical, so its key did not
     move: early cutoff by content does what an interface split is for.
 
     Tried, and slower: emitting the module ahead of the objects (`-emit-module` with
     non-inlinable bodies skipped, whose module is byte-identical to a full compile's) and
     wiring dependents to it, so they compile beside the target's objects as Xcode's
-    emit-module job lets them. A SparkyKit edit that adds a declaration went from 65 s to
+    emit-module job lets them. A Models edit that adds a declaration went from 65 s to
     72 s. That interface compile is one single-threaded whole-module type-check, which a
     batch compile's eight frontends finish about as soon, so it only adds work. Reverted.
-13. **Several agents on one Mac.** Done (2026-12-01), mostly outside Semel, in Sparky's
+13. **Several agents on one Mac.** Done (2026-12-01), mostly outside Semel, in the app's
     `scripts/semel-build.sh`:
     - **Engines.** Each worktree has an engine of its own, as `SEMEL_HOME` and
-      `SEMEL_SOCKET` allow. One engine has one base and one `input:/sparky`, so two
+      `SEMEL_SOCKET` allow. One engine has one base and one `input:/app`, so two
       worktrees on one engine would overwrite each other.
     - **Shared cache.** All engines share one `semel-cache` on 127.0.0.1.
     - **Same paths.** Each worktree is built through a view folder of links
-      (`sparky`, `nearby-framework`, `nearby-chat`), so its sources have the same
+      (`app`, `framework`, `chat`), so its sources have the same
       paths in every engine. A push follows the links, and keys name paths, so this is
       what lets one engine's entries hit in another.
     - **Seeding.** A new worktree's engine is seeded from the newest home of its kind:
@@ -4279,14 +4279,14 @@ Open:
     of the user runs at once, through lock files in the user's temporary folder. It is
     the core count, so four engines no longer run four times too many.
 
-    Measured on Sparky, the first build of a new worktree:
+    Measured on the app, the first build of a new worktree:
     - an empty home and no shared cache: 436 s, including the first download of every
       package;
     - an empty home with the shared cache: 254 s, with no compiler run (81 s `prepare`,
       75 s pushing 47,617 files, the rest settling 871 nodes from the cache);
     - seeded and prepared from another worktree: 27 s.
 
-    The push of an unchanged tree, which every build begins with, took 4.4 s for Sparky's
+    The push of an unchanged tree, which every build begins with, took 4.4 s for the app's
     51,158 files: most of it one thread listing folders (`FileManager`, then a `stat`
     and an `lstat` per entry); reading and hashing every file, on every core, was
     under a second. `ExternalFileSystemLister` now lists with `readdir`, whose entries

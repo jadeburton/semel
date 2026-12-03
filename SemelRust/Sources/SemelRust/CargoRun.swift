@@ -19,7 +19,7 @@ struct CargoConfiguration {
     /// The rustc beside cargo, which `RUSTC` names: a machine setting, written by
     /// `semel-swift prepare` with the descriptor.
     let rustcPath: String
-    /// The `[lib] name` of the crate: `nearby_chat_olm` for `libnearby_chat_olm.a`. A
+    /// The `[lib] name` of the crate: `chat_core` for `libchat_core.a`. A
     /// literal from the converter, which reads it from the package's `semel.rust`.
     let library: String
     /// The features the run turns on, comma-joined; none when not stated.

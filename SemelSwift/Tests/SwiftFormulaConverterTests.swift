@@ -1340,18 +1340,18 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
     /// are compiled into the target whose folder holds `swiftBindings`, which leaves out
     /// what a script put there (B-172).
     func test_aBinaryTargetDeclaredACrateIsBuiltByCargoAndItsBindingsCompiled() throws {
-        let olm = #"{"name": "Olm", "type": "regular", "path": "Sources/Olm", "dependencies": [{"byName": ["Sparkle", null]}]}"#
-        let json = sparkle(targets: [olm, localBinaryTarget],
-                           products: #"{"name": "Olm", "targets": ["Olm"], "type": {"library": ["automatic"]}}"#)
+        let chatCoreTarget = #"{"name": "ChatCore", "type": "regular", "path": "Sources/ChatCore", "dependencies": [{"byName": ["Sparkle", null]}]}"#
+        let json = sparkle(targets: [chatCoreTarget, localBinaryTarget],
+                           products: #"{"name": "ChatCore", "targets": ["ChatCore"], "type": {"library": ["automatic"]}}"#)
         let declaration = """
             // The crate behind Sparkle's binary target.
             binaryTarget=Sparkle
             crate=rust
             sources=Cargo.toml,Cargo.lock,src/
-            library=sparkle_olm
+            library=chat_core
             bindgen=uniffi-bindgen
             bindgenFeatures=bindgen
-            swiftBindings=Sources/Olm/Generated
+            swiftBindings=Sources/ChatCore/Generated
             """
 
         let output = try convert(json: json, crates: ["input:/pkg/semel.rust": declaration])
@@ -1362,7 +1362,7 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
         XCTAssertTrue(slice.hasPrefix("func sliceSparkle() =\n    CargoLibrary(\n    crateFolder: 'input:/pkg/rust',\n"
                                       + "    vendorFolder: 'input:/pkg/Dependencies/Cargo',\n"), slice)
         XCTAssertTrue(slice.contains("ConfigFilter(prefix: 'rust.cargo'"), slice)
-        XCTAssertTrue(slice.contains("SettingsLiteral(library: 'sparkle_olm')"), slice)
+        XCTAssertTrue(slice.contains("SettingsLiteral(library: 'chat_core')"), slice)
         XCTAssertTrue(slice.contains("    platform: ['config': ConfigFilter(prefix: 'swift.linker'"), slice)
         XCTAssertTrue(slice.contains("        'input:/pkg/rust/Cargo.toml': StaticFile(path: 'input:/pkg/rust/Cargo.toml').output,\n"), slice)
         XCTAssertTrue(slice.contains("        {f: 'input:/pkg/rust/src/**'} \"%%f%%\": StaticFile(path: f).output\n"), slice)
@@ -1373,10 +1373,10 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
         XCTAssertTrue(slice.hasSuffix("    headers: ['headers': bindingsSparkle().headers]\n    )"), slice)
         let bindings = try funcDefinition("bindingsSparkle", in: formula)
         XCTAssertTrue(bindings.contains("UniffiBindgen("), bindings)
-        XCTAssertTrue(bindings.contains("SettingsLiteral(bindgen: 'uniffi-bindgen', features: 'bindgen', library: 'sparkle_olm')"), bindings)
+        XCTAssertTrue(bindings.contains("SettingsLiteral(bindgen: 'uniffi-bindgen', features: 'bindgen', library: 'chat_core')"), bindings)
 
-        let compiler = try funcDefinition("compilerOlm", in: formula)
-        XCTAssertTrue(compiler.contains("extraSourceFiles: [\n            'sparkle_olm.swift': bindingsSparkle().swift\n    ]"), compiler)
+        let compiler = try funcDefinition("compilerChatCore", in: formula)
+        XCTAssertTrue(compiler.contains("extraSourceFiles: [\n            'chat_core.swift': bindingsSparkle().swift\n    ]"), compiler)
         XCTAssertTrue(compiler.contains("excludedPaths: 'Generated'"), compiler)
         XCTAssertTrue(compiler.contains("'Sparkle': TreeMerger(under: 'Sparkle', input: ['headers': sliceSparkle().headers]).files"), compiler)
     }

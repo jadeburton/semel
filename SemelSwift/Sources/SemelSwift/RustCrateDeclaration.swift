@@ -4,15 +4,15 @@
 //
 //  A package's `semel.rust` (B-172): the file beside a `Package.swift` that says one of its
 //  binary targets is a Rust crate's library, which Semel builds with cargo rather than
-//  reading a prebuilt `.xcframework`. NearbyChat's is
+//  reading a prebuilt `.xcframework`. A chat package's is
 //
-//      binaryTarget=nearby_chat_olmFFI
+//      binaryTarget=chat_coreFFI
 //      crate=rust
 //      sources=Cargo.toml,Cargo.lock,uniffi.toml,uniffi-bindgen.rs,src/
-//      library=nearby_chat_olm
+//      library=chat_core
 //      bindgen=uniffi-bindgen
 //      bindgenFeatures=bindgen
-//      swiftBindings=ios/Sources/NearbyChatOlm/Generated
+//      swiftBindings=ios/Sources/ChatCore/Generated
 //
 //  Written by the package, in the config files' format, so it travels with the package to
 //  every app that uses it. The crate's sources are named because the crate's folder holds
@@ -37,7 +37,7 @@ public struct RustCrateDeclaration: Equatable {
         public let path: String
         public let isFolder: Bool
     }
-    /// The library's name, `[lib] name` in `Cargo.toml`: `libnearby_chat_olm.a`.
+    /// The library's name, `[lib] name` in `Cargo.toml`: `libchat_core.a`.
     public let library: String
     /// The crate's binary that generates its UniFFI bindings, and the features it needs;
     /// nil when the package carries its own Swift side.

@@ -29,7 +29,7 @@ final class CargoLibraryTests: SemelRustTestCase {
           "toolDescriptor.platform=\(descriptor.platform)",
           "toolDescriptor.architecture=\(descriptor.architecture)",
           "rustcPath=/toolchain/bin/rustc",
-          "library=chat_olm"] + extra).joined(separator: "\n")
+          "library=chat_core"] + extra).joined(separator: "\n")
     }
 
     private func process(target: String = "arm64-apple-ios17.0", crate: [String: String] = ["input:/chat/rust/src/lib.rs": "fn"],
@@ -61,7 +61,7 @@ final class CargoLibraryTests: SemelRustTestCase {
     /// `vendor/` and a home pointing crates.io at them; rustc runs from beside cargo and
     /// records the sandbox as `/semel`.
     func test_buildsTheLibraryForTheLinkersTargetOfflineFromTheVendoredCrates() throws {
-        executor.producedFiles["target/aarch64-apple-ios/release/libchat_olm.a"] = Array("archive".utf8)
+        executor.producedFiles["target/aarch64-apple-ios/release/libchat_core.a"] = Array("archive".utf8)
 
         _ = try process()
 
@@ -79,13 +79,13 @@ final class CargoLibraryTests: SemelRustTestCase {
     /// the framework ports are empty, so whatever links or imports the binary target is
     /// wired as it is to a slice.
     func test_publishesTheLibraryAndTheHeadersAsASliceDoes() throws {
-        executor.producedFiles["target/aarch64-apple-ios-sim/release/libchat_olm.a"] = Array("archive".utf8)
+        executor.producedFiles["target/aarch64-apple-ios-sim/release/libchat_core.a"] = Array("archive".utf8)
         let headers = TreeManifest(entries: [TreeManifestEntry(path: "module.modulemap", hash: try "module".intern(),
                                                                mode: FileMetadata.defaultMode)])
 
         let output = try process(target: "arm64-apple-ios17.0-simulator", headers: .value(try headers.toJSON().intern()))
 
-        XCTAssertEqual(try tree(output.outputValues[CargoLibrary.libraries]).entries.map(\.path), ["libchat_olm.a"])
+        XCTAssertEqual(try tree(output.outputValues[CargoLibrary.libraries]).entries.map(\.path), ["libchat_core.a"])
         XCTAssertEqual(try tree(output.outputValues[CargoLibrary.headers]).entries.map(\.path), ["module.modulemap"])
         XCTAssertEqual(try tree(output.outputValues[CargoLibrary.frameworks]).entries, [])
         XCTAssertEqual(try tree(output.outputValues[CargoLibrary.embeddedFrameworks]).entries, [])
