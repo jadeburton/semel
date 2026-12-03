@@ -58,7 +58,7 @@ fi
 # rather than taken from a build: the script then needs no Semel build, and never runs a
 # launcher or a library older than the sources beside it. A second or two.
 ROOT=$(cd "$HERE/.." && pwd -P)
-clang -O1 -dynamiclib -framework Foundation -o "$WORK/libSemelTestConditions.dylib" "$ROOT/test-conditions/SemelTestConditions.m"
+clang -O1 -dynamiclib -framework Foundation -framework Security -o "$WORK/libSemelTestConditions.dylib" "$ROOT/test-conditions/SemelTestConditions.m"
 clang -O1 -o "$WORK/semel-confine" "$ROOT/SemelNodeKit/Sources/semel-confine/main.c"
 
 user_folder() {
@@ -115,7 +115,8 @@ PROFILE
         printf 'cd %q\n' "$folder"
         # Exported by the shell, and semel-confine run directly: /usr/bin/env and /usr/bin/timeout
         # are protected programs, which macOS strips the DYLD_* variables from.
-        printf 'export SEMEL_CLOCK_SHIFT=%q SEMEL_LOCALE=%q DYLD_INSERT_LIBRARIES=%q TZ=%q\n' \
+        # The node's random seed in every run (TestBundleRunner.environment).
+        printf 'export SEMEL_CLOCK_SHIFT=%q SEMEL_LOCALE=%q SEMEL_RANDOM_SEED=1 DYLD_INSERT_LIBRARIES=%q TZ=%q\n' \
             "$shift" "$locale" "$WORK/libSemelTestConditions.dylib" "$zone"
         printf 'exec'
         printf ' %q' "$WORK/semel-confine" -t 1800 -f "$folder.sb" "$XCTEST" ${SELECTION[@]+"${SELECTION[@]}"} "$BUNDLE"
