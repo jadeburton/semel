@@ -187,7 +187,9 @@ struct SwiftFormulaConverter: Node {
     /// 34: with `testCallList`, the tests' own modules are compiled for their call graphs,
     /// a `TestCallWalker` decides which classes the runner runs, and `<Target>.calls` is
     /// its report (B-172).
-    public static let implementationVersion = 34
+    /// 35: a crate's vendored crates include each one's `.cargo-checksum.json`, which `**`
+    /// passes over, so cargo accepts them.
+    public static let implementationVersion = 35
 
     /// The config namespaces a formula this converter emits selects from. `prepare`
     /// writes a block for each of these and no other, because a block nothing reads is
@@ -3118,6 +3120,8 @@ struct SwiftFormulaConverter: Node {
     /// Where `semel-swift prepare` vendors the crates every crate of the build depends on,
     /// under the root's `Dependencies`.
     static let cargoVendorFolderName = "Cargo"
+    /// What cargo checks a vendored crate's files against, one in each crate's folder.
+    static let cargoChecksumFileName = ".cargo-checksum.json"
 
     private func bindingsFuncName(for targetName: String) -> String {
         "bindings\(sanitizedIdentifier(targetName))"
@@ -3139,8 +3143,12 @@ struct SwiftFormulaConverter: Node {
                 : "        '\(crateFolder)/\(source.path)': StaticFile(path: '\(crateFolder)/\(source.path)').output"
         }.joined(separator: ",\n")
         let folders = "    crateFolder: '\(crateFolder)',\n    vendorFolder: '\(vendorFolder)',\n"
+        // `**` passes over dot-named files (B-77 item 5), and cargo refuses a vendored crate
+        // without its `.cargo-checksum.json`, so each crate's is named by its own pattern;
+        // prepare's lock on the folder is what has them pushed.
         let files = "    crate: [\n\(crateWires)\n    ],\n" +
-                    "    vendor: [\n        {f: '\(vendorFolder)/**'} \"%%f%%\": StaticFile(path: f).output\n    ]"
+                    "    vendor: [\n        {f: '\(vendorFolder)/**'} \"%%f%%\": StaticFile(path: f).output,\n" +
+                    "        {f: '\(vendorFolder)/*/\(Self.cargoChecksumFileName)'} \"%%f%%\": StaticFile(path: f).output\n    ]"
         var blocks: [String] = []
         var headers = ""
         if let bindgen = crate.bindgen {

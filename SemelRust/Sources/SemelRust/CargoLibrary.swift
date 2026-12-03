@@ -16,6 +16,10 @@ import SemelDatabaseModels
 public struct CargoLibrary: Node {
     public static let kind: UInt = 48
 
+    /// 3: each vendored crate's checksum file keeps the crate's checksum and lists no files,
+    /// and the crate is laid at the sandbox's root (2 was a step towards it, never merged).
+    public static let implementationVersion = 3
+
     // MARK: Ports
 
     /// `rust.cargo`: the tool, the rustc beside it, and the library's name.
@@ -83,7 +87,7 @@ public struct CargoLibrary: Node {
         let vendorFolder = try property(Self.vendorFolderProperty)
 
         let inputFiles = try CargoSandbox.files(on: Self.crate, of: input, below: crateFolder, under: CargoSandbox.crateFolder)
-            + CargoSandbox.files(on: Self.vendor, of: input, below: vendorFolder, under: CargoSandbox.vendorFolder)
+            + CargoSandbox.vendorFiles(on: Self.vendor, of: input, below: vendorFolder)
             + CargoSandbox.homeFiles()
         var environment = CargoSandbox.environment(configuration: configuration)
         environment[target.deploymentVariable] = target.deploymentVersion

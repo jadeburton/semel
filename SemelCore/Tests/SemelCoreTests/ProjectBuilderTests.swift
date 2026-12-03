@@ -507,4 +507,26 @@ final class ProjectBuilderTests: SemelCoreTestCase {
             XCTAssertTrue("\(error)".contains("Hello.app/Assets.car"), "\(error)")
         }
     }
+
+    // MARK: - Wildcards
+
+    /// `**` passes over a dot-named file, and a pattern whose last segment is one's exact
+    /// name matches it, as a push takes one (B-77 item 5): a vendored crate's checksum
+    /// file, which cargo refuses the crate without.
+    func test_aDotNamedFileIsMatchedOnlyByItsExactName() throws {
+        let vendor = "input:/app/Dependencies/Cargo"
+        let listings: [String: [FolderManifestEntry]] = [
+            vendor: [.init(name: "zeroize-1.9.1", isFolder: true, isPinned: true)],
+            "\(vendor)/zeroize-1.9.1": [.init(name: ".cargo-checksum.json", isFolder: false, isPinned: true),
+                                        .init(name: ".cargo_vcs_info.json", isFolder: false, isPinned: true),
+                                        .init(name: "Cargo.toml", isFolder: false, isPinned: true)],
+        ]
+        let tree = try FolderSubtreeManifest.folding(at: vendor, listings: listings)
+
+        XCTAssertEqual(try ProjectBuilder.wildcardMatch(pattern: "\(vendor)/**", folderPath: vendor, tree: tree),
+                       ["\(vendor)/zeroize-1.9.1/Cargo.toml"])
+        XCTAssertEqual(try ProjectBuilder.wildcardMatch(pattern: "\(vendor)/*/.cargo-checksum.json", folderPath: vendor, tree: tree),
+                       ["\(vendor)/zeroize-1.9.1/.cargo-checksum.json"])
+        XCTAssertEqual(try ProjectBuilder.wildcardMatch(pattern: "\(vendor)/*/.cargo*", folderPath: vendor, tree: tree), [])
+    }
 }

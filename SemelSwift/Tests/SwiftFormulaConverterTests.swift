@@ -1366,7 +1366,10 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
         XCTAssertTrue(slice.contains("    platform: ['config': ConfigFilter(prefix: 'swift.linker'"), slice)
         XCTAssertTrue(slice.contains("        'input:/pkg/rust/Cargo.toml': StaticFile(path: 'input:/pkg/rust/Cargo.toml').output,\n"), slice)
         XCTAssertTrue(slice.contains("        {f: 'input:/pkg/rust/src/**'} \"%%f%%\": StaticFile(path: f).output\n"), slice)
-        XCTAssertTrue(slice.contains("        {f: 'input:/pkg/Dependencies/Cargo/**'} \"%%f%%\": StaticFile(path: f).output\n"), slice)
+        XCTAssertTrue(slice.contains("        {f: 'input:/pkg/Dependencies/Cargo/**'} \"%%f%%\": StaticFile(path: f).output,\n"), slice)
+        // `**` passes over dot-named files, and cargo refuses a vendored crate without this one.
+        XCTAssertTrue(slice.contains("        {f: 'input:/pkg/Dependencies/Cargo/*/.cargo-checksum.json'} \"%%f%%\": StaticFile(path: f).output\n"),
+                      slice)
         XCTAssertTrue(slice.hasSuffix("    headers: ['headers': bindingsSparkle().headers]\n    )"), slice)
         let bindings = try funcDefinition("bindingsSparkle", in: formula)
         XCTAssertTrue(bindings.contains("UniffiBindgen("), bindings)

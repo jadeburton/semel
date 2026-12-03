@@ -118,6 +118,35 @@ extension Preparation {
             throw Vendoring.Failure(description: "cargo vendor failed (exit \(process.terminationStatus)) for "
                                     + crates.map(\.manifest.path).joined(separator: ", "))
         }
+        // Locked like a vendored package, the lock naming every dot-named file below: a
+        // push passes over dot-names but the ones a lock names (B-77 item 5), and cargo
+        // refuses a vendored crate without its `.cargo-checksum.json`.
+        let copied = Vendoring.Copied(name: cargoVendorFolderName, source: destination, destination: destination)
+        try Vendoring.writeLock(for: copied, facts: Vendoring.ManifestFacts(hiddenFiles: try hiddenFiles(below: destination)))
         return destination
+    }
+
+    /// The dot-named files below `folder`, relative to it, in folders that are not
+    /// dot-named themselves: what cargo writes beside each crate it vendors.
+    static func hiddenFiles(below folder: URL) throws -> [String] {
+        let manager = FileManager.default
+        var found: [String] = []
+        var pending = [""]
+        while let relative = pending.popLast() {
+            let current = relative.isEmpty ? folder : folder.appendingPathComponent(relative, isDirectory: true)
+            for name in try manager.contentsOfDirectory(atPath: current.path) {
+                let path = relative.isEmpty ? name : "\(relative)/\(name)"
+                var isFolder: ObjCBool = false
+                guard manager.fileExists(atPath: current.appendingPathComponent(name).path, isDirectory: &isFolder) else {
+                    continue
+                }
+                switch (name.hasPrefix("."), isFolder.boolValue) {
+                case (true, false): found.append(path)
+                case (false, true): pending.append(path)
+                default: continue
+                }
+            }
+        }
+        return found.sorted()
     }
 }

@@ -19,7 +19,8 @@ public struct ProjectBuilder: Node {
     /// 7: a failure is published as an `ErrorDocument`, the typed value a client renders,
     /// where it was a sentence (B-145). 8: a node whose type declares a
     /// `formulaFolderProperty` is given the formula's folder there (B-143).
-    public static let implementationVersion = 8
+    /// 9: a pattern whose last segment is a dot-named file's exact name matches it.
+    public static let implementationVersion = 9
 
     static let outputFolderProperty   = "outputFolder"
     static let projectFileInputPort   = "projectFile"
@@ -369,8 +370,9 @@ public struct ProjectBuilder: Node {
     /// `src/**/*.c` matches `src/a.c` and `src/lib/a.c` and `src/**` every file below
     /// `src`. A pattern whose rest is one name — `src/*.c` — reads `src`'s own listing and
     /// no other; one that goes deeper reads the tree down into the subfolders it can
-    /// reach, never into a hidden one, as a hidden file is never matched either. The
-    /// folder the pattern names before its first wildcard is taken as written, hidden or not.
+    /// reach, never into a hidden one, and matches a hidden file only when the last segment
+    /// is its exact name. The folder the pattern names before its first wildcard is taken
+    /// as written, hidden or not.
     static func wildcardMatch(pattern: String,
                               folderPath: String,
                               tree: FolderSubtreeManifest) throws -> [String] {
@@ -390,7 +392,10 @@ public struct ProjectBuilder: Node {
             guard let relativeFolder = Path(folder).relative(to: base) else {
                 continue
             }
-            for entry in manifest.entries where !entry.isFolder && entry.isPinned && !entry.name.hasPrefix(".") {
+            // A dot-named file the last segment names exactly is matched, as a push takes
+            // one (B-77 item 5): `vendor/*/.cargo-checksum.json`, which `**` passes over.
+            for entry in manifest.entries where !entry.isFolder && entry.isPinned
+                && (!entry.name.hasPrefix(".") || restSegments.last == entry.name) {
                 let relative = relativeFolder / entry.name
                 if WildcardPath.matches(pattern: restSegments, path: relative.segments) {
                     paths.append((Path(folder) / entry.name).string)

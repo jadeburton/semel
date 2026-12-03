@@ -57,7 +57,7 @@ final class CargoLibraryTests: SemelRustTestCase {
     // MARK: - Command line
 
     /// cargo builds the library for the Rust target of the linker's triple, offline and
-    /// pinned to the lock, with the crate under `crate/`, the vendored crates under
+    /// pinned to the lock, with the crate at the sandbox's root, the vendored crates under
     /// `vendor/` and a home pointing crates.io at them; rustc runs from beside cargo and
     /// records the sandbox as `/semel`.
     func test_buildsTheLibraryForTheLinkersTargetOfflineFromTheVendoredCrates() throws {
@@ -67,8 +67,8 @@ final class CargoLibraryTests: SemelRustTestCase {
 
         let run = try XCTUnwrap(executor.invocations.last)
         XCTAssertEqual(run.arguments, ["build", "--lib", "--target", "aarch64-apple-ios", "--release", "--locked", "--offline",
-                                       "--manifest-path", "crate/Cargo.toml"])
-        XCTAssertEqual(run.inputFileNames, ["crate/src/lib.rs", "vendor/uniffi-0.32.2/src/lib.rs", "cargo-home/config.toml"])
+                                       "--manifest-path", "Cargo.toml"])
+        XCTAssertEqual(run.inputFileNames, ["src/lib.rs", "vendor/uniffi-0.32.2/src/lib.rs", "cargo-home/config.toml"])
         XCTAssertEqual(run.environment["RUSTC"], "/toolchain/bin/rustc")
         XCTAssertEqual(run.environment["CARGO_HOME"], "cargo-home")
         XCTAssertEqual(run.environment["IPHONEOS_DEPLOYMENT_TARGET"], "17.0")
@@ -142,5 +142,32 @@ final class CargoLibraryTests: SemelRustTestCase {
         XCTAssertEqual(CargoToolDiscovery.parseVersion(from: "cargo 1.94.1 (29ea6fb6a 2026-03-24)\n"),
                        "cargo 1.94.1 (29ea6fb6a 2026-03-24)")
         XCTAssertNil(CargoToolDiscovery.parseVersion(from: "rustc 1.94.1"))
+    }
+
+    // MARK: - Vendored crates
+
+    /// A vendored crate's checksum file keeps the crate's own checksum, the one the lock
+    /// pins, and lists no files: cargo checks every file listed, the dot-named ones a push
+    /// never sends among them. A crate vendored from git has none.
+    func test_aChecksumFileKeepsThePackagesChecksumAndListsNoFiles() throws {
+        let vendored = #"{"files":{".cargo_vcs_info.json":"aa",".github/workflows/ci.yml":"bb","src/lib.rs":"cc"},"package":"dd"}"#
+        XCTAssertEqual(try CargoSandbox.packageChecksum(of: vendored), #"{"files":{},"package":"dd"}"#)
+        XCTAssertEqual(try CargoSandbox.packageChecksum(of: #"{"files":{"src/lib.rs":"cc"},"package":null}"#),
+                       #"{"files":{},"package":null}"#)
+    }
+
+    /// The vendored crates are laid under `vendor/` as they are, but for each checksum file.
+    func test_layingTheVendoredCratesRewritesOnlyTheirChecksumFiles() throws {
+        let checksum = #"{"files":{"src/lib.rs":"cc"},"package":"dd"}"#
+        let input = ProcessInput(inputValues: [CargoLibrary.vendor: [
+            "input:/app/Dependencies/Cargo/zeroize-1.9.1/.cargo-checksum.json": .value(try checksum.intern()),
+            "input:/app/Dependencies/Cargo/zeroize-1.9.1/src/lib.rs": .value(try "pub".intern()),
+        ]])
+
+        let files = try CargoSandbox.vendorFiles(on: CargoLibrary.vendor, of: input, below: "input:/app/Dependencies/Cargo")
+
+        let contents = try Dictionary(uniqueKeysWithValues: files.map { ($0.filePath, try $0.hash.resolveAsString()) })
+        XCTAssertEqual(contents, ["vendor/zeroize-1.9.1/.cargo-checksum.json": #"{"files":{},"package":"dd"}"#,
+                                  "vendor/zeroize-1.9.1/src/lib.rs": "pub"])
     }
 }

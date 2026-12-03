@@ -70,4 +70,20 @@ final class PrepareCratesTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: chat.appendingPathComponent("Frameworks").path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: present.path))
     }
+
+    /// The vendored crates' lock names the dot-named files cargo writes beside each crate,
+    /// which a push sends only when a lock names them, and none inside a dot-named folder,
+    /// which a push never sends.
+    func test_theCargoLockNamesEachCratesDotNamedFiles() throws {
+        let vendored = try folder("Cargo")
+        let crate = try folder("Cargo/zeroize-1.9.1")
+        let github = try folder("Cargo/zeroize-1.9.1/.github")
+        try "{}".write(to: crate.appendingPathComponent(".cargo-checksum.json"), atomically: true, encoding: .utf8)
+        try "{}".write(to: crate.appendingPathComponent(".cargo_vcs_info.json"), atomically: true, encoding: .utf8)
+        try "pub".write(to: crate.appendingPathComponent("lib.rs"), atomically: true, encoding: .utf8)
+        try "on: push".write(to: github.appendingPathComponent("ci.yml"), atomically: true, encoding: .utf8)
+
+        XCTAssertEqual(try Preparation.hiddenFiles(below: vendored),
+                       ["zeroize-1.9.1/.cargo-checksum.json", "zeroize-1.9.1/.cargo_vcs_info.json"])
+    }
 }
