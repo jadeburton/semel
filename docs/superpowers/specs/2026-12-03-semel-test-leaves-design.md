@@ -54,8 +54,8 @@ function of the inputs by construction rather than by a verdict about the code.
 | Locale | the argument domain | `SemelTestConditions` | Fixed: `en_US` |
 | Time zone | `TZ` | the runner's environment | Fixed: UTC |
 | Randomness | `getentropy`, `arc4random*`, `uuid_generate_random`, `SecRandomCopyBytes`, `CCRandomGenerateBytes` | `SemelTestConditions`: a seeded generator | Not held |
-| Hash order | the Swift runtime's per-process seed | `SWIFT_DETERMINISTIC_HASHING=1` | Not held |
-| Environment | `environ`, in memory | the runner passing only a declared environment | Passed whole |
+| Hash order | the Swift runtime's per-process seed | `SWIFT_DETERMINISTIC_HASHING=1` | Held (`TestBundleRunner.environment`) |
+| Environment | `environ`, in memory | the runner passing only a declared environment | The runner's variables are set; whether the server's own also reach the run is to check |
 | Files, network | system calls | `semel-confine`: writes in the sandbox and temporary folders, no network | Held: they fail, never vary |
 | Daemons | `mach-lookup` | `semel-confine`'s profile: denied except a short, listed set | Not held |
 | Monotonic time, counter, scheduling, addresses | none to intercept | detected: run twice, compare (below) | Detected in part |
@@ -111,7 +111,7 @@ with no change to the project.
 
 Each a PR of its own:
 
-1. Seeded randomness and deterministic hashing in `SemelTestConditions`, with the
+1. Seeded randomness in `SemelTestConditions`, with the
    boundary tests above, and a list of the routes that escape.
 2. The clock fixed as decided in question 1, in the node; the verifier keeps shifting it.
 3. The runner passing a declared environment, and `semel-confine`'s profile denying
