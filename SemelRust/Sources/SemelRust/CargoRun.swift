@@ -2,7 +2,7 @@
 // SemelRust
 //
 // What every cargo run here shares (B-172): the settings, and the sandbox a crate is built
-// in — the crate's files under `crate/`, the crates it depends on, vendored by
+// in — the crate's files at its root, the crates it depends on, vendored by
 // `semel-swift prepare`, under `vendor/`, a cargo home whose one file points crates.io at
 // them, and the target folder. Offline and `--locked`: cargo reads nothing the wires do not
 // carry. rustc is told to record the sandbox as `/semel`, so a library names no folder a
@@ -41,7 +41,9 @@ struct CargoConfiguration {
 // MARK: - The sandbox
 
 enum CargoSandbox {
-    static let crateFolder  = "crate"
+    /// The crate is the sandbox's root, where the tools run: `uniffi-bindgen` asks
+    /// `cargo metadata` about the folder it runs in, and has no way to name another.
+    static let crateFolder  = ""
     static let vendorFolder = "vendor"
     static let homeFolder   = "cargo-home"
     static let targetFolder = "target"
@@ -58,15 +60,42 @@ enum CargoSandbox {
         """
 
     /// The files on `port`, each keyed by its input path, laid under `folder` at its path
-    /// below `root`: the crate's `src/lib.rs` as
-    /// `crate/src/lib.rs`. A wire outside that root is the formula's mistake, said by name.
+    /// below `root`: a vendored crate's `src/lib.rs` as `vendor/<crate>/src/lib.rs`, and
+    /// the crate's own, under `crateFolder`, the sandbox's root, as `src/lib.rs`. A wire
+    /// outside that root is the formula's mistake, said by name.
     static func files(on port: String, of input: ProcessInput, below root: String, under folder: String) throws -> [FileNameAndContent] {
         try (input.inputValues[port] ?? [:]).sorted { $0.key < $1.key }.map { path, value in
             guard path.hasPrefix(root + "/") else {
                 throw ErrorCondition.wireOutsideFolder(port: port, wire: path, folder: root)
             }
-            return FileNameAndContent(filePath: "\(folder)/\(path.dropFirst(root.count + 1))", hash: try value.expectValue())
+            let relative = String(path.dropFirst(root.count + 1))
+            return FileNameAndContent(filePath: folder.isEmpty ? relative : "\(folder)/\(relative)", hash: try value.expectValue())
         }
+    }
+
+    /// What cargo checks a vendored crate against, one in each crate's folder.
+    static let checksumFileName = ".cargo-checksum.json"
+
+    /// The vendored crates on `port`, laid as `files` lays them, but for each crate's
+    /// checksum file, which keeps the crate's own checksum, the one `Cargo.lock` pins, and
+    /// lists no files. Cargo checks each file a checksum file lists, and lists the crate's
+    /// dot-named ones too — `.cargo_vcs_info.json`, `.github/` — which a push never sends;
+    /// each file that is laid is pinned by its hash on its wire already.
+    static func vendorFiles(on port: String, of input: ProcessInput, below root: String) throws -> [FileNameAndContent] {
+        try files(on: port, of: input, below: root, under: vendorFolder).map { file in
+            guard (file.filePath as NSString).lastPathComponent == checksumFileName else {
+                return file
+            }
+            return FileNameAndContent(filePath: file.filePath, hash: try packageChecksum(of: try file.hash.resolveAsString()).intern())
+        }
+    }
+
+    /// A checksum file that keeps `text`'s package checksum and lists no files: `null` for
+    /// a crate with none, as cargo writes for one vendored from git.
+    static func packageChecksum(of text: String) throws -> String {
+        let object = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
+        let package = (object?["package"] as? String).map { "\"\($0)\"" } ?? "null"
+        return "{\"files\":{},\"package\":\(package)}"
     }
 
     /// Everything a run lays down besides the crate's files and the vendored crates.
@@ -87,7 +116,7 @@ enum CargoSandbox {
 
     /// The arguments that make a run offline and pinned: the lock as it is, nothing fetched.
     static func pinnedArguments(configuration: CargoConfiguration) -> [String] {
-        ["--release", "--locked", "--offline", "--manifest-path", "\(crateFolder)/Cargo.toml"]
+        ["--release", "--locked", "--offline", "--manifest-path", crateFolder.isEmpty ? "Cargo.toml" : "\(crateFolder)/Cargo.toml"]
             + (configuration.features.isEmpty ? [] : ["--features", configuration.features.joined(separator: ",")])
     }
 }

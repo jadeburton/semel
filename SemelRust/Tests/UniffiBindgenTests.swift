@@ -53,8 +53,8 @@ final class UniffiBindgenTests: SemelRustTestCase {
         let output = try process()
 
         XCTAssertEqual(executor.lastArguments, ["run", "--bin", "uniffi-bindgen", "--release", "--locked", "--offline",
-                                                "--manifest-path", "crate/Cargo.toml", "--features", "bindgen",
-                                                "--", "generate", "--library", "target/release/libchat_olm.a",
+                                                "--manifest-path", "Cargo.toml", "--features", "bindgen",
+                                                "--", "generate", "--library", "target/release/deps/libchat_olm.a",
                                                 "--language", "swift", "--out-dir", "bindings"])
         XCTAssertEqual(try output.outputValues[UniffiBindgen.swift]?.expectValue().resolveAsString(), "import chat_olmFFI")
         let headers: TreeManifest = try TypeRegistry.decodeAndCast(
