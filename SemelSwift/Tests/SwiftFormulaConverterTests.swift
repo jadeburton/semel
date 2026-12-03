@@ -3428,6 +3428,107 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
         XCTAssertTrue(run.hasSuffix(").result"), "got:\n\(run)")
     }
 
+    // MARK: - The test walk (B-172)
+
+    /// With a call list the test target's and the package's own testable compiles publish
+    /// their call graphs, a `TestCallWalker` reads one per module and the list, its report
+    /// is a product, and the runner is wired only to the classes the walk admits.
+    func test_aCallListWiresTheWalkBetweenTheCompilesAndTheRunner() throws {
+        let result = try testsFormula(properties: ["tests": "true", "testCallList": "input:/shared/semel.test-calls"])
+
+        XCTAssertTrue(try funcDefinition("testableCompilerKit", in: result).contains("callGraph: 'true'"), "got:\n\(result)")
+        XCTAssertTrue(try funcDefinition("compilerKitTests", in: result).contains("callGraph: 'true'"), "got:\n\(result)")
+        XCTAssertFalse(try funcDefinition("compilerKit", in: result).contains("callGraph"), "the product's compile is untouched")
+
+        let walk = try funcDefinition("testCallWalkKitTests", in: result)
+        XCTAssertEqual(walk, """
+            func testCallWalkKitTests() =
+                TestCallWalker(
+                    callGraphs: [
+                        'Kit': testableCompilerKit().callGraph,
+                        'KitTests': compilerKitTests().callGraph
+                    ],
+                    list: ['list': StaticFile(path: 'input:/shared/semel.test-calls').output]
+                )
+            """)
+        XCTAssertEqual(try productBlock("KitTests.calls", in: result), "product 'KitTests.calls' = testCallWalkKitTests().report")
+        let run = try productBlock("KitTests.result", in: result)
+        XCTAssertTrue(run.contains("classes: ['classes': testCallWalkKitTests().admitted]"), "got:\n\(run)")
+        XCTAssertTrue(run.contains("bundle: ['KitTests.xctest': testBundleKitTests().files]"), "got:\n\(run)")
+        XCTAssertTrue(run.hasSuffix(").result"), "got:\n\(run)")
+        XCTAssertTrue(result.contains("product 'KitTests.xctest/' = testBundleKitTests().files"), "got:\n\(result)")
+    }
+
+    /// A list that is not in the input file system is relative to the build root, as a
+    /// `testData` folder is.
+    func test_aCallListRelativeToTheBuildRootIsResolvedAgainstIt() throws {
+        let result = try testsFormula(properties: ["tests": "true", "testCallList": "semel.test-calls"])
+
+        XCTAssertTrue(try funcDefinition("testCallWalkKitTests", in: result)
+            .contains("list: ['list': StaticFile(path: 'input:/pkg/semel.test-calls').output]"), "got:\n\(result)")
+    }
+
+    /// Without the property the formula is what it was: no graph asked of any compile, no
+    /// walk, no product for it, and the runner takes every class.
+    func test_withoutACallListTheFormulaHasNoWalk() throws {
+        let result = try testsFormula(properties: ["tests": "true"])
+
+        for absent in ["callGraph", "TestCallWalker", "testCallWalk", ".calls", "classes:", "admitted"] {
+            XCTAssertFalse(result.contains(absent), "\(absent) in:\n\(result)")
+        }
+        XCTAssertTrue(result.contains("product 'KitTests.result' ="), "got:\n\(result)")
+    }
+
+    /// A call list without `tests: 'true'` asks for nothing: no test target is built.
+    func test_aCallListWithoutTestsAskedForChangesNothing() throws {
+        let withList = try testsFormula(properties: ["testCallList": "input:/shared/semel.test-calls"])
+        let without = try testsFormula(properties: [:])
+
+        XCTAssertEqual(withList, without)
+    }
+
+    /// A dependency's code is outside the project: its compile is not asked for a graph, and
+    /// the walk is not wired to it, so what it does is for the list to classify.
+    func test_aDependencysCompileIsNotAskedForACallGraph() throws {
+        let json = """
+            {
+              "name": "Kit",
+              "dependencies": [\(cmark)],
+              "products": [{"name": "Kit", "targets": ["Kit"], "type": {"library": ["automatic"]}}],
+              "targets": [
+                {"name": "Kit", "type": "regular", "dependencies": [{"product": ["cmark-gfm", "swift-cmark", null, null]}]},
+                {"name": "KitTests", "type": "test", "dependencies": [{"byName": ["Kit", null]}]}
+              ]
+            }
+            """
+        let cmarkManifest = """
+            {
+              "name": "swift-cmark",
+              "dependencies": [],
+              "products": [{"name": "cmark-gfm", "targets": ["CmarkGFM"], "type": {"library": ["automatic"]}}],
+              "targets": [{"name": "CmarkGFM", "type": "regular", "dependencies": []}]
+            }
+            """
+        let dependencyFolder = "input:/pkg/Dependencies/swift-cmark"
+        let output = try convert(json: json,
+                                 externalManifests: [dependencyFolder: cmarkManifest],
+                                 folderContents: ["input:/pkg/Sources/Kit": [file("Kit.swift")],
+                                                  "input:/pkg/Tests/KitTests": [file("KitTests.swift")],
+                                                  "input:/pkg/Tests": [folder("KitTests")]],
+                                 linkerSettings: "sdk=macosx\n",
+                                 properties: ["tests": "true", "testCallList": "input:/shared/semel.test-calls"])
+        let result = try XCTUnwrap(output.outputValues[SwiftFormulaConverter.formulaOutput]).expectValue().resolveAsString()
+
+        let dependencyCompiler = try XCTUnwrap(result.components(separatedBy: "\n\n").first {
+            $0.hasPrefix("func ") && $0.contains("CmarkGFM") && $0.contains("SwiftCompiler(")
+        }, "no compile of the dependency in:\n\(result)")
+        XCTAssertFalse(dependencyCompiler.contains("callGraph"), "got:\n\(dependencyCompiler)")
+        XCTAssertTrue(try funcDefinition("compilerKitTests", in: result).contains("callGraph: 'true'"), "got:\n\(result)")
+        let walk = try funcDefinition("testCallWalkKitTests", in: result)
+        XCTAssertFalse(walk.contains("CmarkGFM"), "got:\n\(walk)")
+        XCTAssertEqual(walk.components(separatedBy: ".callGraph").count - 1, 2, "one wire for Kit, one for KitTests:\n\(walk)")
+    }
+
     /// Without `tests: 'true'` a test target is neither asked for nor built, and the
     /// library is compiled once.
     func test_testsNotAskedForBuildNothingOfTheTestTarget() throws {

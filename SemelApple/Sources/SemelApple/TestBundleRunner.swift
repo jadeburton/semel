@@ -48,6 +48,9 @@ public struct TestBundleRunner: Node {
     /// What the tests read besides the bundle, each tree laid under its wire's key: a test
     /// that finds `testdata/` beside the path its source was compiled from reads it here.
     static let data = "data"
+    /// A `TestSelection`: when wired, only its classes run, as the test walk admitted
+    /// them; the rest of the bundle runs outside the graph, as a client action (B-172).
+    static let classes = "classes"
     /// One line saying how many tests passed: the same on every run of the same tests.
     static let result = "result"
     /// What xctest printed, timings and all: a log, never part of the result.
@@ -56,8 +59,12 @@ public struct TestBundleRunner: Node {
     /// The time zone and locale every run has. The machine's would be inputs nothing
     /// declares; these are constants. `LANG` and `LC_ALL` set the C library's locale only:
     /// Foundation's comes from the user's preferences, region and languages, which only the
-    /// test-conditions library, inserted into the run, replaces with `SEMEL_LOCALE`.
-    static let environment = ["TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8", "SEMEL_LOCALE": "en_US"]
+    /// test-conditions library, inserted into the run, replaces with `SEMEL_LOCALE`. And
+    /// Swift's hashing unseeded, so a `Set` or a `Dictionary` is iterated in one order on
+    /// every run: seeded per process, the order is an input nothing declares, and the test
+    /// walk counts iterating one as pure on the strength of this line.
+    static let environment = ["TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8", "SEMEL_LOCALE": "en_US",
+                              "SWIFT_DETERMINISTIC_HASHING": "1"]
 
     /// What the test-conditions library writes to stderr when it is in the process. macOS
     /// drops `DYLD_INSERT_LIBRARIES` without a word for a protected program and for one
@@ -66,7 +73,8 @@ public struct TestBundleRunner: Node {
     static let conditionsActiveLine = "semel-test-conditions: active"
 
     /// A run's locale is fixed by the test-conditions library (B-172).
-    public static let implementationVersion = 2
+    /// 3: Swift's hashing is unseeded, and a run may take only the classes a walk admits.
+    public static let implementationVersion = 3
 
     public var thisNode: NodeRecord
 
@@ -75,7 +83,7 @@ public struct TestBundleRunner: Node {
     }
 
     public static let descriptor = NodeDescriptor(
-        inputPorts: [.required(configuration), .required(bundle), .optional(data, .many)],
+        inputPorts: [.required(configuration), .required(bundle), .optional(data, .many), .optional(classes)],
         outputPorts: [result, infoLog]
     )
 
@@ -113,11 +121,25 @@ public struct TestBundleRunner: Node {
         }
         let dataFiles = try TreeManifest.inputFiles(in: input, port: Self.data)
 
+        var arguments = [bundleWire.key]
+        var ofClasses = ""
+        if let selectionWire = try input.onlyWire(onOptionalPort: Self.classes) {
+            let selection: TestSelection = try TypeRegistry.decodeAndCast(encodedJSON: try selectionWire.value.expectValue().resolveAsString())
+            // xctest with an empty selection runs every class, which is what was not admitted.
+            guard !selection.classes.isEmpty else {
+                let none = "\(bundleWire.key): no test class may run as a node (0 of \(selection.classesSeen) classes).\n"
+                return .init(outputValues: [Self.result: .value(try none.intern()), Self.infoLog: .value(try "".intern())],
+                             inputWireSpecs: [:])
+            }
+            arguments = ["-XCTest", selection.classes.joined(separator: ","), bundleWire.key]
+            ofClasses = ", in \(selection.classes.count) of \(selection.classesSeen) classes"
+        }
+
         let tool = try ToolRunnerRegistry.instance.tool(descriptor: configuration.toolDescriptor,
                                                         namespace:  TestBundleRunnerConfiguration.settingNamespace)
         let conditions = [ToolSandbox.confinementKey: "true",
                           "DYLD_INSERT_LIBRARIES":   try ShippedBinary.testConditionsLibrary.requirePath()]
-        let run = try tool.execute(arguments: [bundleWire.key],
+        let run = try tool.execute(arguments: arguments,
                                    environment: Self.environment.merging(conditions) { _, condition in condition },
                                    inputFiles: bundleFiles + dataFiles,
                                    expectedOutputFileNames: [])
@@ -129,7 +151,7 @@ public struct TestBundleRunner: Node {
             let error = try run.failureDocument(tool: "xctest", subject: .target(name: bundleWire.key)).published()
             return .init(outputValues: [Self.result: error, Self.infoLog: .value(try log.intern())], inputWireSpecs: [:])
         }
-        return .init(outputValues: [Self.result:  .value(try "\(bundleWire.key): \(passed) tests passed.\n".intern()),
+        return .init(outputValues: [Self.result:  .value(try "\(bundleWire.key): \(passed) tests passed\(ofClasses).\n".intern()),
                                     Self.infoLog: .value(try log.intern())],
                      inputWireSpecs: [:])
     }

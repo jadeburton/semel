@@ -30,6 +30,11 @@ public class LocalFileSystemTool: ToolRunner {
     private let localPath: String
     private let developerDirectory: String?
 
+    /// The binary this runner runs, as discovery located it: for a node that reads a file
+    /// the toolchain keeps beside its tool — the Swift compiler's libIndexStore (B-172) —
+    /// and keys its run by that file's bytes.
+    public var toolPath: String { localPath }
+
     /// A runner for the tool at `localPath`, given the developer folder this machine's
     /// tools were discovered in (`MachineQuery.developerDirectory`).
     public convenience init(localPath: String) throws {

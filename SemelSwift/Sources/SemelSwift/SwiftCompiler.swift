@@ -92,6 +92,13 @@ struct SwiftCompilerConfiguration {
     /// Xcode gives them to a test bundle's target, which imports XCTest (B-172). A literal
     /// from the converter. A package's target finds them without it.
     let findsTestingModules: Bool
+    /// `callGraph=true`, opt-in: a typecheck beside the compile writes an index store, and
+    /// the node reads it into the module's `SwiftCallGraph` on `callGraph`, what the test
+    /// walk reads to decide which test classes may be nodes (B-172). A formula literal, as
+    /// the converter's literals for a test bundle's targets are, or
+    /// `swift.compiler.callGraph=true` in a project's config for every compile. The compile
+    /// itself is the same either way (`SwiftCompilerCallGraph`).
+    let callGraph: Bool
 
     init(properties: [String: String]) throws {
         var required = RequiredSettings(properties: properties, namespace: Self.settingNamespace)
@@ -141,7 +148,11 @@ struct SwiftCompilerConfiguration {
         incrementalCleanEvery = cleanEvery
         emitsModule = properties["emitsModule"] != "false"
         findsTestingModules = properties["findsTestingModules"] == "true"
+        callGraph = properties[Self.callGraphKey] == "true"
     }
+
+    /// The setting that asks for the call graph; the cache key reads it too.
+    static let callGraphKey = "callGraph"
 
     /// The source SwiftPM generates for a target with resources, as this build lays the
     /// bundle out: beside the executable in an iOS bundle, under `Contents/Resources` in
@@ -330,7 +341,9 @@ struct SwiftCompiler: Node {
     /// 19: the SDK's own testing frameworks among them, where StoreKitTest is on iOS.
     /// 20: a state is used when an imported Swift module differs from the one it was made
     /// with, its fingerprint taking modules by their paths, and the module is laid as new.
-    public static let implementationVersion = 20
+    /// 21: the new `callGraph` port, the module's `SwiftCallGraph` when `callGraph=true`
+    /// and the empty file otherwise (B-172).
+    public static let implementationVersion = 21
 
     /// The implicit module cache, a folder of the sandbox, as clang's is
     /// (`ClangLanguageFeatures.moduleCachePath`): the Clang modules and the SDK's modules a
@@ -427,6 +440,13 @@ struct SwiftCompiler: Node {
     /// `<Module>-Swift.h` for a target's Objective-C to import (B-77 item 4) — and the empty
     /// file when the configuration asks for none.
     static let outputObjectiveCHeader = "objectiveCHeader"
+    /// What the module's code calls, as a `SwiftCallGraph`, when `callGraph=true` asks for
+    /// it (B-172), and the empty file when the configuration does not.
+    static let outputCallGraph       = "callGraph"
+    /// Where the indexing run of a compile asked for its call graph writes the index store.
+    /// Read by the node and never published: the store names the sandbox and the time it
+    /// was written.
+    static let indexStoreFolder      = "index-store"
     static let infoLog               = "infoLog"
 
     public var thisNode: NodeRecord
@@ -454,7 +474,8 @@ struct SwiftCompiler: Node {
             .dynamic(inputFolderTrees),
             .dynamic(inputModuleMapFiles),
         ],
-        outputPorts: [outputObject, outputObjects, outputModule, outputObjectiveCHeader, infoLog, outputIncrementalState],
+        outputPorts: [outputObject, outputObjects, outputModule, outputObjectiveCHeader, outputCallGraph, infoLog,
+                      outputIncrementalState],
         carriedStatePort: outputIncrementalState
     )
 
@@ -641,6 +662,8 @@ struct SwiftCompiler: Node {
         /// Set by a compile that succeeded; otherwise the interface is in the state the
         /// module is — waiting, or failed with it.
         var objectiveCHeader: NodeValue?
+        /// Set by a compile that succeeded; otherwise the call graph is in the module's state.
+        var callGraph: NodeValue?
         /// Set by a compile that succeeded; otherwise the objects are in the object's state.
         var objects: NodeValue?
         /// The state the next run is handed: a compile's new one, or the one this run was
@@ -654,6 +677,7 @@ struct SwiftCompiler: Node {
                                  SwiftCompiler.outputObjects: objects ?? outputObject,
                                  SwiftCompiler.outputModule: outputModule,
                                  SwiftCompiler.outputObjectiveCHeader: objectiveCHeader ?? outputModule,
+                                 SwiftCompiler.outputCallGraph: callGraph ?? outputModule,
                                  SwiftCompiler.infoLog:      infoLog,
                                  SwiftCompiler.outputIncrementalState: incrementalState],
                   inputWireSpecs: [
@@ -861,6 +885,7 @@ struct SwiftCompiler: Node {
             : otherFiles.map { changedModules.contains($0.filePath) ? $0.laidAsNew() : $0 }
         var outputFileMap: [FileNameAndContent] = []
         var stateFiles: [FileNameAndContent] = []
+        let languageEnd = arguments.count
         arguments.append("-c")
         if isBatch {
             arguments.append("-enable-batch-mode")
@@ -927,6 +952,9 @@ struct SwiftCompiler: Node {
         arguments.append("-file-compilation-dir");           arguments.append(ToolSandbox.canonicalRootName)
         arguments.append("-Xfrontend");                      arguments.append("-no-serialize-debugging-options")
         arguments.append("-module-cache-path");              arguments.append(Self.moduleCachePath)
+        // What reads the sources rather than writes the outputs starts here, and what came
+        // before `-c` is the module's language: the two an indexing run shares.
+        let searchAndSourcesStart = arguments.count
 
         if !inputs.moduleFiles.isEmpty {
             arguments.append("-I"); arguments.append(".")
@@ -994,6 +1022,17 @@ struct SwiftCompiler: Node {
 
         let tool = try ToolRunnerRegistry.instance.tool(descriptor: inputs.configuration.toolDescriptor,
                                                         namespace:  SwiftCompilerConfiguration.settingNamespace)
+
+        // The call graph's index, written by a run of its own beside the compile, which it
+        // leaves as it is (`SwiftCompilerCallGraph`). Waited for on every way out.
+        let indexRun = inputs.configuration.callGraph
+            ? SwiftIndexRun(tool: tool,
+                            arguments: Array(arguments[..<languageEnd]) + Self.indexingArguments
+                                     + Array(arguments[searchAndSourcesStart...]),
+                            environment: inputs.configuration.environment,
+                            inputFiles: inputs.sourceFiles + otherFiles)
+            : nil
+        defer { indexRun?.wait() }
 
         let result: SimplifiedToolExecuteResult
         do {
@@ -1067,6 +1106,7 @@ struct SwiftCompiler: Node {
                                            inputFolderTreesSpecs: inputFolderTreesSpecs,
                                            inputModuleMapFilesSpecs: inputModuleMapFilesSpecs,
                                            objectiveCHeader: objectiveCHeader,
+                                           callGraph: try callGraph(inputs: inputs, tool: tool, indexRun: indexRun?.result()),
                                            objects: .value(try TreeManifest(entries: objectEntries.sorted { $0.path < $1.path }).toJSON().intern()))
         // How many files the driver compiled, from a state or clean.
         if incremental {

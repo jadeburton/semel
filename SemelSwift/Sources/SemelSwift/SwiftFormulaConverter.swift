@@ -184,7 +184,10 @@ struct SwiftFormulaConverter: Node {
     /// for, with the platform, and each is built into a `<Target>.xctest/` product — the
     /// package's targets it reaches compiled again with testing enabled — and run by a
     /// `TestBundleRunner`, `<Target>.result`, reading the `testData` folders (B-172).
-    public static let implementationVersion = 33
+    /// 34: with `testCallList`, the tests' own modules are compiled for their call graphs,
+    /// a `TestCallWalker` decides which classes the runner runs, and `<Target>.calls` is
+    /// its report (B-172).
+    public static let implementationVersion = 34
 
     /// The config namespaces a formula this converter emits selects from. `prepare`
     /// writes a block for each of these and no other, because a block nothing reads is
@@ -301,6 +304,15 @@ struct SwiftFormulaConverter: Node {
     /// in the input file system is relative to the build root.
     static let testDataProperty = "testData"
 
+    /// `testCallList: 'input:/SparkyKit/semel.test-calls'`: the project's list of which
+    /// outside calls a test may make (the test-nodes design, section 1). With it, each test
+    /// target's own modules are compiled for their call graphs too, a `TestCallWalker`
+    /// decides which test classes may be a node, its report is the product
+    /// `<Target>.calls`, and the runner runs only those classes; the rest are a client's
+    /// to run. Without it, every class runs in the node, as before (B-172).
+    static let testCallListProperty = "testCallList"
+    static let testCallWalkerNode   = "TestCallWalker"
+
     var includesTests: Bool { thisNode.properties[Self.testsProperty] == "true" }
 
     /// The platform a test bundle is built and run in, as SwiftPM names it: the Mac that
@@ -322,6 +334,23 @@ struct SwiftFormulaConverter: Node {
     struct TestBuild {
         var targets: [String] = []
         var data: [(name: String, folder: String)] = []
+        /// The project's call list (`testCallListProperty`), nil when the tests are not walked.
+        var callList: String?
+    }
+
+    /// The call list's path, nil without the property; relative to the build root unless in
+    /// the input file system, as a `testData` folder is.
+    func testCallList(root: String) throws -> String? {
+        guard let text = thisNode.properties[Self.testCallListProperty]?.trimmingCharacters(in: .whitespaces),
+              !text.isEmpty else {
+            return nil
+        }
+        let path = text.hasPrefix(FileSystemName.input + "/") ? text : resolveRelativePath(text, from: root)
+        guard !path.isEmpty else {
+            throw ErrorCondition.settingNotAccepted(key: Self.testCallListProperty, value: text,
+                                                    accepted: ["the path of the project's test call list"])
+        }
+        return path
     }
 
     /// The `testData` folders as name and folder path, in the order written; empty without
@@ -650,6 +679,7 @@ struct SwiftFormulaConverter: Node {
         // that builds, which a bundle for a simulator or a device is not built for.
         let testsBuilt = platform == Self.testPlatform ? testTargetNames : []
         let testData = testsBuilt.isEmpty ? [] : try testDataFolders(root: buildRoot(defaultingTo: rootPackageFolder))
+        let callList = testsBuilt.isEmpty ? nil : try testCallList(root: buildRoot(defaultingTo: rootPackageFolder))
         let formula: String
         do {
             formula = try generateFormula(rootManifest: rootManifest,
@@ -657,7 +687,7 @@ struct SwiftFormulaConverter: Node {
                                           rootPackageFolder: rootPackageFolder,
                                           platform: platform,
                                           binaryArtifacts: binaryWalk.locations,
-                                          tests: TestBuild(targets: testsBuilt, data: testData),
+                                          tests: TestBuild(targets: testsBuilt, data: testData, callList: callList),
                                           clangInfo: { target, folder, packageFolder in
                                               PackageClangTarget(targetFolder: folder, packageFolder: packageFolder,
                                                                  moduleName: target.moduleName,
@@ -2553,12 +2583,23 @@ struct SwiftFormulaConverter: Node {
             blocks += try macroExecutableFuncDefs(reachedFrom: swiftTargets, packageFolder: rootPackageFolder, platform: platform,
                                                   lookupAll: allTargetsNamed, emittedFuncs: &emittedFuncs,
                                                   unbuilt: &macrosForAnotherPlatform)
+            // The modules whose code the walk follows: the test target's and the package's
+            // own, compiled for the tests alone, so asking for their graphs moves no product's
+            // compile. A dependency's calls are outside calls, which the list classifies.
+            var callGraphWires: [String] = []
             for target in swiftTargets {
                 let isTestTarget = target.name == testTarget.name
                 let compiledWith = isTestTarget || testable.contains(target.name) ? testable : []
+                let walked = tests.callList != nil && (isTestTarget || testable.contains(target.name))
+                if walked {
+                    callGraphWires.append("            '\(target.name)': \(compilerFuncName(for: target.name, testable: compiledWith))().callGraph")
+                }
                 guard emittedFuncs.insert(compilerFuncName(for: target.name, testable: compiledWith)).inserted else { continue }
                 // The test target finds XCTest, and writes no module: nothing imports it.
-                let literals = isTestTarget ? ["findsTestingModules": "true", "emitsModule": "false"] : [:]
+                var literals = isTestTarget ? ["findsTestingModules": "true", "emitsModule": "false"] : [:]
+                if walked {
+                    literals["callGraph"] = "true"
+                }
                 blocks.append(try buildFuncDef(target: target,
                                                packageFolder: rootPackageFolder,
                                                platform: platform,
@@ -2590,7 +2631,8 @@ struct SwiftFormulaConverter: Node {
             blocks += testBundleFuncDefs(testTarget: testTarget, swiftTargets: swiftTargets, clangTargets: clangTargets,
                                          binaryTargets: binaryTargets, testable: testable, bundleWires: bundleWires,
                                          rootPackageFolder: rootPackageFolder, platform: platform, lookupAll: allTargetsNamed)
-            blocks += testProducts(testTarget: testTarget, data: tests.data, rootPackageFolder: rootPackageFolder)
+            blocks += testProducts(testTarget: testTarget, data: tests.data, rootPackageFolder: rootPackageFolder,
+                                   walk: tests.callList.map { (list: $0, callGraphs: callGraphWires) })
         }
 
         guard unbuiltBinaryTargets.isEmpty else {
@@ -3728,8 +3770,10 @@ struct SwiftFormulaConverter: Node {
 
     /// The products of one test target: its `.xctest` as a tree, and its run's result, the
     /// line `TestBundleRunner` publishes when every test passed. The run reads the bundle
-    /// under its file name and each `testData` folder under its name.
-    private func testProducts(testTarget: SPMTarget, data: [(name: String, folder: String)], rootPackageFolder: String) -> [String] {
+    /// under its file name and each `testData` folder under its name. With a `walk`, the
+    /// classes the walk admits are all the run runs, and the walk's report is a product too.
+    private func testProducts(testTarget: SPMTarget, data: [(name: String, folder: String)], rootPackageFolder: String,
+                              walk: (list: String, callGraphs: [String])? = nil) -> [String] {
         let bundleName = "\(testTarget.name).xctest"
         let bundle     = "\(testBundleFuncName(for: testTarget.name))().files"
         let selector   = Self.configSelector(namespace: Self.testBundleRunnerNamespace,
@@ -3741,8 +3785,17 @@ struct SwiftFormulaConverter: Node {
                 "            '\(entry.name)': FolderTreeBuilder(folder: ['folder': Folder(path: '\(entry.folder)').manifest]).files"
             }.joined(separator: ",\n") + "\n        ]"
         }
-        return ["product '\(bundleName)/' = \(bundle)",
-                "product '\(testTarget.name).result' =\n    \(Self.testBundleRunnerNode)(\n" + runnerArgs + "\n    ).result"]
+        var blocks = ["product '\(bundleName)/' = \(bundle)"]
+        if let walk {
+            let walkFunc = "testCallWalk\(sanitizedIdentifier(testTarget.name))"
+            blocks.append("func \(walkFunc)() =\n    \(Self.testCallWalkerNode)(\n" +
+                          "        callGraphs: [\n" + walk.callGraphs.joined(separator: ",\n") + "\n        ],\n" +
+                          "        list: ['list': StaticFile(path: '\(walk.list)').output]\n    )")
+            blocks.append("product '\(testTarget.name).calls' = \(walkFunc)().report")
+            runnerArgs += ",\n        classes: ['classes': \(walkFunc)().admitted]"
+        }
+        blocks.append("product '\(testTarget.name).result' =\n    \(Self.testBundleRunnerNode)(\n" + runnerArgs + "\n    ).result")
+        return blocks
     }
 
     /// The func compiling every asset catalog of one target in one actool run, as Xcode

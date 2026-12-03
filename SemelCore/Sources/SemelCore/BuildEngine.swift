@@ -69,6 +69,7 @@ public final class BuildEngine {
             FolderManifest.self,
             FolderSubtreeManifest.self,
             TreeManifest.self,
+            TestSelection.self,
             ErrorDocument.self,
             OutputFile.self,
             TreeFile.self,

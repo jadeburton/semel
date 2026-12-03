@@ -66,6 +66,7 @@ final class TestBundleRunnerLocaleTests: XCTestCase {
         let output = try node.process(input: ProcessInput(inputValues: [
             TestBundleRunner.configuration: ["configuration": .value(try configuration.intern())],
             TestBundleRunner.bundle:        ["LocaleProbe.xctest": .value(try tree.toJSON().intern())],
+            TestBundleRunner.classes:       [:],
         ]))
 
         let log = try XCTUnwrap(output.outputValues[TestBundleRunner.infoLog]).expectValue().resolveAsString()

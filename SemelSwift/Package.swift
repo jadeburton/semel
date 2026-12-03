@@ -24,8 +24,15 @@ let package = Package(
             dependencies: [
                 .product(name: "SemelNodeKit", package: "SemelNodeKit"),
                 .product(name: "SemelDatabaseModels", package: "SemelDatabaseModels"),
+                "SemelCIndexStore",
             ],
             path: "Sources/SemelSwift"
+        ),
+        // The subset of libIndexStore's C interface the compiler reads a call graph through,
+        // and its loader (B-172): the toolchain ships the library and not its header.
+        .target(
+            name: "SemelCIndexStore",
+            path: "Sources/SemelCIndexStore"
         ),
         .testTarget(
             name: "SemelSwiftTests",

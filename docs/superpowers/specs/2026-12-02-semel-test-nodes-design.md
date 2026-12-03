@@ -123,4 +123,12 @@ of its own:
    bytes. `TestBundleRunnerLocaleTests` runs a bundle asserting the US locale.
 3. `SwiftCompiler` writing an index store when asked, and the static walk as a node over
    it and the project's list; the converter then gates each class's runner on its
-   verdict.
+   verdict. Built: `SwiftCompiler` `callGraph`, `TestCallWalker`, and the converter's
+   `testCallList` property. The runner takes only the admitted classes, in one
+   `xctest -XCTest A,B,…` run, rather than a runner per class (#222 stays opt-in for
+   later). The walk has two refinements: a symbol of a walked module that no graph
+   defines (no body, so no verdict) is skipped, and a call to an Objective-C framework
+   method does not fan out to the project's overrides, which had led each class's
+   `super.setUpWithError()` into every other class's. SparkyKit with a starter list
+   admits 51 of 130 classes (361 tests); most of the rest are blocked by `UUID()` in
+   two `AppDatabase` methods.
