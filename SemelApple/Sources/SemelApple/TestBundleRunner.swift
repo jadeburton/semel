@@ -66,9 +66,12 @@ public struct TestBundleRunner: Node {
     /// the library replaces every generator a test reaches with one seeded from it, so
     /// `UUID()`, `.random(in:)` and CryptoKit's keys give the same values in every run, and
     /// a result that depends on them is still a function of the inputs, the seed among them
-    /// (the owner, 2026-12-03).
+    /// (the owner, 2026-12-03). And one moment the wall clock starts at, 2026-01-01T00:00:00Z,
+    /// running on from there, so `Date()` reads the same day in every run (the owner,
+    /// 2026-12-03: a fixed start, not a frozen clock, which would never reach a deadline).
     static let environment = ["TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8", "SEMEL_LOCALE": "en_US",
-                              "SWIFT_DETERMINISTIC_HASHING": "1", "SEMEL_RANDOM_SEED": "1"]
+                              "SWIFT_DETERMINISTIC_HASHING": "1", "SEMEL_RANDOM_SEED": "1",
+                              "SEMEL_CLOCK_START": "1767225600"]
 
     /// What the test-conditions library writes to stderr when it is in the process. macOS
     /// drops `DYLD_INSERT_LIBRARIES` without a word for a protected program and for one
@@ -79,7 +82,8 @@ public struct TestBundleRunner: Node {
     /// A run's locale is fixed by the test-conditions library (B-172).
     /// 3: Swift's hashing is unseeded, and a run may take only the classes a walk admits.
     /// 4: random bytes come from one seed.
-    public static let implementationVersion = 4
+    /// 5: the wall clock starts at one moment.
+    public static let implementationVersion = 5
 
     public var thisNode: NodeRecord
 

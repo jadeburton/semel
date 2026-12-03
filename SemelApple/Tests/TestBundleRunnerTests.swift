@@ -83,6 +83,7 @@ final class TestBundleRunnerTests: SemelAppleTestCase {
         XCTAssertEqual(environment["SEMEL_LOCALE"], "en_US")
         XCTAssertEqual(environment["SWIFT_DETERMINISTIC_HASHING"], "1")
         XCTAssertEqual(environment["SEMEL_RANDOM_SEED"], "1")
+        XCTAssertEqual(environment["SEMEL_CLOCK_START"], "1767225600")
         XCTAssertEqual(environment["DYLD_INSERT_LIBRARIES"],
                        shippedFolder.appendingPathComponent(ShippedBinary.testConditionsLibrary.rawValue).path)
     }
@@ -201,7 +202,7 @@ final class TestBundleRunnerTests: SemelAppleTestCase {
     }
 
     func test_theNodeDeclaresTheClassesPortAndItsVersion() {
-        XCTAssertEqual(TestBundleRunner.implementationVersion, 4)
+        XCTAssertEqual(TestBundleRunner.implementationVersion, 5)
         XCTAssertEqual(TestBundleRunner.classes, "classes")
         XCTAssertTrue(TestBundleRunner.descriptor.inputPorts.contains { $0.name == "classes" })
     }
