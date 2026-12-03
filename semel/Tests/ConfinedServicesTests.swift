@@ -45,17 +45,23 @@ final class ConfinedServicesTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: preferences.path))
     }
 
-    /// Each allowed service still answers: a video is written and a frame read back, AAC
-    /// audio is written, and a file is excluded from backups.
-    func test_theAllowedServicesStillAnswer() throws {
+    /// Each allowed service answers a confined run as it answers one that is not: a video
+    /// is written and a frame read back, AAC audio is written, and a file is excluded from
+    /// backups. Compared with an unconfined run on the same machine rather than with fixed
+    /// answers: a machine without Time Machine, as a hosted CI image is, excludes nothing
+    /// either way.
+    func test_theAllowedServicesAnswerAsTheyDoUnconfined() throws {
         let probe = try ConditionsProbe(source: Self.mediaSource, in: folder)
 
-        let values = try probe.values(["PROBE_FOLDER": folder.appendingPathComponent("media").path], confined: true)
+        let free     = try probe.values(["PROBE_FOLDER": folder.appendingPathComponent("free").path])
+        let confined = try probe.values(["PROBE_FOLDER": folder.appendingPathComponent("confined").path], confined: true)
 
-        XCTAssertEqual(values["video"], "written", "\(values)")
-        XCTAssertEqual(values["frame"], "64x64", "\(values)")
-        XCTAssertEqual(values["aac"], "written", "\(values)")
-        XCTAssertEqual(values["backup"], "excluded", "\(values)")
+        for route in ["video", "frame", "aac", "backup"] {
+            XCTAssertNotNil(free[route], "\(route): \(free)")
+            XCTAssertEqual(confined[route], free[route], "\(route), confined: \(confined), not: \(free)")
+        }
+        XCTAssertEqual(confined["video"], "written", "\(confined)")
+        XCTAssertEqual(confined["frame"], "64x64", "\(confined)")
     }
 
     /// Reads the suite's flag, sets it, and reads it again.
