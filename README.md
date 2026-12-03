@@ -19,12 +19,16 @@ The engine models a build as a persistent directed graph of **Nodes** (compilati
 - **Intuitive language** - A declarative language for describing build artifacts
 - **Concurrent processing** — node inputs are read and computed in parallel
 - **Clang support** — compiles C/C++ with full header dependency tracking. (Limited. Though the current development focus is on Swift, C/C++ support will improve with time.)
+- **Rust crates** — a Swift package's Rust library, and its UniFFI bindings, built by cargo offline from vendored crates
+- **Tests as nodes** — a package's test bundles built and run in the graph, cached like a compile; a static walk of each test class's calls decides which classes are a function of their inputs
+- **A shared cache** — several machines, or several agents' engines on one, share their builds through `semel-cache`
 
 ## Requirements
 
 - macOS 13 or later
 - Swift 5.9 or later 
 - Xcode 26.6+ recommended
+- A Rust toolchain (`rustup`), only to build Rust crates
 
 ## Building
 
@@ -34,7 +38,7 @@ cd semel
 swift build -c release
 ```
 
-The build places seven executables under `.build/release`: `semelserv`, the engine; `semel`, the CLI; `semel-swift`, a tool to prepare a Swift project/package for Semel, including placing SPM dependendencies; `semel-clang`, which adds a Semel configuration file to the C/C++ source directory; `semel-watch`, which pushes a tree into the engine as you save; `semel-monitor`, which shows at the top right of the screen what each settle did; and `semel-cache`, a cache server several engines can share.
+The build places seven executables under `.build/release`: `semelserv`, the engine; `semel`, the CLI; `semel-swift`, a tool to prepare a Swift project/package for Semel, including placing SPM dependendencies; `semel-clang`, which adds a Semel configuration file to the C/C++ source directory; `semel-watch`, which pushes a tree into the engine as you save; `semel-monitor`, which shows at the top right of the screen what each settle did; and `semel-cache`, a cache server several engines can share. Beside them it places what the test runner uses: `semel-confine`, the launcher a confined tool runs under, and `libSemelTestConditions.dylib`, the library that fixes a test run's locale.
 
 ## Usage
 
@@ -313,20 +317,49 @@ include package(p: <Explore>)
 
 A package's test targets are built and run when a formula asks, with `tests: 'true'`. Each test target becomes two products: `<Target>.xctest/`, a Mac
 test bundle whose code is linked against the package's targets compiled again with testing enabled, for `@testable import`, with every resource bundle
-it reads at the bundle's top; and `<Target>.result`, which a `TestBundleRunner` publishes: `SparkyKitTests.xctest: 1375 tests passed.`, or the run's
-failure. The run is a node like any other: confined, in UTC and `en_US`, and run again only when the bundle or the data it reads changes, its result
-cached. Only the converted package's tests are built, never a dependency's, and only in a build for macOS, where `xctest` runs them. Tests that read
-data outside their resources name the folders with `testData`, each laid in the run's working folder under the name before the `=`:
+it reads at the bundle's top; and `<Target>.result`, which a `TestBundleRunner` publishes: `ModelsTests.xctest: 412 tests passed.`, or the run's
+failure. The run is a node like any other: confined, in UTC and `en_US` — Foundation's locale fixed by a library Semel builds and inserts into
+`xctest` (`libSemelTestConditions.dylib`), launched through `semel-confine` — with Swift's hashing unseeded, and run again only when the bundle
+or the data it reads changes, its result cached. Only the converted package's tests are built, never a dependency's, and only in a build for
+macOS, where `xctest` runs them. Tests that read data outside their resources name the folders with `testData`, each laid in the run's working
+folder under the name before the `=`:
 
 ```
-// SparkyKit/semel.fmla: SparkyKit's tests read testdata/ beside the package through #filePath
-func package(p) = SwiftFormulaConverter(path: p, root: <.>, tests: 'true', testData: 'testdata=input:/SparkyKit/testdata').formula
+// Models/semel.fmla: the tests read fixtures/ beside the package through #filePath
+func package(p) = SwiftFormulaConverter(path: p, root: <.>, tests: 'true', testData: 'fixtures=input:/Models/fixtures').formula
 include package(p: <.>)
 ```
 
-A folder is written as its path in the input file system, or relative to the build root (`testData: 'testdata=testdata'`); several are
+A folder is written as its path in the input file system, or relative to the build root (`testData: 'fixtures=fixtures'`); several are
 comma-separated. `semel-swift prepare` writes the runner's settings, and the string catalog compiler's, for a tree whose root package has test
 targets; the formula it writes builds no tests until `tests: 'true'` is added.
+
+#### Which tests are a node
+
+A test belongs in the graph only when its result is a function of its inputs; one that reads the clock, a random number or the machine's
+state does not, and runs outside it, in whatever runs tests for the project. Semel decides which test classes are which by reading their code,
+not by trusting an annotation. With `testCallList` naming a list the project keeps, each test module and the package's targets it reaches are
+indexed while they compile, and a `TestCallWalker` walks every call each test class makes, through every module the bundle links, to the calls
+that leave the project's code. The list says what each of those is, one line per symbol or prefix, the most specific line winning:
+
+```
+# Models/semel.test-calls: <class> <pattern>  # why
+pure      Foundation.*                  # values in, values out
+sandboxed Foundation.Data.write(to:options:)  # the sandbox confines it
+clock     Foundation.Date.init()        # admitted while shifted-clock runs agree
+ambient   Foundation.UUID.init()        # random: the class stays outside the graph
+ambient   usr:c:objc(cs)NSUserDefaults*  # an Objective-C class by its USR prefix
+```
+
+```
+func package(p) = SwiftFormulaConverter(path: p, root: <.>, tests: 'true', testCallList: 'input:/Models/semel.test-calls').formula
+```
+
+A class reaching nothing worse than `clock` is admitted, and the runner runs the admitted classes in one `xctest` run: `ModelsTests.xctest: 287
+tests passed, in 38 of 54 classes.` A call no line matches counts as `ambient`. `<Target>.calls` is the walk's report: each class's verdict,
+the call path that decided it, and the calls the list does not yet classify, as lines to paste into it. The walk is a node too, so it runs
+again only when the code or the list changes. What it cannot see: a call from the SDK back into the project's code (an encoder calling
+`Codable` conformances), and C or Objective-C code, which is not indexed.
 
 ### Products that are folders
 
@@ -364,6 +397,29 @@ include XcodeProjectConverter(path: <IceCubesApp.xcodeproj>, root: <.>, configur
 ```
 
 A target's sources are its synchronized folders or the files its sources phase lists; Swift is compiled as one module, and Objective-C, C and C++ through clang a file at a time, each finding headers the way Xcode's header map finds them — every header the project references, by name and as `<Product/Header.h>` — with `GCC_PREFIX_HEADER` forced in, the Swift's `SWIFT_OBJC_INTERFACE_HEADER_NAME` beside them, `HEADER_SEARCH_PATHS`, `USER_HEADER_SEARCH_PATHS` (a `/**` entry recursive) and `FRAMEWORK_SEARCH_PATHS` read as folders of the project, and a file's own `COMPILER_FLAGS` after the target's. The frameworks phase's SDK frameworks and libraries are linked by name, a framework or library in the project's tree as the files it is, and a framework target of a referenced project (`PBXReferenceProxy`) is built from that project — its `MODULEMAP_FILE`, `SWIFT_INCLUDE_PATHS`, install name and versions read — and embedded as a versioned framework where a copy-files phase puts it. A lexer description (`.l`) in a sources phase is run through `lex` and its scanner compiled with the target's sources, a Core Data model compiled by `momc` into the bundle's resources, and a command-line tool of the project that a Mac app's copy-files phase copies is built, signed by itself and copied there. The asset catalogs are compiled with `ASSETCATALOG_COMPILER_APPICON_NAME`, `…_GLOBAL_ACCENT_COLOR_NAME` and `…_WIDGET_BACKGROUND_COLOR_NAME`, which actool names in the plist, and a generated plist takes every `INFOPLIST_KEY_*` setting that is not empty, `…_iPad` and `…_iPhone` as their `~ipad` and `~iphone` keys. FUTURE.md's B-77 lists what each roster project asked for and what is still not read.
+
+### Rust crates in a Swift package
+
+A package whose binary target is a Rust crate's library — an `.xcframework` a script builds with cargo — can have Semel build the crate
+instead. A `semel.rust` beside its `Package.swift` says which target, where the crate is, which of its files are sources, and, for a crate
+with UniFFI bindings, the binary that generates them and where the generated Swift belongs:
+
+```
+binaryTarget=chat_coreFFI
+crate=rust
+sources=Cargo.toml,Cargo.lock,uniffi.toml,uniffi-bindgen.rs,src/
+library=chat_core
+bindgen=uniffi-bindgen
+bindgenFeatures=bindgen
+swiftBindings=Sources/ChatCore/Generated
+```
+
+`semel-swift prepare` vendors every crate's dependencies with `cargo vendor --locked` into `Dependencies/Cargo` and locks the folder as it
+locks a Swift package. The converter puts a `CargoLibrary` where the binary target's slice would be: cargo, offline and pinned to the lock, builds
+the static library for the Rust target of the platform's triple (`aarch64-apple-ios-sim` for an arm64 simulator), and rustc records the sandbox as
+`/semel`, so two runs write the same bytes. With `bindgen`, a `UniffiBindgen` runs the crate's own binary on the Mac over the library and
+publishes the Swift, which the target holding `swiftBindings` compiles in place of the checked-in copy, and the header and module map the
+library carries. Needs a Rust toolchain (`rustup`) with the Apple targets the builds name.
 
 ### Dependencies
 
@@ -461,6 +517,8 @@ semel-cache/     semel-cache — the shared cache: entries and objects under a h
                              answers in batches), the handlers, semel.cache.config, and the
                              serve, status and purge commands
 machine-file/    SemelMachineFile: the one writer of semel.machine.config, for both tools
+test-conditions/ libSemelTestConditions.dylib — inserted into xctest, fixes Foundation's
+                 locale for a test run
 ```
 
 The packages they link:
@@ -508,6 +566,8 @@ SemelNodeKit/    Node-authoring API — no dependency on the engine
   ToolDiscovery        The tools each toolchain declares, registered under the version found
   ToolRunner           Runs a tool in an isolated sandbox
   ToolSandbox          What a tool is allowed to know about the directory it runs in
+  semel-confine        The launcher a confined tool runs under, which keeps the inserted
+                       libraries a sandbox profile would strip
   ErrorDocument        What a failing node publishes: the diagnostic, what it belongs to and
                        the remedy, as values a client renders; ErrorCondition, every engine
                        condition a report shows
@@ -523,6 +583,12 @@ SemelSwift/      Swift toolchain node types
   SwiftLinker            Links object files into an executable or library
   SwiftPackageReader     Reads Package.swift manifests
   SwiftFormulaConverter  Turns a package manifest into a formula
+  SwiftCallGraph         A module's definitions and calls, read from the index a compile writes
+  TestCallWalker         Walks each test class's calls against the project's list; which
+                         classes may run as a node, and why the others may not
+SemelRust/       Rust toolchain node types
+  CargoLibrary           cargo, offline from the vendored crates → a crate's static library
+  UniffiBindgen          A crate's UniFFI bindgen → the Swift, the header and the module map
 SemelClang/      Clang toolchain node types
   ClangCompiler          Compiles .c/.cpp → .o
   ClangLinker            Links Clang object files
@@ -536,6 +602,7 @@ SemelApple/      Apple platform node types — what an app bundle needs beyond c
   InfoPlistBuilder       Merges base, partial plists and keys; resolves $(VAR)
   CoreDataModelCompiler  momc over an .xcdatamodel(d) → .mom or .momd (a tree)
   XcodeProjectConverter  Turns an .xcodeproj and its xcconfig into a formula for the app and its extensions
+  TestBundleRunner       Runs a test bundle with xctest, confined, in a fixed time zone and locale
 SemelExamples/   Nodes that exist to be read
   LineCounter            One `name: count` line per input wire — the tutorial's reference copy
 SemelDatabaseModels/        GRDB schema models (NodeRecord, Wire, OutputPort, …)
