@@ -94,7 +94,8 @@ CONDITIONS=(
 # The services a run may look up, as ToolSandbox.allowedServices lists them; every other
 # lookup is denied, as the node denies it.
 SERVICES=""
-for service in com.apple.audio.AudioComponentRegistrar com.apple.backupd.sandbox.xpc com.apple.bsd.dirhelper \
+for service in com.apple.audio.AudioComponentRegistrar com.apple.backupd com.apple.backupd-helper \
+               com.apple.backupd.sandbox.xpc com.apple.backupd.session.xpc com.apple.backupd.xpc com.apple.bsd.dirhelper \
                com.apple.coremedia.videodecoder com.apple.coremedia.videoencoder com.apple.trustd.agent; do
     SERVICES="$SERVICES (global-name \"$service\")"
 done

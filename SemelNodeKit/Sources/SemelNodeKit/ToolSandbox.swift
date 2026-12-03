@@ -89,7 +89,14 @@ public enum ToolSandbox {
     /// so the walk's shipped list counts it as reading the clock (the owner, 2026-12-03).
     public static let allowedServices = [
         "com.apple.audio.AudioComponentRegistrar",  // the audio codecs installed: AAC encoding
-        "com.apple.backupd.sandbox.xpc",            // excluding a file from backups
+        // Excluding a file from backups: the endpoint differs between macOS releases (26
+        // takes another than 27), so the daemon's own endpoints, but not its status ones,
+        // which tell the machine's Time Machine state.
+        "com.apple.backupd",
+        "com.apple.backupd-helper",
+        "com.apple.backupd.sandbox.xpc",
+        "com.apple.backupd.session.xpc",
+        "com.apple.backupd.xpc",
         "com.apple.bsd.dirhelper",                  // the user's temporary and cache folders
         "com.apple.coremedia.videodecoder",         // reading a video's frames
         "com.apple.coremedia.videoencoder",         // writing a video
