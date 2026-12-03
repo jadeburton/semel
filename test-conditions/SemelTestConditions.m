@@ -14,6 +14,12 @@
 //  times a few milliseconds apart, and a test whose result shows them differs; that is
 //  left to the verifier.
 //
+//  A file's times are the kernel's, set from the real clock, so they are moved by the same
+//  distance where they cross into the process: added where they are read (the stat family,
+//  getattrlist, getattrlistbulk), taken off where a program sets them (utimes and the like,
+//  setattrlist). A file written during a run then reads as written at the run's time, and
+//  `prune(olderThan: Date() - 60)` keeps it (the owner, 2026-12-03).
+//
 //  The locale is here because nothing outside the process sets it: Locale.current is read
 //  from the user's preferences (AppleLocale, with its region), not from LANG or LC_ALL,
 //  `xctest` refuses the `-AppleLocale` argument that would set it, and a preferences home
@@ -44,7 +50,9 @@
 #import <CommonCrypto/CommonRandom.h>
 #import <Foundation/Foundation.h>
 #import <Security/SecRandom.h>
-#include <dispatch/dispatch.h>
+#include <fcntl.h>
+#include <sys/attr.h>
+#include <sys/stat.h>
 #include <errno.h>
 #include <os/lock.h>
 #include <sys/random.h>
@@ -66,18 +74,26 @@ enum { nanosecondsPerSecond = 1000000000, microsecondsPerSecond = 1000000, nanos
 
 /// What is added to the real wall clock, in nanoseconds: with SEMEL_CLOCK_START, the
 /// distance from the real time of the first read to that start, so the clock reads the
-/// start then and runs on from it; then SEMEL_CLOCK_SHIFT. Taken once per process.
+/// start then and runs on from it; then SEMEL_CLOCK_SHIFT. Taken once per process, under
+/// an unfair lock rather than dispatch_once: the C library stats files while the process
+/// starts, before libdispatch can run anything.
+static os_unfair_lock clockLock = OS_UNFAIR_LOCK_INIT;
+
 static int64_t clockOffset(void) {
-    static dispatch_once_t once;
+    static int taken;
     static int64_t offset;
-    dispatch_once(&once, ^{
+    os_unfair_lock_lock(&clockLock);
+    if (!taken) {
         const char *start = getenv("SEMEL_CLOCK_START");
         int64_t realNow = (int64_t)clock_gettime_nsec_np(CLOCK_REALTIME);
         int64_t fromStart = (start != NULL && *start != '\0')
             ? strtoll(start, NULL, 10) * nanosecondsPerSecond - realNow : 0;
         offset = fromStart + shiftSeconds() * nanosecondsPerSecond;
-    });
-    return offset;
+        taken = 1;
+    }
+    int64_t answer = offset;
+    os_unfair_lock_unlock(&clockLock);
+    return answer;
 }
 
 /// The wall clock as the run sees it, in nanoseconds since 1970.
@@ -146,6 +162,262 @@ static time_t shifted_time(time_t *output) {
         *output = now;
     }
     return now;
+}
+
+// MARK: - File times
+
+static void moveTimespec(struct timespec *time, int64_t offset) {
+    int64_t nanoseconds = (int64_t)time->tv_sec * nanosecondsPerSecond + time->tv_nsec + offset;
+    int64_t seconds = nanoseconds / nanosecondsPerSecond;
+    int64_t remainder = nanoseconds % nanosecondsPerSecond;
+    if (remainder < 0) {
+        remainder += nanosecondsPerSecond;
+        seconds -= 1;
+    }
+    time->tv_sec = (time_t)seconds;
+    time->tv_nsec = (long)remainder;
+}
+
+static void moveTimeval(struct timeval *time, int64_t offset) {
+    struct timespec spec = { time->tv_sec, (long)time->tv_usec * nanosecondsPerMicrosecond };
+    moveTimespec(&spec, offset);
+    time->tv_sec = spec.tv_sec;
+    time->tv_usec = (suseconds_t)(spec.tv_nsec / nanosecondsPerMicrosecond);
+}
+
+static void moveStat(struct stat *status) {
+    int64_t offset = clockOffset();
+    if (offset == 0 || status == NULL) {
+        return;
+    }
+    moveTimespec(&status->st_atimespec, offset);
+    moveTimespec(&status->st_mtimespec, offset);
+    moveTimespec(&status->st_ctimespec, offset);
+    moveTimespec(&status->st_birthtimespec, offset);
+}
+
+static int moved_stat(const char *path, struct stat *status) {
+    int result = stat(path, status);
+    if (result == 0) {
+        moveStat(status);
+    }
+    return result;
+}
+
+static int moved_lstat(const char *path, struct stat *status) {
+    int result = lstat(path, status);
+    if (result == 0) {
+        moveStat(status);
+    }
+    return result;
+}
+
+static int moved_fstat(int descriptor, struct stat *status) {
+    int result = fstat(descriptor, status);
+    if (result == 0) {
+        moveStat(status);
+    }
+    return result;
+}
+
+static int moved_fstatat(int folder, const char *path, struct stat *status, int flags) {
+    int result = fstatat(folder, path, status, flags);
+    if (result == 0) {
+        moveStat(status);
+    }
+    return result;
+}
+
+/// The size of each common attribute in a packed attribute buffer, in bit order from
+/// ATTR_CMN_NAME (getattrlist(2)): 0 for one with no fixed size of its own here.
+static const uint32_t commonAttributeSizes[32] = {
+    8, 4, 8, 4, 4, 8, 8, 8, 4,           // name, devid, fsid, objtype, objtag, objid, objpermanentid, parobjid, script
+    16, 16, 16, 16, 16,                  // crtime, modtime, chgtime, acctime, bkuptime
+    32, 4, 4, 4, 4, 4, 4, 4,             // fndrinfo, ownerid, grpid, accessmask, flags, gen_count, document_id, useraccess
+    8, 16, 16, 8, 8, 8,                  // extended_security, uuid, grpuuid, fileid, parentid, fullpath
+    16, 4, 4, 0,                         // addedtime, error, data_protect_flags, returned_attrs (read first)
+};
+
+static int isCommonTime(uint32_t bit) {
+    return bit == ATTR_CMN_CRTIME || bit == ATTR_CMN_MODTIME || bit == ATTR_CMN_CHGTIME
+        || bit == ATTR_CMN_ACCTIME || bit == ATTR_CMN_BKUPTIME || bit == ATTR_CMN_ADDEDTIME;
+}
+
+/// Moves the common times in one packed entry: `attributes` points just past its length
+/// word, and `limit` is its end. With ATTR_CMN_RETURNED_ATTRS asked for, the attributes
+/// packed are those returned, unless FSOPT_PACK_INVAL_ATTRS packs every one asked for.
+static void moveAttributeTimes(const struct attrlist *asked, uint8_t *attributes, uint8_t *limit,
+                               uint64_t options, int64_t offset) {
+    attrgroup_t present = asked->commonattr;
+    uint8_t *cursor = attributes;
+    if (asked->commonattr & ATTR_CMN_RETURNED_ATTRS) {
+        if (cursor + sizeof(attribute_set_t) > limit) {
+            return;
+        }
+        attribute_set_t returned;
+        memcpy(&returned, cursor, sizeof(returned));
+        cursor += sizeof(attribute_set_t);
+        if (!(options & FSOPT_PACK_INVAL_ATTRS)) {
+            present = returned.commonattr & asked->commonattr;
+        }
+    }
+    for (uint32_t index = 0; index < 31; index++) {
+        uint32_t bit = 1u << index;
+        if (!(present & bit)) {
+            continue;
+        }
+        uint32_t size = commonAttributeSizes[index];
+        if (cursor + size > limit) {
+            return;
+        }
+        if (isCommonTime(bit)) {
+            struct timespec time;
+            memcpy(&time, cursor, sizeof(time));
+            moveTimespec(&time, offset);
+            memcpy(cursor, &time, sizeof(time));
+        }
+        cursor += size;
+    }
+}
+
+static void moveAttributeBuffer(const struct attrlist *asked, void *buffer, size_t size, uint64_t options, int64_t sign) {
+    int64_t offset = clockOffset() * sign;
+    if (offset == 0 || asked == NULL || buffer == NULL || size < sizeof(uint32_t)) {
+        return;
+    }
+    uint32_t length;
+    memcpy(&length, buffer, sizeof(length));
+    uint8_t *limit = (uint8_t *)buffer + (length < size ? length : size);
+    moveAttributeTimes(asked, (uint8_t *)buffer + sizeof(uint32_t), limit, options, offset);
+}
+
+/// A set call's buffer has no length word: its attributes start at once, in the order asked.
+static void moveSettableTimes(const struct attrlist *asked, void *buffer, size_t size) {
+    int64_t offset = clockOffset();
+    if (offset == 0 || asked == NULL || buffer == NULL) {
+        return;
+    }
+    struct attrlist withoutReturned = *asked;
+    withoutReturned.commonattr &= ~ATTR_CMN_RETURNED_ATTRS;
+    moveAttributeTimes(&withoutReturned, buffer, (uint8_t *)buffer + size, 0, -offset);
+}
+
+static int moved_getattrlist(const char *path, struct attrlist *asked, void *buffer, size_t size, unsigned int options) {
+    int result = getattrlist(path, asked, buffer, size, options);
+    if (result == 0) {
+        moveAttributeBuffer(asked, buffer, size, options, 1);
+    }
+    return result;
+}
+
+static int moved_fgetattrlist(int descriptor, struct attrlist *asked, void *buffer, size_t size, unsigned int options) {
+    int result = fgetattrlist(descriptor, asked, buffer, size, options);
+    if (result == 0) {
+        moveAttributeBuffer(asked, buffer, size, options, 1);
+    }
+    return result;
+}
+
+static int moved_getattrlistat(int folder, const char *path, struct attrlist *asked, void *buffer, size_t size,
+                               unsigned long options) {
+    int result = getattrlistat(folder, path, asked, buffer, size, options);
+    if (result == 0) {
+        moveAttributeBuffer(asked, buffer, size, options, 1);
+    }
+    return result;
+}
+
+/// Each entry of a bulk read is a length and that entry's attributes, its returned set first.
+static int moved_getattrlistbulk(int folder, struct attrlist *asked, void *buffer, size_t size, uint64_t options) {
+    int count = getattrlistbulk(folder, asked, buffer, size, options);
+    int64_t offset = clockOffset();
+    if (count <= 0 || offset == 0) {
+        return count;
+    }
+    uint8_t *entry = buffer;
+    uint8_t *end = (uint8_t *)buffer + size;
+    for (int index = 0; index < count && entry + sizeof(uint32_t) <= end; index++) {
+        uint32_t length;
+        memcpy(&length, entry, sizeof(length));
+        if (length < sizeof(uint32_t) || entry + length > end) {
+            break;
+        }
+        moveAttributeTimes(asked, entry + sizeof(uint32_t), entry + length, options, offset);
+        entry += length;
+    }
+    return count;
+}
+
+/// A program sets a time it read, or one from the run's clock: the distance comes off, so
+/// the kernel keeps real times and every read moves them alike.
+static int moved_setattrlist(const char *path, struct attrlist *asked, void *buffer, size_t size, unsigned int options) {
+    moveSettableTimes(asked, buffer, size);
+    return setattrlist(path, asked, buffer, size, options);
+}
+
+static int moved_fsetattrlist(int descriptor, struct attrlist *asked, void *buffer, size_t size, unsigned int options) {
+    moveSettableTimes(asked, buffer, size);
+    return fsetattrlist(descriptor, asked, buffer, size, options);
+}
+
+static int moved_setattrlistat(int folder, const char *path, struct attrlist *asked, void *buffer, size_t size,
+                               uint32_t options) {
+    moveSettableTimes(asked, buffer, size);
+    return setattrlistat(folder, path, asked, buffer, size, options);
+}
+
+/// The times a set call carries, as at most `count` timevals, from the run's clock to the
+/// real one; a NULL list means now, which the kernel takes from the real clock itself.
+static const struct timeval *realTimevals(const struct timeval *given, struct timeval *real, int count) {
+    int64_t offset = clockOffset();
+    if (given == NULL || offset == 0) {
+        return given;
+    }
+    for (int index = 0; index < count; index++) {
+        real[index] = given[index];
+        moveTimeval(&real[index], -offset);
+    }
+    return real;
+}
+
+/// As realTimevals, leaving UTIME_NOW and UTIME_OMIT as they are.
+static const struct timespec *realTimespecs(const struct timespec *given, struct timespec *real) {
+    int64_t offset = clockOffset();
+    if (given == NULL || offset == 0) {
+        return given;
+    }
+    for (int index = 0; index < 2; index++) {
+        real[index] = given[index];
+        if (real[index].tv_nsec != UTIME_NOW && real[index].tv_nsec != UTIME_OMIT) {
+            moveTimespec(&real[index], -offset);
+        }
+    }
+    return real;
+}
+
+static int moved_utimes(const char *path, const struct timeval times[2]) {
+    struct timeval real[2];
+    return utimes(path, realTimevals(times, real, 2));
+}
+
+static int moved_lutimes(const char *path, const struct timeval times[2]) {
+    struct timeval real[2];
+    return lutimes(path, realTimevals(times, real, 2));
+}
+
+static int moved_futimes(int descriptor, const struct timeval times[2]) {
+    struct timeval real[2];
+    return futimes(descriptor, realTimevals(times, real, 2));
+}
+
+static int moved_utimensat(int folder, const char *path, const struct timespec times[2], int flags) {
+    struct timespec real[2];
+    return utimensat(folder, path, realTimespecs(times, real), flags);
+}
+
+static int moved_futimens(int descriptor, const struct timespec times[2]) {
+    struct timespec real[2];
+    return futimens(descriptor, realTimespecs(times, real));
 }
 
 // MARK: - Random bytes
@@ -321,3 +593,19 @@ INTERPOSE(seeded_uuid_generate, uuid_generate)
 INTERPOSE(seeded_SecRandomCopyBytes, SecRandomCopyBytes)
 INTERPOSE(seeded_CCRandomGenerateBytes, CCRandomGenerateBytes)
 INTERPOSE(seeded_ccrng, ccrng)
+INTERPOSE(moved_stat, stat)
+INTERPOSE(moved_lstat, lstat)
+INTERPOSE(moved_fstat, fstat)
+INTERPOSE(moved_fstatat, fstatat)
+INTERPOSE(moved_getattrlist, getattrlist)
+INTERPOSE(moved_fgetattrlist, fgetattrlist)
+INTERPOSE(moved_getattrlistat, getattrlistat)
+INTERPOSE(moved_getattrlistbulk, getattrlistbulk)
+INTERPOSE(moved_setattrlist, setattrlist)
+INTERPOSE(moved_fsetattrlist, fsetattrlist)
+INTERPOSE(moved_setattrlistat, setattrlistat)
+INTERPOSE(moved_utimes, utimes)
+INTERPOSE(moved_lutimes, lutimes)
+INTERPOSE(moved_futimes, futimes)
+INTERPOSE(moved_utimensat, utimensat)
+INTERPOSE(moved_futimens, futimens)

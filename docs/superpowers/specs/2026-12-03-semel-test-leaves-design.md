@@ -52,6 +52,7 @@ function of the inputs by construction rather than by a verdict about the code.
 | Source | Leaf | Held by | Today |
 |---|---|---|---|
 | Wall clock | `clock_gettime`, `gettimeofday`, `time` | `SemelTestConditions`: starts at `SEMEL_CLOCK_START` and runs on (decision 1) | Held: 2026-01-01T00:00:00Z in every run, every route in `TestConditionsClockTests`; the verifier shifts it from there |
+| File times | the stat family, `getattrlist(bulk)`, `utimes` and `setattrlist` families | `SemelTestConditions`: moved by the clock's distance, read and set (the owner, 2026-12-03) | Held: a file written in a run reads as written at the run's time (`TestConditionsClockTests`) |
 | Locale | the argument domain | `SemelTestConditions` | Fixed: `en_US` |
 | Time zone | `TZ` | the runner's environment | Fixed: UTC |
 | Randomness | `getentropy`, `arc4random*`, `uuid_generate*`, `SecRandomCopyBytes`, `CCRandomGenerateBytes`, corecrypto's `ccrng` | `SemelTestConditions`: one generator seeded from `SEMEL_RANDOM_SEED` | Held: every route in `TestConditionsRandomTests`, CryptoKit's keys and nonces through `ccrng` |
