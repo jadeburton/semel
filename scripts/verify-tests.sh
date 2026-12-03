@@ -91,6 +91,14 @@ CONDITIONS=(
     "user-locale|0|UTC|-"
 )
 
+# The services a run may look up, as ToolSandbox.allowedServices lists them; every other
+# lookup is denied, as the node denies it.
+SERVICES=""
+for service in com.apple.audio.AudioComponentRegistrar com.apple.backupd.sandbox.xpc com.apple.bsd.dirhelper \
+               com.apple.coremedia.videodecoder com.apple.coremedia.videoencoder com.apple.trustd.agent; do
+    SERVICES="$SERVICES (global-name \"$service\")"
+done
+
 # Each condition gets a working folder with the data laid in it, a profile confining writes
 # to that folder, and a command line; the runs then go in parallel.
 SELECTION=()
@@ -109,6 +117,8 @@ for condition in "${CONDITIONS[@]}"; do
 (version 1)
 (allow default)
 (deny network*)
+(deny mach-lookup)
+(allow mach-lookup $SERVICES)
 (deny file-write*)
 (allow file-write* (subpath "$folder") (subpath "$USER_TEMP") (subpath "$USER_CACHE")
                    (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/fd/"))

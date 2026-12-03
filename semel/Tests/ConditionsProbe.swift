@@ -27,15 +27,31 @@ struct ConditionsProbe {
     }
 
     /// What the probe printed, by name, run with the library and `conditions`; a condition
-    /// whose value is nil is left out of the environment altogether.
-    func values(_ conditions: [String: String?]) throws -> [String: String] {
+    /// whose value is nil is left out of the environment altogether. Confined, it runs as a
+    /// test bundle's run does: under Semel's launcher and `ToolSandbox.confinementProfile`,
+    /// writing only in `folder`.
+    func values(_ conditions: [String: String?], confined: Bool = false) throws -> [String: String] {
         var environment = ProcessInfo.processInfo.environment
         environment["DYLD_INSERT_LIBRARIES"] = try ShippedBinary.testConditionsLibrary.requirePath()
         environment["SEMEL_LOCALE"] = "-"
         for (name, value) in conditions {
             environment[name] = value
         }
-        let output = try Self.run(program.path, [], environment: environment, in: folder)
+        let output: String
+        if confined {
+            let userFolders = ToolSandbox.userWritableFolders
+            let sandbox = (realpath(folder.path, nil).map { pointer in
+                defer { free(pointer) }
+                return String(cString: pointer)
+            }) ?? folder.path
+            output = try Self.run(try ShippedBinary.confiningLauncher.requirePath(),
+                                  ["-t", "300", "-p", ToolSandbox.confinementProfile, "-D", "SANDBOX=\(sandbox)",
+                                   "-D", "USER_TEMP=\(userFolders.temporary)", "-D", "USER_CACHE=\(userFolders.cache)",
+                                   program.path],
+                                  environment: environment, in: folder)
+        } else {
+            output = try Self.run(program.path, [], environment: environment, in: folder)
+        }
         XCTAssertTrue(output.contains("semel-test-conditions: active"), "the library was not inserted:\n\(output)")
         var values: [String: String] = [:]
         for line in output.split(separator: "\n") {

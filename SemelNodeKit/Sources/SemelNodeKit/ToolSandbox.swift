@@ -63,14 +63,38 @@ public enum ToolSandbox {
     /// files there whatever `TMPDIR` says, and AVFoundation's writers and every test that
     /// makes a scratch file go through it. A tool could leave a file there under a name it
     /// reads on its next run; running it twice and comparing is what finds that.
+    ///
+    /// No system service may be looked up but `allowedServices`: a daemon answers from
+    /// state the run does not declare, and keeps what the run tells it. The preferences
+    /// daemon is the plain case: it writes a `UserDefaults` suite into the user's own
+    /// Library, outside every sandbox, and the next run reads it back. Denied, a suite lives
+    /// in the process's memory and goes with it (the owner, 2026-12-03; design note
+    /// 2026-12-03-semel-test-leaves-design.md).
     public static let confinementProfile = """
         (version 1)
         (allow default)
         (deny network*)
+        (deny mach-lookup)
+        (allow mach-lookup \(allowedServices.map { "(global-name \"\($0)\")" }.joined(separator: " ")))
         (deny file-write*)
         (allow file-write* (subpath (param "SANDBOX")) (subpath (param "USER_TEMP")) (subpath (param "USER_CACHE"))
                            (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/fd/"))
         """
+
+    /// The services a confined tool may still look up: those whose answers depend only on
+    /// the system and the hardware, which the machine is keyed by, and without which a
+    /// package's own media and file code fails (one app's package, 2026-12-03: eight tests
+    /// of 1,375). Each is checked to still work by SemelCLITests' ConfinedServicesTests. A
+    /// direct trust evaluation (`SecTrust*`) reaches `trustd`, which reads the real clock,
+    /// so the walk's shipped list counts it as reading the clock (the owner, 2026-12-03).
+    public static let allowedServices = [
+        "com.apple.audio.AudioComponentRegistrar",  // the audio codecs installed: AAC encoding
+        "com.apple.backupd.sandbox.xpc",            // excluding a file from backups
+        "com.apple.bsd.dirhelper",                  // the user's temporary and cache folders
+        "com.apple.coremedia.videodecoder",         // reading a video's frames
+        "com.apple.coremedia.videoencoder",         // writing a video
+        "com.apple.trustd.agent",                   // the code-signing checks media frameworks make
+    ]
 
     /// The user's temporary and cache folders, by their real paths, as `confstr` names
     /// them: the two a confined tool may also write in. Real by `realpath`, which keeps
