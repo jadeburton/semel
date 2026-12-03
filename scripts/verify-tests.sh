@@ -17,7 +17,7 @@
 # never taken for a shifted one).
 #
 # --data name=folder lays folder at name in each run's working folder, as the node lays its
-# data inputs: `--data testdata=~/sparky/testdata`.
+# data inputs: `--data testdata=~/app/testdata`.
 
 set -euo pipefail
 

@@ -35,7 +35,7 @@ public struct TestClassVerdicts: PolySerializable, Equatable {
     }
 
     public struct ClassVerdict: Codable, Equatable {
-        /// As `xctest -XCTest` wants it: `SparkyKitTests.AppLockTests`.
+        /// As `xctest -XCTest` wants it: `ModelsTests.AppLockTests`.
         public let testClass: String
         public let verdict: Verdict
         /// Qualified names from a test method to the symbol that decided the verdict, the

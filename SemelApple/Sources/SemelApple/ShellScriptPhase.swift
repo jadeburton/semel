@@ -8,7 +8,7 @@
 // script added to the bundle or changed in it, which the bundle takes in.
 //
 // What a script reads is what the converter wires: the paths its phase declares, and
-// every `${SRCROOT}/…` path its text names — Sparky's copy of a gitignored
+// every `${SRCROOT}/…` path its text names — an app's copy of a gitignored
 // `GoogleService-Info.plist`, which a script tests for with `[ -f … ]`. A file not there
 // is not laid, so the test reads as it would on a checkout without it. A script that
 // reaches anywhere else — Xcode's folders, the network — finds nothing there.

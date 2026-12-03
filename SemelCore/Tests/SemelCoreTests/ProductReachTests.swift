@@ -268,7 +268,7 @@ final class ProductReachTests: SemelCoreTestCase {
                        "readme up to date; bin, the Res tree and the Other tree not")
     }
 
-    /// A tree with a value and no entries publishes no file — Sparky's `Frameworks/`, with
+    /// A tree with a value and no entries publishes no file — an app's `Frameworks/`, with
     /// every package linked statically — and is up to date, not waiting for files that
     /// will never come. One with no value is still not.
     func test_anEmptyTreeWithItsValueIsUpToDate() throws {

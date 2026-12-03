@@ -225,7 +225,7 @@ final class XcodeProjectTests: XCTestCase {
     }
 
     /// XcodeGen puts an xcconfig beside the project in a group no other group holds, with
-    /// the path of the folder it was generated in (Sparky's `sparky-merge-presence`, a
+    /// the path of the folder it was generated in (an app's `app-merge-presence`, a
     /// worktree). Xcode reads the file from the project's folder; so does the converter.
     func test_aGroupNoGroupHoldsAddsNothingToThePathsBelowIt() throws {
         let detached = Self.fixture.replacingOccurrences(
@@ -536,7 +536,7 @@ final class XcodeProjectTests: XCTestCase {
         XCTAssertEqual(try settings(xcconfig: ["App.xcconfig": "DEVELOPMENT_TEAM = TEAM\nCODE_SIGNING_ALLOWED = NO"])["AppIdentifierPrefix"], "")
     }
 
-    /// A setting's name may be built from another's value, as Sparky's xcconfig chooses
+    /// A setting's name may be built from another's value, as an app's xcconfig chooses
     /// its compilation condition by configuration: the inner reference is replaced first,
     /// and the name it completes after it, as Xcode does.
     func test_resolvesAReferenceWhoseNameIsBuiltFromAnother() throws {
@@ -1004,7 +1004,7 @@ extension XcodeProjectTests {
 
     /// The fixture with two run-script phases on the app: one before its sources, which
     /// generates them, and one after its resources, which copies a gitignored file into
-    /// the bundle when it is there, as Sparky's copies its Firebase configuration.
+    /// the bundle when it is there, as an app's copies its Firebase configuration.
     static var scriptFixture: String {
         fixture
             .replacingOccurrences(of: "buildPhases = ( BP1, BP2, BP3 );", with: "buildPhases = ( SP0, BP1, BP2, BP3, SP1 );")

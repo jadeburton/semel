@@ -298,7 +298,7 @@ struct SwiftFormulaConverter: Node {
     /// converted on its own: SwiftPM runs a root package's tests alone.
     static let testsProperty = "tests"
 
-    /// `testData: 'testdata=input:/SparkyKit/testdata'`: folders the tests read outside
+    /// `testData: 'testdata=input:/Models/testdata'`: folders the tests read outside
     /// their resources, each laid in the run's working folder under the name before the
     /// `=`, comma-separated. A test that finds its data through `#filePath` reads it at a
     /// path computed from where its source was compiled, which lands relative to the run's
@@ -306,7 +306,7 @@ struct SwiftFormulaConverter: Node {
     /// in the input file system is relative to the build root.
     static let testDataProperty = "testData"
 
-    /// `testCallList: 'input:/SparkyKit/semel.test-calls'`: the project's list of which
+    /// `testCallList: 'input:/Models/semel.test-calls'`: the project's list of which
     /// outside calls a test may make (the test-nodes design, section 1). With it, each test
     /// target's own modules are compiled for their call graphs too, a `TestCallWalker`
     /// decides which test classes may be a node, its report is the product
@@ -3695,7 +3695,7 @@ struct SwiftFormulaConverter: Node {
     /// `Bundle.module` accessor of the code in it looks (`Bundle(for:).bundleURL`).
     ///
     /// ISSUE: a binary target's dynamic framework is linked against and not embedded, so a
-    /// test bundle reaching one does not load; SparkyKit reaches none.
+    /// test bundle reaching one does not load; one app's package, Models, reaches none.
     private func testBundleFuncDefs(testTarget: SPMTarget,
                                     swiftTargets: [SPMTarget],
                                     clangTargets: [SPMTarget],

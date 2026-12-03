@@ -29,7 +29,7 @@ final class UniffiBindgenTests: SemelRustTestCase {
                              "toolDescriptor.platform=\(descriptor.platform)",
                              "toolDescriptor.architecture=\(descriptor.architecture)",
                              "rustcPath=/toolchain/bin/rustc",
-                             "library=chat_olm",
+                             "library=chat_core",
                              "bindgen=uniffi-bindgen",
                              "features=bindgen"].joined(separator: "\n")
         let node = try UniffiBindgen(thisNode: NodeRecord(id: 1, kind: UniffiBindgen.kind,
@@ -46,25 +46,25 @@ final class UniffiBindgenTests: SemelRustTestCase {
     /// features it needs; the Swift source is one port, and the header with the map renamed
     /// as a compile finds it the other.
     func test_runsTheCratesBindgenAndPublishesTheSourceAndTheModule() throws {
-        executor.producedTrees["bindings"] = ["chat_olm.swift": Array("import chat_olmFFI".utf8),
-                                              "chat_olmFFI.h": Array("void f(void);".utf8),
-                                              "chat_olmFFI.modulemap": Array("module chat_olmFFI {}".utf8)]
+        executor.producedTrees["bindings"] = ["chat_core.swift": Array("import chat_coreFFI".utf8),
+                                              "chat_coreFFI.h": Array("void f(void);".utf8),
+                                              "chat_coreFFI.modulemap": Array("module chat_coreFFI {}".utf8)]
 
         let output = try process()
 
         XCTAssertEqual(executor.lastArguments, ["run", "--bin", "uniffi-bindgen", "--release", "--locked", "--offline",
                                                 "--manifest-path", "Cargo.toml", "--features", "bindgen",
-                                                "--", "generate", "--library", "target/release/deps/libchat_olm.a",
+                                                "--", "generate", "--library", "target/release/deps/libchat_core.a",
                                                 "--language", "swift", "--out-dir", "bindings"])
-        XCTAssertEqual(try output.outputValues[UniffiBindgen.swift]?.expectValue().resolveAsString(), "import chat_olmFFI")
+        XCTAssertEqual(try output.outputValues[UniffiBindgen.swift]?.expectValue().resolveAsString(), "import chat_coreFFI")
         let headers: TreeManifest = try TypeRegistry.decodeAndCast(
             encodedJSON: try XCTUnwrap(output.outputValues[UniffiBindgen.headers]).expectValue().resolveAsString())
-        XCTAssertEqual(headers.entries.map(\.path), ["chat_olmFFI.h", "module.modulemap"])
+        XCTAssertEqual(headers.entries.map(\.path), ["chat_coreFFI.h", "module.modulemap"])
     }
 
     /// No Swift source written is said, not published as nothing.
     func test_noSourceWrittenIsAnError() throws {
-        executor.producedTrees["bindings"] = ["chat_olmFFI.h": Array("void f(void);".utf8)]
+        executor.producedTrees["bindings"] = ["chat_coreFFI.h": Array("void f(void);".utf8)]
 
         let output = try process()
 

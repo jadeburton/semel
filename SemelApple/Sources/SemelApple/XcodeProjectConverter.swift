@@ -90,7 +90,7 @@ public struct XcodeProjectConverter: Node {
     /// XcodeGen's group for an xcconfig beside the project; a reference whose name is
     /// built from another, `$(A_$(B))`, is resolved; and a simulator build of a target with
     /// a team links its entitlements into the executable, with the team's identifier
-    /// prefixes, as Xcode does (B-172, Sparky).
+    /// prefixes, as Xcode does (B-172, an app).
     /// 26: a device build (`iphoneos`) is one tree signed with the machine's certificate,
     /// each bundle embedding the provisioning profile prepare placed for it, with the
     /// entitlements naming the app and the team (B-172).

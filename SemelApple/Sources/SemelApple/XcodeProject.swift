@@ -95,7 +95,7 @@ struct XcodeProject {
 
     /// A run-script phase (B-172): its script, the shell it names, the paths it declares, and
     /// whether it runs once the bundle is assembled — after the sources and resources
-    /// phases, as Sparky's copy of its Firebase configuration does — or before them, where a
+    /// phases, as an app's copy of its Firebase configuration does — or before them, where a
     /// script generates sources, which no phase here runs.
     struct ScriptPhase: Equatable {
         let name: String
@@ -420,7 +420,7 @@ struct XcodeProject {
         /// A command-line tool: an executable with no bundle around it, which an app may
         /// copy beside its own executable (B-77 item 4).
         var isTool: Bool { productType == "com.apple.product-type.tool" }
-        /// A unit-test bundle, `SparkyTests.xctest`: loaded into its host application, which
+        /// A unit-test bundle, `AppTests.xctest`: loaded into its host application, which
         /// its `TEST_HOST` names, and run by XCTest (B-172).
         var isUnitTestBundle: Bool { productType == "com.apple.product-type.bundle.unit-test" }
 

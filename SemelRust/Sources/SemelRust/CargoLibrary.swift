@@ -4,7 +4,7 @@
 // A Rust crate's static library, built by cargo for the platform being built, and published
 // as an `.xcframework` slice is (B-172): the library on `libraries`, the headers it is
 // imported through on `headers`, no framework. So a Swift package's binary target whose
-// `.xcframework` is made from a crate — NearbyChat's `nearby_chat_olmFFI`, which its
+// `.xcframework` is made from a crate — a chat package's `chat_coreFFI`, which its
 // `scripts/build-apple.sh` makes with cargo, `lipo` and `xcodebuild -create-xcframework` —
 // is this node in its place, and whatever links or imports the target is wired as it would
 // be to the slice.

@@ -47,10 +47,10 @@ struct XcodeFormulaEmitter {
     /// `@testable import` reads, the package products that module was compiled against, and
     /// the executable it is linked against and loaded into (B-172).
     struct TestHost {
-        /// `compiler_Sparky`.
+        /// `compiler_App`.
         let compilerFunction: String
         let moduleName: String
-        /// `executable_Sparky().output`.
+        /// `executable_App().output`.
         let executable: String
         let packageProducts: [String]
     }
@@ -380,7 +380,7 @@ struct XcodeFormulaEmitter {
     /// the app may do — its Keychain groups, its App Groups — it reads from the
     /// executable's `__entitlements` section, which Xcode writes for every simulator build
     /// it signs "to run locally", with the team's prefix resolved and the
-    /// `application-identifier` beside the file's keys. Without them Sparky's first
+    /// `application-identifier` beside the file's keys. Without them an app's first
     /// Keychain read, in its own access group, fails and the app stops at launch.
     func simulatedEntitlements(identity: TargetIdentity, settings: XcodeBuildSettings,
                                targetName: String) throws -> String? {
@@ -407,7 +407,7 @@ struct XcodeFormulaEmitter {
     /// `sh` is bash.
     static let scriptShells: Set<String> = ["/bin/sh", "/bin/bash"]
 
-    /// The paths a script's text names below the project, `${SRCROOT}/Sparky/…`.
+    /// The paths a script's text names below the project, `${SRCROOT}/App/…`.
     static let projectPathPattern = #"\$[{(]?(SRCROOT|PROJECT_DIR|SOURCE_ROOT)[})]?/[^"'\s;|&<>]+"#
 
     /// The target's run-script phases that run on its assembled bundle, as nodes: each a

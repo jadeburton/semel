@@ -106,7 +106,7 @@ final class HeldTreeTests: SemelCoreTestCase {
 
     /// An engine started over a graph it did not build has looked up no names yet, and the
     /// roots are read in a read-only snapshot: a name made an ID inside it is written to
-    /// the symbol table, and the snapshot refused it — a restarted engine over Sparky's
+    /// the symbol table, and the snapshot refused it — a restarted engine over an app's
     /// graph stopped on `output` (B-172). The locks are read the same way.
     func test_theRootsAndLocksAreReadByAnEngineThatHasLookedUpNoNameYet() throws {
         try frameworkTree()

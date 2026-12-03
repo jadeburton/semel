@@ -39,26 +39,26 @@ final class PrepareCratesTests: XCTestCase {
     func test_findsACrateDeclaredByAPackageReachedThroughAPathDependency() throws {
         let app = try folder("app")
         let chat = try folder("chat")
-        try "binaryTarget=OlmFFI\ncrate=rust\nsources=Cargo.toml,src/\nlibrary=olm\n"
+        try "binaryTarget=chat_coreFFI\ncrate=rust\nsources=Cargo.toml,src/\nlibrary=chat_core\n"
             .write(to: chat.appendingPathComponent("semel.rust"), atomically: true, encoding: .utf8)
         let summaries = [PackageSummary(name: "App", folder: app, pathDependencies: [chat], platforms: [:])]
         let summarize: (URL) throws -> PackageSummary = { folder in
             PackageSummary(name: "Chat", folder: folder, pathDependencies: [], platforms: [:],
-                           binaryTargets: [.init(name: "OlmFFI", path: "Frameworks/OlmFFI.xcframework")])
+                           binaryTargets: [.init(name: "chat_coreFFI", path: "Frameworks/chat_coreFFI.xcframework")])
         }
 
         let crates = try Preparation.declaredCrates(reachedFrom: summaries, summarize: summarize)
 
         XCTAssertEqual(crates, [DeclaredCrate(package: chat.standardizedFileURL,
                                               manifest: chat.appendingPathComponent("rust/Cargo.toml").standardizedFileURL,
-                                              artifact: chat.appendingPathComponent("Frameworks/OlmFFI.xcframework").standardizedFileURL)])
+                                              artifact: chat.appendingPathComponent("Frameworks/chat_coreFFI.xcframework").standardizedFileURL)])
     }
 
     /// The placeholder and every folder made for it go again; an artifact that is there is
     /// left alone.
     func test_aPlaceholderStandsWhereNoArtifactIsAndGoesWithTheFoldersMadeForIt() throws {
         let chat = try folder("chat")
-        let missing = chat.appendingPathComponent("Frameworks/OlmFFI.xcframework")
+        let missing = chat.appendingPathComponent("Frameworks/chat_coreFFI.xcframework")
         let present = try folder("other/Present.xcframework")
         let crates = [DeclaredCrate(package: chat, manifest: chat, artifact: missing),
                       DeclaredCrate(package: chat, manifest: chat, artifact: present)]
