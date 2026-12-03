@@ -161,7 +161,7 @@ let package = Package(
         .target(
             name: "SemelTestConditions",
             path: "test-conditions",
-            linkerSettings: [.linkedFramework("Foundation")]
+            linkerSettings: [.linkedFramework("Foundation"), .linkedFramework("Security")]
         ),
         // The Swift conversion tool, outside the engine. `prepare` copies the roots'
         // resolved dependencies into `<folder>/Dependencies/<name>` so every file a build

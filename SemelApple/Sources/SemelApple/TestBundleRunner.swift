@@ -62,9 +62,13 @@ public struct TestBundleRunner: Node {
     /// test-conditions library, inserted into the run, replaces with `SEMEL_LOCALE`. And
     /// Swift's hashing unseeded, so a `Set` or a `Dictionary` is iterated in one order on
     /// every run: seeded per process, the order is an input nothing declares, and the test
-    /// walk counts iterating one as pure on the strength of this line.
+    /// walk counts iterating one as pure on the strength of this line. And one random seed:
+    /// the library replaces every generator a test reaches with one seeded from it, so
+    /// `UUID()`, `.random(in:)` and CryptoKit's keys give the same values in every run, and
+    /// a result that depends on them is still a function of the inputs, the seed among them
+    /// (the owner, 2026-12-03).
     static let environment = ["TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8", "SEMEL_LOCALE": "en_US",
-                              "SWIFT_DETERMINISTIC_HASHING": "1"]
+                              "SWIFT_DETERMINISTIC_HASHING": "1", "SEMEL_RANDOM_SEED": "1"]
 
     /// What the test-conditions library writes to stderr when it is in the process. macOS
     /// drops `DYLD_INSERT_LIBRARIES` without a word for a protected program and for one
@@ -74,7 +78,8 @@ public struct TestBundleRunner: Node {
 
     /// A run's locale is fixed by the test-conditions library (B-172).
     /// 3: Swift's hashing is unseeded, and a run may take only the classes a walk admits.
-    public static let implementationVersion = 3
+    /// 4: random bytes come from one seed.
+    public static let implementationVersion = 4
 
     public var thisNode: NodeRecord
 
