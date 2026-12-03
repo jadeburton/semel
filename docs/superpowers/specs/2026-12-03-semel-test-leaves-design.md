@@ -1,9 +1,10 @@
 # Tests in the graph: hold the leaves, not the frameworks (B-172)
 
-Status: design, for review before any code. Follows `2026-12-02-semel-test-nodes-design.md`
-and would replace one of its decisions: the list of what tests may call is kept by each
-project (the owner, 2026-12-02). The owner reopened that on 2026-12-03, and asked where
-the list belongs if every side effect ends in a call to the OS.
+Status: design, approved (the owner, 2026-12-03). Follows
+`2026-12-02-semel-test-nodes-design.md` and replaces one of its decisions: the list of
+what tests may call is kept by each project (the owner, 2026-12-02). The owner reopened
+that on 2026-12-03, and asked where the list belongs if every side effect ends in a call
+to the OS.
 
 ## Why the per-project list is the wrong level
 
@@ -93,19 +94,19 @@ names the test and the condition.
 With the leaves held, the classes kept out by `UUID()` in the package above become nodes
 with no change to the project.
 
-## Questions for the owner
+## Decisions (the owner, 2026-12-03)
 
 1. **A fixed clock: frozen, or a fixed start that runs?** Frozen makes `Date()` the same
    in every run, but a test that waits for the wall clock to pass a deadline never
    finishes. A fixed start keeps that working, but two runs read times a few milliseconds
-   apart, and a test that prints one differs. I'd take the fixed start, and leave the
-   millisecond cases to detection.
-2. **Is a result that depends on the seed a node?** I'd say yes: the seed is a declared
+   apart, and a test that prints one differs. **A fixed start**; the millisecond cases
+   are left to detection.
+2. **Is a result that depends on the seed a node?** **Yes**: the seed is a declared
    input, part of the key, so the result is a function of the inputs. The verifier's
    second seed then shows which tests depend on it, as information, not a failure.
 3. **The daemon set.** Denying every service may break code that only looks up a
-   constant (the system's font list, for example). I'd start with all denied, and allow
-   one only with a test that its answer is the same on every Mac that builds.
+   constant (the system's font list, for example). **All denied**; one is allowed only
+   with a test that its answer is the same on every Mac that builds.
 
 ## Order of work
 
