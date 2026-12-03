@@ -45,20 +45,25 @@ final class ConfinedServicesTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: preferences.path))
     }
 
-    /// Each allowed service answers a confined run as it answers one that is not: a video
-    /// is written and a frame read back, AAC audio is written, and a file is excluded from
-    /// backups. Compared with an unconfined run on the same machine rather than with fixed
-    /// answers: a machine without Time Machine, as a hosted CI image is, excludes nothing
-    /// either way.
-    func test_theAllowedServicesAnswerAsTheyDoUnconfined() throws {
+    /// Each allowed service answers a confined run as it does when every service may be
+    /// looked up: a video is written and a frame read back, AAC audio is written, and a file
+    /// is excluded from backups. Compared with the same confinement and every service
+    /// allowed, not with fixed answers or an unconfined run: macOS 26 lets no sandboxed
+    /// process exclude a file from backups, whatever it may look up (a probe on the hosted
+    /// image, 2026-12-03), while 27 does with `backupd`'s sandbox endpoint.
+    func test_theAllowedServicesAnswerAsWithEveryServiceAllowed() throws {
         let probe = try ConditionsProbe(source: Self.mediaSource, in: folder)
+        let everyService = ToolSandbox.confinementProfile.replacingOccurrences(of: "(deny mach-lookup)",
+                                                                                with: "(allow mach-lookup)")
+        XCTAssertNotEqual(everyService, ToolSandbox.confinementProfile)
 
-        let free     = try probe.values(["PROBE_FOLDER": folder.appendingPathComponent("free").path])
+        let free     = try probe.values(["PROBE_FOLDER": folder.appendingPathComponent("free").path],
+                                        confined: true, profile: everyService)
         let confined = try probe.values(["PROBE_FOLDER": folder.appendingPathComponent("confined").path], confined: true)
 
         for route in ["video", "frame", "aac", "backup"] {
             XCTAssertNotNil(free[route], "\(route): \(free)")
-            XCTAssertEqual(confined[route], free[route], "\(route), confined: \(confined), not: \(free)")
+            XCTAssertEqual(confined[route], free[route], "\(route), six services: \(confined), every one: \(free)")
         }
         XCTAssertEqual(confined["video"], "written", "\(confined)")
         XCTAssertEqual(confined["frame"], "64x64", "\(confined)")

@@ -127,7 +127,11 @@ Each a PR of its own:
    Library, and with seeded `UUID()`s a suite's name repeats, so a run read the last
    one's settings. Seen on the way: the video encoder refuses sessions when several runs
    encode at once (`-17913`), with every service allowed as much as with six; a package's
-   video tests are flaky under parallel runs, the verifier's among them.
+   video tests are flaky under parallel runs, the verifier's among them. And macOS 26 lets no
+   sandboxed process exclude a file from backups, with every service allowed or none (a
+   probe on the hosted CI image); 27 does, through `backupd`'s sandbox endpoint. So
+   `ConfinedServicesTests` compares the profile with itself with every service allowed,
+   which is what the denial changes.
 4. The shipped list in Semel, the project list made optional and layered on it, and the
    converter reading both.
 5. `verify-tests.sh` running a second seed and environment. A test that differs under a

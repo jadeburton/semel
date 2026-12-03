@@ -29,8 +29,9 @@ struct ConditionsProbe {
     /// What the probe printed, by name, run with the library and `conditions`; a condition
     /// whose value is nil is left out of the environment altogether. Confined, it runs as a
     /// test bundle's run does: under Semel's launcher and `ToolSandbox.confinementProfile`,
-    /// writing only in `folder`.
-    func values(_ conditions: [String: String?], confined: Bool = false) throws -> [String: String] {
+    /// writing only in `folder`; `profile` stands in for that profile.
+    func values(_ conditions: [String: String?], confined: Bool = false,
+                profile: String = ToolSandbox.confinementProfile) throws -> [String: String] {
         var environment = ProcessInfo.processInfo.environment
         environment["DYLD_INSERT_LIBRARIES"] = try ShippedBinary.testConditionsLibrary.requirePath()
         environment["SEMEL_LOCALE"] = "-"
@@ -45,7 +46,7 @@ struct ConditionsProbe {
                 return String(cString: pointer)
             }) ?? folder.path
             output = try Self.run(try ShippedBinary.confiningLauncher.requirePath(),
-                                  ["-t", "300", "-p", ToolSandbox.confinementProfile, "-D", "SANDBOX=\(sandbox)",
+                                  ["-t", "300", "-p", profile, "-D", "SANDBOX=\(sandbox)",
                                    "-D", "USER_TEMP=\(userFolders.temporary)", "-D", "USER_CACHE=\(userFolders.cache)",
                                    program.path],
                                   environment: environment, in: folder)
