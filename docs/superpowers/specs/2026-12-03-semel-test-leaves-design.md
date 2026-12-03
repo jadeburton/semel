@@ -59,7 +59,7 @@ function of the inputs by construction rather than by a verdict about the code.
 | Hash order | the Swift runtime's per-process seed | `SWIFT_DETERMINISTIC_HASHING=1` | Held (`TestBundleRunner.environment`) |
 | Environment | `environ`, in memory | the runner passing only a declared environment | The runner's variables are set; whether the server's own also reach the run is to check |
 | Files, network | system calls | `semel-confine`: writes in the sandbox and temporary folders, no network | Held: they fail, never vary |
-| Daemons | `mach-lookup` | `semel-confine`'s profile: denied but `ToolSandbox.allowedServices` | Held: six kinds allowed (audio codecs, backup exclusion through `backupd`'s own endpoints but not its status ones, the user's folders, the video encoder and decoder, `trustd`), each checked by `ConfinedServicesTests`; a `UserDefaults` suite no longer outlives its run |
+| Daemons | `mach-lookup` | `semel-confine`'s profile: denied but `ToolSandbox.allowedServices` | Held: six allowed (audio codecs, backup exclusion, the user's folders, the video encoder and decoder, `trustd`), each checked by `ConfinedServicesTests`; a `UserDefaults` suite no longer outlives its run |
 | Monotonic time, counter, scheduling, addresses | none to intercept | detected: run twice, compare (below) | Detected in part |
 
 **Interception is at an image boundary.** A `DYLD_INSERT_LIBRARIES` replacement reaches
