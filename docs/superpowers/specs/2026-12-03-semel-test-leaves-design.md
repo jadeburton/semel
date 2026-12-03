@@ -59,7 +59,7 @@ function of the inputs by construction rather than by a verdict about the code.
 | Hash order | the Swift runtime's per-process seed | `SWIFT_DETERMINISTIC_HASHING=1` | Held (`TestBundleRunner.environment`) |
 | Environment | `environ`, in memory | the runner passing only a declared environment | The runner's variables are set; whether the server's own also reach the run is to check |
 | Files, network | system calls | `semel-confine`: writes in the sandbox and temporary folders, no network | Held: they fail, never vary |
-| Daemons | `mach-lookup` | `semel-confine`'s profile: denied except a short, listed set | Not held |
+| Daemons | `mach-lookup` | `semel-confine`'s profile: denied but `ToolSandbox.allowedServices` | Held: six allowed (audio codecs, backup exclusion, the user's folders, the video encoder and decoder, `trustd`), each checked by `ConfinedServicesTests`; a `UserDefaults` suite no longer outlives its run |
 | Monotonic time, counter, scheduling, addresses | none to intercept | detected: run twice, compare (below) | Detected in part |
 
 **Interception is at an image boundary.** A `DYLD_INSERT_LIBRARIES` replacement reaches
@@ -116,8 +116,22 @@ Each a PR of its own:
 1. (Built.) Seeded randomness in `SemelTestConditions`, with the
    boundary tests above, and a list of the routes that escape.
 2. (Built.) The clock fixed as decided in decision 1, in the node; the verifier keeps shifting it.
-3. The runner passing a declared environment, and `semel-confine`'s profile denying
-   daemons.
+3. (Built.) The runner passing a declared environment, and `semel-confine`'s profile denying
+   daemons. The environment was already declared: a confined tool gets `PATH`, `HOME` and
+   `TMPDIR` (its sandbox), `DEVELOPER_DIR` and the runner's own variables. Denying every
+   service broke eight of one app's package's 1,375 tests (video, AAC, backup exclusion);
+   six services serve them and are allowed (the owner, 2026-12-03), as answering from the
+   system and the hardware only. `trustd` reads the real clock, so a direct trust
+   evaluation (`SecTrust*`) goes on the shipped list as a clock read (step 4). Without the
+   denial, the preferences daemon kept each run's `UserDefaults` suites in the user's own
+   Library, and with seeded `UUID()`s a suite's name repeats, so a run read the last
+   one's settings. Seen on the way: the video encoder refuses sessions when several runs
+   encode at once (`-17913`), with every service allowed as much as with six; a package's
+   video tests are flaky under parallel runs, the verifier's among them. And macOS 26 lets no
+   sandboxed process exclude a file from backups, with every service allowed or none (a
+   probe on the hosted CI image); 27 does, through `backupd`'s sandbox endpoint. So
+   `ConfinedServicesTests` compares the profile with itself with every service allowed,
+   which is what the denial changes.
 4. The shipped list in Semel, the project list made optional and layered on it, and the
    converter reading both.
 5. `verify-tests.sh` running a second seed and environment. A test that differs under a
