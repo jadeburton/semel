@@ -30,6 +30,8 @@ public enum SemelApple {
             CoreDataModelCompiler.self,
             ShellScriptPhase.self,
             TestBundleRunner.self,
+            DSYMGenerator.self,
+            SymbolStripper.self,
         ])
 
         // How actool, ibtool, xcstringstool, codesign and momc are found on this machine and versioned.
@@ -105,6 +107,14 @@ public enum SemelApple {
         }
         registerReadingTheSDK(namespace: IBToolCompilerConfiguration.settingNamespace, toolName: "ibtool", readsRuntimes: true)
         registerReadingTheSDK(namespace: CoreDataModelCompilerConfiguration.settingNamespace, toolName: "momc", readsRuntimes: false)
+        // dsymutil and strip, for a release build's dSYM and the executable it ships: told
+        // nothing of the machine but the tools themselves.
+        func registerByItself(namespace: String, toolName: String) {
+            ToolNamespaceRegistry.register(.init(namespace: namespace, toolName: toolName, machineSettingKeys: [],
+                                                 machineSettings: { _ in [:] }, machineFileWriter: prepare))
+        }
+        registerByItself(namespace: DSYMGeneratorConfiguration.settingNamespace, toolName: "dsymutil")
+        registerByItself(namespace: SymbolStripperConfiguration.settingNamespace, toolName: "strip")
         // codesign is told which codesign_allocate makes room for a signature: the
         // toolchain's, a fact about the machine as the SDK is.
         ToolNamespaceRegistry.register(.init(namespace: CodeSignerConfiguration.settingNamespace,

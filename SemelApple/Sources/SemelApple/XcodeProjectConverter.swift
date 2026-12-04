@@ -106,7 +106,9 @@ public struct XcodeProjectConverter: Node {
     /// root, where it was a second product of that name (B-172).
     /// 32: `buildSettings`, settings over every level, as on `xcodebuild`'s command line.
     /// 33: a Release configuration's Swift code generation — `SWIFT_OPTIMIZATION_LEVEL`,
-    /// `SWIFT_COMPILATION_MODE`, `-g` for `dwarf-with-dsym` — as compile literals.
+    /// `SWIFT_COMPILATION_MODE`, `-g` for `dwarf-with-dsym` — as compile literals; a dSYM
+    /// product beside each bundle for `dwarf-with-dsym`, and its executable stripped when the
+    /// build installs; packages built as release for every configuration but Debug.
     public static let implementationVersion = 33
 
     // MARK: Ports
@@ -156,7 +158,9 @@ public struct XcodeProjectConverter: Node {
             namespaces.append(IBToolCompilerConfiguration.settingNamespace)
         }
         if signingBundles {
-            namespaces.append(CodeSignerConfiguration.settingNamespace)
+            // A signed build is the one a release is: its dSYM and stripped executable too.
+            namespaces += [CodeSignerConfiguration.settingNamespace, DSYMGeneratorConfiguration.settingNamespace,
+                           SymbolStripperConfiguration.settingNamespace]
         }
         if compilingCFamilySources {
             namespaces += [XcodeFormulaEmitter.clangPreprocessorNamespace, XcodeFormulaEmitter.clangCompilerNamespace]

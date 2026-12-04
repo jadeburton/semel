@@ -37,6 +37,17 @@ struct XcodeFormulaEmitter {
     let project: XcodeProject
     let build: Build
 
+    /// What a target's settings ask of its executable's symbols, as Xcode's: a dSYM where
+    /// `DEBUG_INFORMATION_FORMAT` is `dwarf-with-dsym`, and the executable stripped, in
+    /// `STRIP_STYLE`, when the build installs (`DEPLOYMENT_POSTPROCESSING=YES`, which
+    /// `xcodebuild archive` sets, as a release formula's `buildSettings` does) and
+    /// `STRIP_INSTALLED_PRODUCT` is not `NO`.
+    static func debugSymbols(_ settings: XcodeBuildSettings) -> (makesDSYM: Bool, strips: Bool, style: String) {
+        let makesDSYM = settings["DEBUG_INFORMATION_FORMAT"] == "dwarf-with-dsym" && settings["GCC_GENERATE_DEBUGGING_SYMBOLS"] != "NO"
+        let strips = settings["DEPLOYMENT_POSTPROCESSING"] == "YES" && settings["STRIP_INSTALLED_PRODUCT"] != "NO"
+        return (makesDSYM, strips, settings["STRIP_STYLE"].flatMap { $0.isEmpty ? nil : $0 } ?? "all")
+    }
+
     /// What the configuration asks of a target's Swift code generation, as Xcode's settings
     /// say it: `SWIFT_OPTIMIZATION_LEVEL` as `optimisationLevel`, a whole-module compile where
     /// `SWIFT_COMPILATION_MODE` is `wholemodule`, and `-g` where a dSYM is made
@@ -1243,10 +1254,34 @@ struct XcodeFormulaEmitter {
             (entitlements.map { ",\n        entitlements: ['entitlements': \($0)]" } ?? "") +
             (testHost.map { ",\n        bundleLoader: ['loader': \($0.executable)]" } ?? "") +
             "\n    )"
-        if isTestHost {
-            // Named, so the test bundles can link against it.
+        let symbols = Self.debugSymbols(settings)
+        if isTestHost || symbols.makesDSYM || symbols.strips {
+            // Named, so the test bundles can link against it, and the dSYM and the strip read it.
             blocks.append("func executable_\(name)() =\n" + linker)
-            products.append(.file(path: layout.executablePath(named: identity.productName), expression: " executable_\(name)().output"))
+            var executable = "executable_\(name)().output"
+            let executableWire = "[\(Self.quoted(identity.productName)): executable_\(name)().output]"
+            if symbols.makesDSYM {
+                // From the unstripped executable and the objects its debug map names, laid as
+                // the link laid them; a product of its own beside the bundle, as Xcode's
+                // archive keeps it.
+                blocks.append(
+                    "func dsym_\(name)() =\n" +
+                    "    DSYMGenerator(\n" +
+                    "        configuration: ['config': \(configuration(namespace: DSYMGeneratorConfiguration.settingNamespace, literals: [:]))],\n" +
+                    "        executable: \(executableWire)" +
+                    (objectEntries.isEmpty ? "" : ",\n        input: \(linkerInput)") +
+                    ",\n        objectTrees: [\n" + linkedTrees.joined(separator: ",\n") + "\n        ]\n    )")
+                blocks.append("product \(Self.quoted(target.productFileName + ".dSYM/")) = dsym_\(name)().dsym")
+            }
+            if symbols.strips {
+                blocks.append(
+                    "func stripped_\(name)() =\n" +
+                    "    SymbolStripper(\n" +
+                    "        configuration: ['config': \(configuration(namespace: SymbolStripperConfiguration.settingNamespace, literals: ["style": symbols.style]))],\n" +
+                    "        executable: \(executableWire)\n    )")
+                executable = "stripped_\(name)().output"
+            }
+            products.append(.file(path: layout.executablePath(named: identity.productName), expression: " " + executable))
         } else {
             products.append(.file(path: layout.executablePath(named: identity.productName), expression: "\n" + linker + ".output"))
         }
