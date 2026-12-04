@@ -31,7 +31,31 @@ enum AppleToolDiscovery {
             // them names them, as the binaries' fingerprints key what they make.
             ToolFinder(name: "dsymutil", locate: { locate("dsymutil") }, version: { _ in xcodeVersion() }),
             ToolFinder(name: "strip", locate: { locate("strip") }, version: { _ in xcodeVersion() }),
+            // The iOS simulator's UI-test runner (UITestRunnerApp), files copied rather than
+            // a program run: its executable is the tool, and the plist and PkgInfo beside it,
+            // which the runner is made from too, are its companions.
+            ToolFinder(name: "XCTRunner", locate: simulatorRunnerPath, version: { _ in xcodeVersion() },
+                       companionFingerprint: runnerFingerprint(ofRunnerAt:)),
         ]
+    }
+
+    /// The executable of the iOS simulator platform's `XCTRunner.app`, or nil without one.
+    static func simulatorRunnerPath() -> String? {
+        guard let platform = xcrun(["--sdk", "iphonesimulator", "--show-sdk-platform-path"])?
+            .trimmingCharacters(in: .whitespacesAndNewlines), !platform.isEmpty else {
+            return nil
+        }
+        let path = "\(platform)/Developer/Library/Xcode/Agents/XCTRunner.app/XCTRunner"
+        return FileManager.default.isExecutableFile(atPath: path) ? path : nil
+    }
+
+    /// The runner's Info.plist and PkgInfo, beside its executable.
+    static func runnerFingerprint(ofRunnerAt path: String) -> String? {
+        let folder = URL(fileURLWithPath: path).deletingLastPathComponent()
+        let lines = ["Info.plist", "PkgInfo"].compactMap { name in
+            toolBinaryFingerprint(ofFileAt: folder.appendingPathComponent(name).path).map { "\(name)=\($0)" }
+        }
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
     }
 
     /// Absolute path to `toolName` in the active toolchain, via `xcrun --find`, or nil if

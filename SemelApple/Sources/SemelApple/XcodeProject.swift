@@ -423,6 +423,11 @@ struct XcodeProject {
         /// A unit-test bundle, `AppTests.xctest`: loaded into its host application, which
         /// its `TEST_HOST` names, and run by XCTest (B-172).
         var isUnitTestBundle: Bool { productType == "com.apple.product-type.bundle.unit-test" }
+        /// A UI-test bundle, `AppUITests.xctest`: run in a runner application of its own,
+        /// `AppUITests-Runner.app`, which drives the application it tests from outside.
+        var isUITestBundle: Bool { productType == "com.apple.product-type.bundle.ui-testing" }
+        /// Either kind of test bundle: a loadable bundle linked with XCTest.
+        var isTestBundle: Bool { isUnitTestBundle || isUITestBundle }
 
         func configuration(named name: String) -> BuildConfiguration? {
             configurations.first { $0.name == name }
@@ -489,6 +494,12 @@ struct XcodeProject {
     /// each into the application's `PlugIns/` (B-172).
     func unitTestBundles(hostedBy application: Target) -> [Target] {
         targets.filter { $0.isUnitTestBundle && $0.targetDependencies.contains(application.name) }
+    }
+
+    /// The UI-test bundles that depend on `application`, which they launch and drive: Xcode
+    /// builds each into a runner application of its own, `<Bundle>-Runner.app`.
+    func uiTestBundles(testing application: Target) -> [Target] {
+        targets.filter { $0.isUITestBundle && $0.targetDependencies.contains(application.name) }
     }
 
     // MARK: - Which application a build is for (B-77)

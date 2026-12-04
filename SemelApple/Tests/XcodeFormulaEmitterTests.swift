@@ -1356,6 +1356,70 @@ extension XcodeFormulaEmitterTests {
         XCTAssertTrue(try block("func compiler_IceCubesApp() =", in: formula).contains("emitsModule: 'false'"))
     }
 
+    // MARK: - UI-test bundles
+
+    private func uiTestFormula(includesTests: Bool, sdk: String = "iphonesimulator") throws -> String {
+        var emitter = XcodeFormulaEmitter(project: try XcodeProject(pbxproj: Data(XcodeProjectTests.uiTestFixture.utf8)),
+                                          build: .init(root: "input:/repo", projectFolder: "input:/repo",
+                                                       configuration: "Debug", sdk: sdk))
+        emitter.includesTests = includesTests
+        return try emitter.formula(
+            for: try XCTUnwrap(emitter.project.applications.first),
+            settings: { target in
+                try XcodeBuildSettings.resolve(project: emitter.project, target: target, configuration: "Debug", sdk: sdk,
+                                               xcconfig: { _ in Xcconfig.assignments("BUNDLE_ID_PREFIX = com.example\n") },
+                                               extra: ["TARGET_NAME": target.name])
+            },
+            listing: { folder in
+                switch folder {
+                case "input:/repo/IceCubesApp":     return .init(files: ["App.swift"], folders: [])
+                case "input:/repo/IceCubesTests":   return .init(files: ["AppTests.swift"], folders: [])
+                case "input:/repo/IceCubesUITests": return .init(files: ["AppUITests.swift"], folders: [])
+                default:                            return nil
+                }
+            })
+    }
+
+    /// With the tests, a UI-test bundle is built into a runner of its own beside the app, as
+    /// Xcode lays `<Bundle>-Runner.app` out: the runner's files from the platform's, named for
+    /// the bundle, and the bundle under its `PlugIns/`, linked with XCTest but not against
+    /// the app, which it drives from outside.
+    func test_aUITestBundleIsBuiltIntoARunnerOfItsOwn() throws {
+        let formula = try uiTestFormula(includesTests: true)
+
+        let runner = try block("func runner_IceCubesUITests() =", in: formula)
+        XCTAssertTrue(runner.contains("UITestRunnerApp("), runner)
+        XCTAssertTrue(runner.contains("name: 'IceCubesUITests-Runner'"), runner)
+        XCTAssertTrue(runner.contains("bundleIdentifier: 'com.example.IceCubesUITests.xctrunner'"), runner)
+        XCTAssertTrue(runner.contains("deviceFamilies: '1'"), runner)
+        XCTAssertTrue(formula.contains("product 'IceCubesUITests-Runner.app/IceCubesUITests-Runner' = runner_IceCubesUITests().executable"), formula)
+        XCTAssertTrue(formula.contains("product 'IceCubesUITests-Runner.app/Info.plist' = runner_IceCubesUITests().infoPlist"), formula)
+        XCTAssertTrue(formula.contains("product 'IceCubesUITests-Runner.app/PkgInfo' = runner_IceCubesUITests().pkgInfo"), formula)
+
+        let compiler = try block("func compiler_IceCubesUITests() =", in: formula)
+        XCTAssertTrue(compiler.contains("findsTestingModules: 'true'"), compiler)
+        XCTAssertFalse(compiler.contains("compiler_IceCubesApp().swiftmodule"), "a UI test imports no app module: \(compiler)")
+
+        let link = try block("product 'IceCubesUITests-Runner.app/PlugIns/IceCubesUITests.xctest/IceCubesUITests' =", in: formula)
+        XCTAssertTrue(link.contains("linkage: 'bundle'"), link)
+        XCTAssertTrue(link.contains("XCTest"), link)
+        XCTAssertFalse(link.contains("bundleLoader"), link)
+        XCTAssertFalse(link.contains("entitlements:"), link)
+        XCTAssertTrue(formula.contains("product 'IceCubesUITests-Runner.app/PlugIns/IceCubesUITests.xctest/Info.plist' ="), formula)
+        let plist = try block("func infoPlist_IceCubesUITests() =", in: formula)
+        XCTAssertTrue(plist.contains("\"XCTContainsUITests\":true"), plist)
+        XCTAssertTrue(plist.contains("\"CFBundlePackageType\":\"BNDL\""), plist)
+        // The unit-test bundle is still the app's.
+        XCTAssertTrue(formula.contains("product 'Ice Cubes.app/PlugIns/IceCubesTests.xctest/IceCubesTests' ="), formula)
+    }
+
+    /// Without the tests, or for a device, there is no runner: a device's would be signed,
+    /// which this build does not do yet.
+    func test_aUITestRunnerIsOnlyForTheSimulatorsTests() throws {
+        XCTAssertFalse(try uiTestFormula(includesTests: false).contains("IceCubesUITests"))
+        XCTAssertFalse(try uiTestFormula(includesTests: true, sdk: "iphoneos").contains("UITestRunnerApp"))
+    }
+
     // MARK: - A configuration's code generation
 
     /// Release's settings reach the Swift compile as literals over the project's config;

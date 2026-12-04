@@ -171,6 +171,9 @@ public enum XcodeProjectFacts {
         public var hasDataModels = false
         /// A run-script phase on a bundle, which `/bin/sh` runs (B-172).
         public var hasScriptPhases = false
+        /// A UI-test bundle testing the application, whose runner a formula asking for the
+        /// tests copies from the simulator platform (`UITestRunnerApp`).
+        public var hasUITestBundles = false
 
         public init(hasCFamilySources: Bool = false, hasInterfaceBuilderDocuments: Bool = false,
                     hasLexSources: Bool = false, hasDataModels: Bool = false) {
@@ -216,6 +219,7 @@ public enum XcodeProjectFacts {
         sources.hasScriptPhases = read.bundleTargets(of: application).contains { target in
             target.scriptPhases.contains { $0.runsOnTheBundle && XcodeFormulaEmitter.scriptShells.contains($0.shellPath) }
         }
+        sources.hasUITestBundles = !read.uiTestBundles(testing: application).isEmpty
         return sources
     }
 

@@ -251,9 +251,12 @@ struct XcodeFormulaEmitter {
         let extensions = Array(project.bundleTargets(of: application).dropFirst())
         // Test bundles run on the simulator; a signed build leaves them out.
         let tests = includesTests && !layout.isSigned ? project.unitTestBundles(hostedBy: application) : []
+        // UI-test bundles, each in a runner copied from the simulator's platform.
+        let uiTests = includesTests && build.sdk == "iphonesimulator" ? project.uiTestBundles(testing: application) : []
         var blocks: [String] = ["// Written by XcodeProjectConverter: \(application.name) and \(extensions.count) embedded extension(s)."
-                                + (tests.isEmpty ? "" : " With \(tests.count) unit-test bundle(s).")]
-        blocks += includes(for: [application] + extensions + tests)
+                                + (tests.isEmpty ? "" : " With \(tests.count) unit-test bundle(s).")
+                                + (uiTests.isEmpty ? "" : " With \(uiTests.count) UI-test bundle(s).")]
+        blocks += includes(for: [application] + extensions + tests + uiTests)
         // The frameworks of referenced projects, each built once whoever links it.
         for framework in builtFrameworks {
             blocks += try framework.emitter.frameworkBlocks(for: framework)
@@ -293,6 +296,25 @@ struct XcodeFormulaEmitter {
             for test in tests {
                 let parts = try bundle(for: test, settings: try settings(test), listing: listing, testHost: host)
                 blocks += parts.products(in: layout.plugIn(in: applicationBundle, named: test.productFileName))
+            }
+            // Each UI-test bundle under its runner's `PlugIns/`, beside the runner's own files,
+            // as Xcode lays `<Bundle>-Runner.app` out beside the application.
+            for test in uiTests {
+                let testSettings = try settings(test)
+                let identity = try TargetIdentity(target: test, settings: testSettings, sdk: build.sdk)
+                let runnerName = "\(identity.productName)-Runner"
+                let runnerBundle = "\(runnerName).app"
+                let name = FormulaIdentifier.sanitized(test.name)
+                let families = (testSettings["TARGETED_DEVICE_FAMILY"] ?? "1,2").split(separator: ",")
+                    .map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: ",")
+                let literals = ["name": runnerName, "bundleIdentifier": "\(identity.bundleIdentifier).xctrunner", "deviceFamilies": families]
+                blocks.append("func runner_\(name)() =\n    UITestRunnerApp(configuration: ['config': "
+                              + "\(configuration(namespace: UITestRunnerAppConfiguration.settingNamespace, literals: literals))])")
+                blocks.append("product \(Self.quoted("\(runnerBundle)/\(runnerName)")) = runner_\(name)().executable")
+                blocks.append("product \(Self.quoted("\(runnerBundle)/\(layout.infoPlistPath)")) = runner_\(name)().infoPlist")
+                blocks.append("product \(Self.quoted("\(runnerBundle)/\(layout.pkgInfoPath)")) = runner_\(name)().pkgInfo")
+                let parts = try bundle(for: test, settings: testSettings, listing: listing)
+                blocks += parts.products(in: layout.plugIn(in: runnerBundle, named: test.productFileName))
             }
             return blocks.joined(separator: "\n\n") + "\n"
         }
@@ -861,7 +883,9 @@ struct XcodeFormulaEmitter {
         if isTestHost && settings["ENABLE_TESTABILITY"] == "YES" {
             compilerArguments.append("-enable-testing")
         }
-        if testHost != nil {
+        // A test bundle of either kind imports XCTest, and links it.
+        let isTestBundle = testHost != nil || target.isUITestBundle
+        if isTestBundle {
             compilerLiterals["findsTestingModules"] = "true"
         }
         let objectiveC = objectiveCSources(of: target, identity: identity, in: sourceFolders, settings: settings,
@@ -1215,9 +1239,10 @@ struct XcodeFormulaEmitter {
             linkerArguments += ["-Xlinker", "-dead_strip"]
         }
         var linkerLiterals = ["linkage": "executable", "outputName": identity.productName, "target": identity.target]
-        // A test bundle is a loadable bundle linked against its host's executable, which it is
-        // loaded into, with XCTest; and it finds the frameworks of the app it is in, or its own.
-        if testHost != nil {
+        // A test bundle is a loadable bundle linked with XCTest, and a unit-test bundle against
+        // its host's executable, which it is loaded into; it finds the frameworks of the app it
+        // is in, or its own.
+        if isTestBundle {
             linkerLiterals["linkage"] = "bundle"
             linkerLiterals["findsTestingModules"] = "true"
             linkerArguments += ["-framework", "XCTest",
@@ -1248,7 +1273,7 @@ struct XcodeFormulaEmitter {
             ? "[\(objectEntries[0])]"
             : "[\n" + objectEntries.map { "            \($0)" }.joined(separator: ",\n") + "\n        ]"
         // A test bundle has no entitlements of its own: it runs in its host, with the host's.
-        let entitlements = testHost != nil ? nil : try simulatedEntitlements(identity: identity, settings: settings, targetName: target.name)
+        let entitlements = isTestBundle ? nil : try simulatedEntitlements(identity: identity, settings: settings, targetName: target.name)
         let linker =
             "    SwiftLinker(\n" +
             "        configuration: ['config': \(configuration(namespace: Self.swiftLinkerNamespace, literals: linkerLiterals))],\n" +
@@ -2027,9 +2052,13 @@ struct TargetIdentity {
     let languageMode: String?
     let packageType: String
     let sdk: String
+    /// A UI-test bundle's plist says so, which is how its runner knows to drive an
+    /// application from outside rather than test from within one.
+    let containsUITests: Bool
 
     init(target: XcodeProject.Target, settings: XcodeBuildSettings, sdk: String) throws {
         productName = settings["PRODUCT_NAME"] ?? target.name
+        containsUITests = target.isUITestBundle
         moduleName = settings["PRODUCT_MODULE_NAME"] ?? FormulaIdentifier.sanitized(productName)
         bundleIdentifier = settings["PRODUCT_BUNDLE_IDENTIFIER"] ?? "$(PRODUCT_BUNDLE_IDENTIFIER)"
         bundleName = target.productFileName
@@ -2108,6 +2137,9 @@ struct TargetIdentity {
         let families = targetDevices.split(separator: ",").compactMap { $0 == "iphone" ? 1 : $0 == "ipad" ? 2 : nil }
         if !families.isEmpty {
             keys["UIDeviceFamily"] = families
+        }
+        if containsUITests {
+            keys["XCTContainsUITests"] = true
         }
 
         // Sorted: two settings can name one plist key — `UILaunchScreen_Generation` and a
