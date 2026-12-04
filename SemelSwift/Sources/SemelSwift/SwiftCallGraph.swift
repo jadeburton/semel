@@ -25,12 +25,26 @@ public struct SwiftCallGraph: PolySerializable, Equatable {
     /// and the Swift runtime included, sorted by USR: what the walk looks up in the
     /// project's list.
     public let externals: [Symbol]
+    /// The modules of `externals` that the SDK or the toolchain provides, sorted: code the
+    /// walk cannot read, but whose every way to vary is held at the leaves below it (the
+    /// test-leaves design), so a call into one that no list line names is pure.
+    public let sdkModules: [String]
 
-    public init(module: String, types: [TypeDefinition], definitions: [Definition], externals: [Symbol]) {
+    public init(module: String, types: [TypeDefinition], definitions: [Definition], externals: [Symbol],
+                sdkModules: [String] = []) {
         self.module = module
         self.types = types.sorted { $0.symbol.usr < $1.symbol.usr }
         self.definitions = definitions.sorted { $0.symbol.usr < $1.symbol.usr }
         self.externals = externals.sorted { $0.usr < $1.usr }
+        self.sdkModules = Array(Set(sdkModules)).sorted()
+    }
+
+    /// The same graph, with the modules of its externals for which `isProvided` holds as its
+    /// `sdkModules`.
+    func withSDKModules(_ isProvided: (String) -> Bool) -> SwiftCallGraph {
+        let modules = Set(externals.compactMap(\.module)).sorted().filter(isProvided)
+        return SwiftCallGraph(module: module, types: types, definitions: definitions, externals: externals,
+                              sdkModules: modules)
     }
 
     /// A symbol by its USR and the names a person reads it by.

@@ -67,12 +67,48 @@ extension SwiftCompiler {
             let occurrences = try Self.withIndexStoreLaidOut(run.outputTrees[Self.indexStoreFolder] ?? []) { storePath in
                 try library.occurrences(inStoreAt: storePath, module: moduleName)
             }
-            return .value(try SwiftCallGraph(module: moduleName, occurrences: occurrences).toJSON().intern())
+            let modulesFolders = Self.providedModuleFolders(sdkPath: resolveSDKPath(sdk: inputs.configuration.sdk),
+                                                            compilerPath: (tool as? LocalFileSystemTool)?.toolPath)
+            let graph = SwiftCallGraph(module: moduleName, occurrences: occurrences)
+                .withSDKModules { Self.isProvided(module: $0, in: modulesFolders) }
+            return .value(try graph.toJSON().intern())
         } catch {
             if error is UnrecoverableError {
                 throw error
             }
             return try ErrorDocument.thrown(error, subject: .target(name: moduleName)).published()
+        }
+    }
+
+    /// The folders a module the SDK or the toolchain provides is found in: the SDK's
+    /// frameworks and Swift modules, the platform's testing frameworks, and the toolchain's
+    /// own Swift modules for the Mac. What they hold is part of the compile's key already,
+    /// through the SDK's and the compiler's fingerprints.
+    static func providedModuleFolders(sdkPath: String?, compilerPath: String?) -> [URL] {
+        var folders: [URL] = []
+        if let sdkPath {
+            let sdk = URL(fileURLWithPath: sdkPath)
+            folders += ["System/Library/Frameworks", "System/Library/SubFrameworks", "usr/lib/swift"].map {
+                sdk.appendingPathComponent($0)
+            }
+            folders += testingSearchPaths(sdkPath: sdkPath).map { URL(fileURLWithPath: $0.folder) }
+        }
+        if let compilerPath {
+            let toolchainUsr = URL(fileURLWithPath: compilerPath).deletingLastPathComponent().deletingLastPathComponent()
+            folders.append(toolchainUsr.appendingPathComponent("lib/swift/\(testPlatformFolder)"))
+        }
+        return folders
+    }
+
+    /// The toolchain's folder of Swift modules for the platform tests run on.
+    private static let testPlatformFolder = "macosx"
+
+    /// Whether `module` is a framework, a Swift module or a module interface in one of
+    /// `folders`: `Foundation.framework`, `Swift.swiftmodule`, `os.swiftinterface`.
+    static func isProvided(module: String, in folders: [URL]) -> Bool {
+        let names = ["\(module).framework", "\(module).swiftmodule", "\(module).swiftinterface"]
+        return folders.contains { folder in
+            names.contains { FileManager.default.fileExists(atPath: folder.appendingPathComponent($0).path) }
         }
     }
 

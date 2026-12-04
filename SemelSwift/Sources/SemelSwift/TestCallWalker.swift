@@ -20,13 +20,17 @@ public struct TestCallWalker: Node {
     /// 2: a symbol of a walked module that no graph defines is skipped, not classified; a
     /// `usr:` pattern may end in `*`.
     /// 3: a call to a framework's Objective-C method reaches none of the project's overrides.
-    public static let implementationVersion = 3
+    /// 4: the shipped list (`TestCallList.shipped`) under the project's, which is optional; a
+    /// call into the SDK that neither names is pure (the test-leaves design, step 4). The
+    /// shipped list's text is part of this version: `TestCallListTests` pins its digest.
+    public static let implementationVersion = 4
 
     // MARK: Ports
 
     /// One `SwiftCallGraph` for the test module and one for each module it links.
     static let callGraphs = "callGraphs"
-    /// The project's list text, beside its `semel.config`.
+    /// The project's list text, optional: lines it adds to the shipped list, and lines that
+    /// replace the shipped list's for the same pattern.
     static let list = "list"
     /// A `TestClassVerdicts`, what the converter reads.
     static let verdicts = "verdicts"
@@ -47,7 +51,7 @@ public struct TestCallWalker: Node {
     }
 
     public static let descriptor = NodeDescriptor(
-        inputPorts: [.required(callGraphs, .many), .required(list)],
+        inputPorts: [.required(callGraphs, .many), .optional(list)],
         outputPorts: [verdicts, report, admitted]
     )
 
@@ -60,8 +64,8 @@ public struct TestCallWalker: Node {
         let graphs = try graphWires.map { wire -> SwiftCallGraph in
             try TypeRegistry.decodeAndCast(encodedJSON: try wire.value.expectValue().resolveAsString())
         }
-        let listText = try input.onlyWire(onRequiredPort: Self.list).value.expectValue().resolveAsString()
-        let list = try TestCallList(text: listText)
+        let projectText = try input.onlyWire(onOptionalPort: Self.list).map { try $0.value.expectValue().resolveAsString() }
+        let list = try TestCallList(shipped: TestCallList.shipped, project: projectText)
 
         let verdicts = TestCallWalk(graphs: graphs, list: list).verdicts()
         return .init(outputValues: [Self.verdicts: .value(try verdicts.toJSON().intern()),
@@ -84,7 +88,7 @@ public struct TestCallWalker: Node {
         }
         if !verdicts.unclassified.isEmpty {
             lines.append("")
-            lines.append("# Not in the list; each counts as ambient until classified.")
+            lines.append("# In no list, nor the SDK's; each counts as ambient until the project's list classifies it.")
             lines += verdicts.unclassified.map { symbol in
                 // A symbol the index gave no module can only be named by its USR.
                 let pattern = symbol.module == nil ? "\(TestCallList.usrPrefix)\(symbol.usr)" : TestCallList.name(of: symbol)
@@ -110,6 +114,9 @@ struct TestCallWalk {
     /// the index records: a stored property, an enum case, an initializer or conformance
     /// the compiler wrote. It reaches nothing, and is the project's own, not the list's.
     private var walkedModules: Set<String> = []
+    /// The modules the SDK or the toolchain provides, by any graph's word: a call into one
+    /// that no line names is pure, its leaves held (the test-leaves design).
+    private var sdkModules: Set<String> = []
     /// The test classes by USR, with the module that defines them.
     private var testClasses: [String: (module: String, type: SwiftCallGraph.TypeDefinition)] = [:]
 
@@ -119,6 +126,7 @@ struct TestCallWalk {
         // define resolves the same way every run.
         let ordered = graphs.sorted { $0.module < $1.module }
         walkedModules = Set(graphs.map(\.module))
+        sdkModules = Set(graphs.flatMap(\.sdkModules))
 
         var typesByUSR: [String: (module: String, type: SwiftCallGraph.TypeDefinition)] = [:]
         for graph in ordered {
@@ -183,6 +191,22 @@ struct TestCallWalk {
 
     static let objectiveCUSRPrefix = "c:objc("
 
+    /// Whether `symbol` is the SDK's: of a module a graph says the SDK or the toolchain
+    /// provides, or, with no module, a C or Objective-C declaration — `c:@F@rand`,
+    /// `c:objc(cs)NSProcessInfo…` — or one imported into Swift (`s:So…`). A project's own C
+    /// code is held at its leaves the same way; one that reads what the conditions do not
+    /// hold goes in its list.
+    private func isTheSDKs(_ symbol: SwiftCallGraph.Symbol) -> Bool {
+        guard let module = symbol.module else {
+            return Self.importedUSRPrefixes.contains { symbol.usr.hasPrefix($0) }
+        }
+        return sdkModules.contains(module)
+    }
+
+    /// How a declaration from C or Objective-C starts its USR, as Clang names it or as Swift
+    /// does once imported.
+    static let importedUSRPrefixes = ["c:", "s:So", "s:SC"]
+
     /// The test class and every test class it inherits from, whose methods its tests include.
     private func hierarchy(of usr: String) -> Set<String> {
         var found: Set<String> = []
@@ -226,7 +250,7 @@ struct TestCallWalk {
                     continue
                 }
                 parents[callee] = definition.symbol.usr
-                let callClass = list.classify(external)
+                let callClass = list.classify(external) ?? (isTheSDKs(external) ? .pure : nil)
                 if callClass == nil {
                     unclassified.append(external)
                 }

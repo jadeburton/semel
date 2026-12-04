@@ -120,6 +120,109 @@ final class SwiftCompilerCallGraphTests: SemelSwiftTestCase {
                       "no \(qualifiedName) among \(graph.definitions.map(\.symbol.qualifiedName))")
     }
 
+    // MARK: - The shipped list, against what a real index names
+
+    /// A test class for each leaf, calling it the way a test does.
+    private static let leavesSource = """
+        import Foundation
+        import Security
+        import XCTest
+
+        final class HeldTests: XCTestCase {
+            func testHeld() throws {
+                let id = UUID()
+                let number = Int.random(in: 0..<10)
+                let order = [1, 2, 3].shuffled()
+                let defaults = UserDefaults(suiteName: "held")
+                defaults?.set(number, forKey: "number")
+                let folder = FileManager.default.temporaryDirectory
+                let environment = ProcessInfo.processInfo.environment["HOME"]
+                let data = try JSONEncoder().encode([id.uuidString, folder.path, environment ?? ""])
+                XCTAssertFalse(data.isEmpty || order.isEmpty)
+            }
+        }
+
+        final class WallClockTests: XCTestCase {
+            func testNow() { XCTAssertGreaterThan(Date().timeIntervalSince1970, 0) }
+        }
+
+        final class ElapsedTests: XCTestCase {
+            func testElapsed() { _ = ContinuousClock.now }
+        }
+
+        final class DispatchElapsedTests: XCTestCase {
+            func testElapsed() { _ = DispatchTime.now() }
+        }
+
+        final class UptimeTests: XCTestCase {
+            func testUptime() { XCTAssertGreaterThan(ProcessInfo.processInfo.systemUptime, 0) }
+        }
+
+        final class TrustTests: XCTestCase {
+            func testTrust(_ trust: SecTrust) { _ = SecTrustEvaluateWithError(trust, nil) }
+        }
+
+        final class HostTests: XCTestCase {
+            func testHost() { XCTAssertFalse(ProcessInfo.processInfo.hostName.isEmpty) }
+        }
+
+        final class ProcessIdentifierTests: XCTestCase {
+            func testIdentifier() { XCTAssertGreaterThan(ProcessInfo.processInfo.processIdentifier, 0) }
+        }
+
+        final class OtherProgramTests: XCTestCase {
+            func testRun() throws {
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+                try process.run()
+            }
+        }
+
+        final class AddressTests: XCTestCase {
+            func testAddress() { _ = ObjectIdentifier(self).hashValue }
+        }
+
+        """
+
+    /// Each leaf's class, walked with the shipped list alone: what the conditions hold is
+    /// pure, the clock's readers are clock, and the host, the process, other programs and
+    /// addresses are ambient. The names are the index's, so this fails when a toolchain
+    /// names a leaf otherwise than the list does.
+    func test_theShippedListDecidesEachLeafAsTheIndexNamesIt() throws {
+        let graph = try callGraph(try compile(["Leaves.swift": Self.leavesSource], folder: "input:/leaves/Demo"))
+        XCTAssertTrue(Set(["Dispatch", "Foundation", "Swift", "XCTest", "_Concurrency"]).isSubset(of: graph.sdkModules),
+                      "\(graph.sdkModules)")
+
+        let verdicts = TestCallWalk(graphs: [graph], list: try TestCallList(shipped: TestCallList.shipped, project: nil)).verdicts()
+
+        let byClass = Dictionary(uniqueKeysWithValues: verdicts.classes.map { ($0.testClass, $0) })
+        let expected: [(String, TestClassVerdicts.Verdict)] = [
+            ("HeldTests", .pure), ("WallClockTests", .clock), ("ElapsedTests", .clock), ("DispatchElapsedTests", .clock),
+            ("UptimeTests", .clock), ("TrustTests", .clock),
+            ("HostTests", .ambient), ("ProcessIdentifierTests", .ambient), ("OtherProgramTests", .ambient),
+            ("AddressTests", .ambient),
+        ]
+        for (name, verdict) in expected {
+            let entry = try XCTUnwrap(byClass["Demo.\(name)"], "\(byClass.keys.sorted())")
+            XCTAssertEqual(entry.verdict, verdict, "\(name): \(entry.path)")
+        }
+        XCTAssertEqual(verdicts.unclassified, [], "every external is the SDK's")
+    }
+
+    /// A module is the SDK's when its framework or Swift module is in the SDK or the
+    /// toolchain; a package's is not.
+    func test_theSDKsModulesAreFoundInTheSDKAndTheToolchain() throws {
+        let swiftc = try XCTUnwrap(SwiftToolDiscovery.locate("swiftc"))
+        let folders = SwiftCompiler.providedModuleFolders(sdkPath: resolveSDKPath(), compilerPath: swiftc)
+        for module in ["Foundation", "Swift", "_Concurrency", "Dispatch", "Darwin", "os", "CryptoKit", "Security", "XCTest",
+                       "AVFoundation", "CoreFoundation"] {
+            XCTAssertTrue(SwiftCompiler.isProvided(module: module, in: folders), module)
+        }
+        for module in ["GRDB", "Demo", "Models"] {
+            XCTAssertFalse(SwiftCompiler.isProvided(module: module, in: folders), module)
+        }
+    }
+
     // MARK: - What the graph says
 
     private static let dateInit       = "s:10Foundation4DateVACycfc"
