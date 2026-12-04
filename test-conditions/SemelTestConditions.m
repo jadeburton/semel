@@ -39,7 +39,10 @@
 //  one seed (2026-12-03-semel-test-leaves-design.md). A call inside one image does not go
 //  through dyld's interposing: a generator reached only that way keeps its own
 //  randomness, and SemelCLITests' TestConditionsRandomTests says which routes are held.
-//  Without the variable, each call goes to the system's own.
+//  Without the variable, each call goes to the system's own. In an XCTest run the generator
+//  starts again at each test, from the seed and the test's name, so what a test draws does
+//  not depend on which tests ran before it, nor on whether they failed: XCTest itself draws
+//  when it records a failure.
 //
 //  ISSUE: XCTest's own "started at" line does not move; it reads the time by a route
 //  these four calls do not cover. Code under test that took the same route would read the
@@ -56,6 +59,8 @@
 #include <errno.h>
 #include <os/lock.h>
 #include <sys/random.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -105,6 +110,45 @@ static int64_t wallClock(void) {
 /// says the library is in the process, so the verifier never takes an unshifted run for a
 /// shifted one: macOS drops DYLD_INSERT_LIBRARIES without a word for a protected program,
 /// `sandbox-exec` among them, and for a program signed with the hardened runtime.
+static void reseedForTest(const char *name);
+
+/// Told by XCTest when each test starts. Made a test observer at run time, when XCTest is in
+/// the process: the library does not link it, and a program that is not a test run has none.
+@interface SemelTestSeedObserver : NSObject
+@end
+
+@implementation SemelTestSeedObserver
+- (void)testCaseWillStart:(id)testCase {
+    reseedForTest([[testCase name] UTF8String]);
+}
+@end
+
+/// Adds the observer once XCTest has loaded the test bundle, before its first test: the
+/// observation center then exists, and is XCTest's to make, not this library's.
+static void observeTests(void) {
+    if (getenv("SEMEL_RANDOM_SEED") == NULL) {
+        return;
+    }
+    static id token;
+    token = [[NSNotificationCenter defaultCenter] addObserverForName:NSBundleDidLoadNotification object:nil queue:nil
+                                                          usingBlock:^(NSNotification *notification) {
+        Class center = NSClassFromString(@"XCTestObservationCenter");
+        Protocol *observation = objc_getProtocol("XCTestObservation");
+        if (center == Nil || observation == NULL || token == nil) {
+            return;
+        }
+        [[NSNotificationCenter defaultCenter] removeObserver:token];
+        token = nil;
+        class_addProtocol([SemelTestSeedObserver class], observation);
+        static SemelTestSeedObserver *observer;
+        observer = [SemelTestSeedObserver new];
+        id (*sendGetter)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
+        void (*sendAdd)(id, SEL, id) = (void (*)(id, SEL, id))objc_msgSend;
+        id shared = sendGetter(center, NSSelectorFromString(@"sharedTestObservationCenter"));
+        sendAdd(shared, NSSelectorFromString(@"addTestObserver:"), observer);
+    }];
+}
+
 __attribute__((constructor)) static void setConditions(void) {
     const char *locale = getenv("SEMEL_LOCALE");
     if (locale != NULL && strcmp(locale, "-") != 0) {
@@ -121,6 +165,7 @@ __attribute__((constructor)) static void setConditions(void) {
     const char *seed = getenv("SEMEL_RANDOM_SEED");
     const char *start = getenv("SEMEL_CLOCK_START");
     clockOffset();
+    observeTests();
     fprintf(stderr, "semel-test-conditions: active, clock moved %lld seconds, clock start %s, locale %s, random seed %s\n",
             shiftSeconds(), start ? start : "-", locale ? locale : "-", seed ? seed : "-");
 }
@@ -426,6 +471,7 @@ static int moved_futimens(int descriptor, const struct timespec times[2]) {
 /// Not for secrets: its only property that matters is that one seed gives one sequence.
 static os_unfair_lock randomLock = OS_UNFAIR_LOCK_INIT;
 static uint64_t randomState;
+static uint64_t randomSeed;
 static int randomSeedRead;
 static int randomSeeded;
 
@@ -434,12 +480,28 @@ static int seeded(void) {
     if (!randomSeedRead) {
         const char *text = getenv("SEMEL_RANDOM_SEED");
         randomSeeded = text != NULL && *text != '\0';
-        randomState = randomSeeded ? strtoull(text, NULL, 10) : 0;
+        randomSeed = randomSeeded ? strtoull(text, NULL, 10) : 0;
+        randomState = randomSeed;
         randomSeedRead = 1;
     }
     int answer = randomSeeded;
     os_unfair_lock_unlock(&randomLock);
     return answer;
+}
+
+/// Starts the generator again for the test named `name`: the seed mixed with the name's
+/// FNV-1a hash, so each test has a sequence of its own.
+static void reseedForTest(const char *name) {
+    if (!seeded() || name == NULL) {
+        return;
+    }
+    uint64_t hash = 0xCBF29CE484222325ULL;
+    for (const char *character = name; *character != '\0'; character++) {
+        hash = (hash ^ (uint8_t)*character) * 0x100000001B3ULL;
+    }
+    os_unfair_lock_lock(&randomLock);
+    randomState = randomSeed ^ hash;
+    os_unfair_lock_unlock(&randomLock);
 }
 
 static uint64_t nextRandom(void) {
