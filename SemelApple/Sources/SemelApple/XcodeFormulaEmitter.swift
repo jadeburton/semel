@@ -29,6 +29,9 @@ struct XcodeFormulaEmitter {
         let configuration: String
         /// `iphonesimulator`, `iphoneos`, `macosx`.
         let sdk: String
+        /// The build settings given as on `xcodebuild`'s command line, over every level of
+        /// every target (`XcodeProjectConverter.buildSettingOverrides`).
+        var overrides: [String: String] = [:]
     }
 
     let project: XcodeProject

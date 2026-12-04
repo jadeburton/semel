@@ -104,7 +104,8 @@ public struct XcodeProjectConverter: Node {
     /// `PlugIns/`, and the application for them (B-172).
     /// 31: what a simulator bundle's run-script phases add joins the tree at the bundle's
     /// root, where it was a second product of that name (B-172).
-    public static let implementationVersion = 31
+    /// 32: `buildSettings`, settings over every level, as on `xcodebuild`'s command line.
+    public static let implementationVersion = 32
 
     // MARK: Ports
 
@@ -243,6 +244,29 @@ public struct XcodeProjectConverter: Node {
     /// testing enabled. A formula's choice, apart from the formula that builds the app alone,
     /// since an edit to the app would otherwise compile every test against it (B-172).
     var includesTests: Bool { thisNode.properties["tests"] == "true" }
+    /// `buildSettings: 'TESTER_BUILD=YES OTHER=1'`: build settings given as on
+    /// `xcodebuild`'s command line, `KEY=VALUE` words separated by spaces, over every level of
+    /// every target the conversion reads, as Xcode applies them. A release script that runs
+    /// `xcodebuild archive … SOME_FLAG=YES` writes the same words here.
+    var buildSettingOverrides: [String: String] {
+        get throws {
+            guard let text = thisNode.properties[Self.buildSettingsProperty] else {
+                return [:]
+            }
+            var overrides: [String: String] = [:]
+            for word in text.split(separator: " ") {
+                let parts = word.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+                guard parts.count == 2, !parts[0].isEmpty,
+                      parts[0].allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }) else {
+                    throw ErrorCondition.settingNotAccepted(key: Self.buildSettingsProperty, value: String(word),
+                                                            accepted: ["KEY=VALUE words separated by spaces"])
+                }
+                overrides[String(parts[0])] = String(parts[1])
+            }
+            return overrides
+        }
+    }
+    static let buildSettingsProperty = "buildSettings"
 
     // MARK: Processing
 
@@ -305,10 +329,12 @@ public struct XcodeProjectConverter: Node {
                 }
             }
         }
+        let overrides = try buildSettingOverrides
         func evaluatedSettings(of target: XcodeProject.Target) throws -> XcodeBuildSettings {
             try XcodeBuildSettings.resolve(project: project, target: target, configuration: configurationName, sdk: sdk,
                                            xcconfig: { expansions[$0]?.assignments },
-                                           extra: ["TARGET_NAME": target.name, "PROJECT_NAME": try projectName])
+                                           extra: ["TARGET_NAME": target.name, "PROJECT_NAME": try projectName],
+                                           overrides: overrides)
         }
         let application: XcodeProject.Target
         do {
@@ -492,7 +518,8 @@ public struct XcodeProjectConverter: Node {
 
         // ── the formula ──────────────────────────────────────────────────────
         let build = XcodeFormulaEmitter.Build(root: try buildRoot, projectFolder: projectFolder,
-                                              configuration: configurationName, sdk: sdk)
+                                              configuration: configurationName, sdk: sdk,
+                                              overrides: try buildSettingOverrides)
         var emitter = XcodeFormulaEmitter(project: project, build: build, localPackagePaths: packageSearch.packagePaths)
         emitter.includesTests = includesTests
         do {
@@ -535,10 +562,12 @@ public struct XcodeProjectConverter: Node {
             let projectName = ((Path(product.projectPath).lastComponent ?? "") as NSString).deletingPathExtension
             let settings = try XcodeBuildSettings.resolve(project: subproject, target: target, configuration: build.configuration,
                                                           sdk: build.sdk, xcconfig: { _ in nil },
-                                                          extra: ["TARGET_NAME": target.name, "PROJECT_NAME": projectName])
+                                                          extra: ["TARGET_NAME": target.name, "PROJECT_NAME": projectName],
+                                                          overrides: build.overrides)
             let emitter = XcodeFormulaEmitter(project: subproject,
                                               build: .init(root: build.root, projectFolder: folder,
-                                                           configuration: build.configuration, sdk: build.sdk),
+                                                           configuration: build.configuration, sdk: build.sdk,
+                                                           overrides: build.overrides),
                                               localPackagePaths: [])
             frameworks.append(.init(product: product, emitter: emitter, target: target, settings: settings))
         }
@@ -627,7 +656,8 @@ public struct XcodeProjectConverter: Node {
         for target in [application] + embedded {
             let settings = try XcodeBuildSettings.resolve(project: project, target: target, configuration: configurationName, sdk: sdk,
                                                            xcconfig: { expansions[$0]?.assignments },
-                                                           extra: ["TARGET_NAME": target.name, "PROJECT_NAME": try projectName])
+                                                           extra: ["TARGET_NAME": target.name, "PROJECT_NAME": try projectName],
+                                                           overrides: try buildSettingOverrides)
             undefinedNames.formUnion(settings.unresolvedReferences)
         }
 

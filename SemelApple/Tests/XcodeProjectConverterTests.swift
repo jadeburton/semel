@@ -1009,4 +1009,27 @@ final class XcodeProjectConverterTests: SemelAppleTestCase {
         XCTAssertTrue(formula.contains("// QueryKit.framework, built by QueryKit in Frameworks/QueryKit/QueryKit.xcodeproj, is linked by Sequel Ace and not built"),
                       formula)
     }
+
+    // MARK: - Settings given as on xcodebuild's command line
+
+    private func converter(buildSettings: String) throws -> XcodeProjectConverter {
+        try XcodeProjectConverter(thisNode: NodeRecord(id: 1, kind: XcodeProjectConverter.kind, name: nil,
+                                                       properties: ["path": projectPath, "buildSettings": buildSettings],
+                                                       scheduled: false, identity: nil))
+    }
+
+    /// `KEY=VALUE` words, as `xcodebuild` takes them; a value may be empty or hold `=`.
+    func test_buildSettingsAreReadAsXcodebuildsWords() throws {
+        XCTAssertEqual(try converter(buildSettings: "TESTER_BUILD=YES  OTHER_FLAGS=-DA=1 EMPTY=").buildSettingOverrides,
+                       ["TESTER_BUILD": "YES", "OTHER_FLAGS": "-DA=1", "EMPTY": ""])
+    }
+
+    /// A word that is not `KEY=VALUE` is an error naming it, never a setting dropped.
+    func test_aBuildSettingThatIsNotKeyEqualsValueIsAnError() throws {
+        for word in ["YES", "=YES", "SOME-FLAG=YES"] {
+            XCTAssertThrowsError(try converter(buildSettings: "GOOD=1 \(word)").buildSettingOverrides, word) { error in
+                XCTAssertTrue("\(error)".contains(word), "\(word): \(error)")
+            }
+        }
+    }
 }

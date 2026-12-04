@@ -38,14 +38,15 @@ final class XcodeBuildSettingsTests: XCTestCase {
 
     /// One NetNewsWire target's settings, its files read from the fixture as `prepare`
     /// reads them from a clone.
-    private func settings(of targetName: String, configuration: String = "Debug", sdk: String = "macosx") throws -> XcodeBuildSettings {
+    private func settings(of targetName: String, configuration: String = "Debug", sdk: String = "macosx",
+                          overrides: [String: String] = [:]) throws -> XcodeBuildSettings {
         let project = try project()
         let target = try XCTUnwrap(project.targets.first { $0.name == targetName })
         let expansions = try XcodeProjectFacts.expansions(of: project.xcconfigPaths(for: target, configuration: configuration),
                                                           in: Self.netNewsWire)
         return try XcodeBuildSettings.resolve(project: project, target: target, configuration: configuration, sdk: sdk,
                                               xcconfig: { expansions[$0]?.assignments },
-                                              extra: ["TARGET_NAME": target.name])
+                                              extra: ["TARGET_NAME": target.name], overrides: overrides)
     }
 
     private func xcconfig(_ relativePath: String) throws -> Xcconfig {
@@ -239,6 +240,19 @@ final class XcodeBuildSettingsTests: XCTestCase {
         XCTAssertEqual(settings["PRODUCT_BUNDLE_IDENTIFIER"], "com.ranchero.NetNewsWire-Evergreen")
         XCTAssertEqual(settings["OTHER_SWIFT_FLAGS"], "-DRELEASE")
         XCTAssertNil(settings["SWIFT_ACTIVE_COMPILATION_CONDITIONS"])
+    }
+
+    /// A setting given as on `xcodebuild`'s command line beats every level, the target's
+    /// xcconfig and its configuration among them, and what refers to it reads it; a new
+    /// one is there too.
+    func test_aCommandLineSettingBeatsEveryLevel() throws {
+        let settings = try settings(of: "NetNewsWire-iOS", sdk: "iphonesimulator",
+                                    overrides: ["BUNDLE_ID_SUFFIX": "-TESTER", "IPHONEOS_DEPLOYMENT_TARGET": "18.0",
+                                                "SOME_TESTER_FLAG": "YES"])
+
+        XCTAssertEqual(settings["PRODUCT_BUNDLE_IDENTIFIER"], "com.ranchero.NetNewsWire.iOS-TESTER")
+        XCTAssertEqual(settings["IPHONEOS_DEPLOYMENT_TARGET"], "18.0")
+        XCTAssertEqual(settings["SOME_TESTER_FLAG"], "YES")
     }
 
     /// The iOS app for the simulator: the other side of every SDK condition, and a
