@@ -58,19 +58,17 @@ final class FilePlugin: CommandPlugin {
         let matcher = FileWildcardMatcher(input: ExternalFileSystemLister(rootDirectoryPath: context.baseDirectory))
         var entries: [FileWildcardEntry] = []
         for externalPathOrWildcard in arguments {
-            // The matcher is rooted at baseDirectory, and Path drops a leading slash, so an
-            // absolute path would silently be reinterpreted as relative and match nothing.
-            // Say so instead of doing nothing.
-            guard !externalPathOrWildcard.hasPrefix("/"), !externalPathOrWildcard.hasPrefix("~") else {
+            // A path on disk, read as a place under the base (`pathUnderBase`): relative from
+            // the session's current directory, absolute or from `~` as it is. Anywhere else —
+            // `..` past the base's root among them — it is refused, never read as the place of
+            // that name inside the base. The base itself is everything at its root.
+            guard let underBase = ExternalPathSanitizer.pathUnderBase(externalPathOrWildcard,
+                                                                      baseDirectory: context.baseDirectory,
+                                                                      currentDirectory: context.currentDirectoryPath) else {
                 context.outputError("push: \(externalPathOrWildcard): only paths under \(context.baseDirectory) can be pushed")
                 continue
             }
-
-            // Resolve the user-supplied wildcard relative to the internal current directory
-            // so that "push *.c" from "src/a" reads baseDirectory/src/a/*.c and stores
-            // the files at input:/src/a/*.c.  `resolve` also folds away "." and "..".
-            let effectiveWildcard = context.resolve(externalPathOrWildcard,
-                                                    relativeTo: context.currentDirectoryPath)
+            let effectiveWildcard = underBase.isEmpty ? Path("*") : underBase
 
             let matched = try matcher.findAllMatching(pathOrWildcard: effectiveWildcard)
             guard !matched.isEmpty else {
@@ -1070,7 +1068,13 @@ final class FilePlugin: CommandPlugin {
         // report can name.
         var removal = RemovalTally()
         for pathOrWildcard in pathsOrWildcards {
-            let fullPattern: Path = base.isEmpty ? Path(pathOrWildcard) : base / pathOrWildcard
+            // As `cd` and `cp` read a path: `.` and `..` folded, a leading `/` the root. The
+            // root itself is not removed: an empty pattern is not a removal anyone typed.
+            let fullPattern = context.resolve(pathOrWildcard, relativeTo: base)
+            guard !fullPattern.isEmpty else {
+                context.outputError("rm: \(pathOrWildcard): the root is not removed; `rm '*'` removes what it holds")
+                continue
+            }
             let takenBefore = removal.count
             let (last, _) = try context.request(.remove(pattern: fullPattern.string)) { part in
                 guard case .remove(let files, let folders) = part else {
