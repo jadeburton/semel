@@ -36,6 +36,30 @@ struct XcodeFormulaEmitter {
 
     let project: XcodeProject
     let build: Build
+
+    /// What the configuration asks of a target's Swift code generation, as Xcode's settings
+    /// say it: `SWIFT_OPTIMIZATION_LEVEL` as `optimisationLevel`, a whole-module compile where
+    /// `SWIFT_COMPILATION_MODE` is `wholemodule`, and `-g` where a dSYM is made
+    /// (`DEBUG_INFORMATION_FORMAT` `dwarf-with-dsym`). Literals, over the project's config:
+    /// a Release build is optimised whatever the config chooses for development builds, batch
+    /// among it. `-Onone`, Debug's, is left unsaid, the compiler's own default, so a Debug
+    /// build's compiles stay as they were; so is Debug's `dwarf`, for now: DWARF in a Debug
+    /// build's objects is for a debugger, and costs every development compile.
+    static func swiftCodeGeneration(_ settings: XcodeBuildSettings) -> [String: String] {
+        var literals: [String: String] = [:]
+        switch settings["SWIFT_OPTIMIZATION_LEVEL"] {
+        case "-O": literals["optimisationLevel"] = "speed"
+        case "-Osize": literals["optimisationLevel"] = "size"
+        default: break
+        }
+        if settings["SWIFT_COMPILATION_MODE"] == "wholemodule" {
+            literals["compilationMode"] = "wholeModule"
+        }
+        if settings["DEBUG_INFORMATION_FORMAT"] == "dwarf-with-dsym" && settings["GCC_GENERATE_DEBUGGING_SYMBOLS"] != "NO" {
+            literals["debugInformation"] = "true"
+        }
+        return literals
+    }
     /// Every local package of the project, relative to its folder: those it declares and
     /// those found in its synchronized folders (`LocalPackageSearch`).
     let localPackagePaths: [String]
@@ -812,6 +836,7 @@ struct XcodeFormulaEmitter {
         // literals a package target's `swiftSettings` become: facts about the target a
         // config file must not change.
         compilerLiterals.merge(try XcodeSwiftSettings(settings: settings, languageMode: identity.languageMode).literals()) { _, swift in swift }
+        compilerLiterals.merge(Self.swiftCodeGeneration(settings)) { _, configuration in configuration }
         var compilerArguments: [String] = []
         if target.isExtension {
             compilerArguments.append("-application-extension")

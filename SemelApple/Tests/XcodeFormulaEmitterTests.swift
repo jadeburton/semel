@@ -1354,4 +1354,32 @@ extension XcodeFormulaEmitterTests {
         XCTAssertFalse(formula.contains("executable_IceCubesApp"), formula)
         XCTAssertTrue(try block("func compiler_IceCubesApp() =", in: formula).contains("emitsModule: 'false'"))
     }
+
+    // MARK: - A configuration's code generation
+
+    /// Release's settings reach the Swift compile as literals over the project's config;
+    /// Debug's say nothing, so a Debug build's compiles are what they were.
+    func test_aReleaseConfigurationOptimisesWholeModulesWithDebugInformation() throws {
+        let release = XcodeBuildSettings(values: ["SWIFT_OPTIMIZATION_LEVEL": "-O", "SWIFT_COMPILATION_MODE": "wholemodule",
+                                                  "DEBUG_INFORMATION_FORMAT": "dwarf-with-dsym"])
+        let debug = XcodeBuildSettings(values: ["SWIFT_OPTIMIZATION_LEVEL": "-Onone", "SWIFT_COMPILATION_MODE": "singlefile",
+                                                "DEBUG_INFORMATION_FORMAT": "dwarf"])
+        let small = XcodeBuildSettings(values: ["SWIFT_OPTIMIZATION_LEVEL": "-Osize", "DEBUG_INFORMATION_FORMAT": "dwarf-with-dsym",
+                                                "GCC_GENERATE_DEBUGGING_SYMBOLS": "NO"])
+
+        XCTAssertEqual(XcodeFormulaEmitter.swiftCodeGeneration(release),
+                       ["optimisationLevel": "speed", "compilationMode": "wholeModule", "debugInformation": "true"])
+        XCTAssertEqual(XcodeFormulaEmitter.swiftCodeGeneration(debug), [:])
+        XCTAssertEqual(XcodeFormulaEmitter.swiftCodeGeneration(small), ["optimisationLevel": "size"])
+    }
+
+    /// In the formula: the application's compile carries them.
+    func test_theApplicationsCompileCarriesTheReleaseCodeGeneration() throws {
+        let formula = try formula(xcconfig: "SWIFT_OPTIMIZATION_LEVEL = -O\nSWIFT_COMPILATION_MODE = wholemodule\n"
+                                            + "DEBUG_INFORMATION_FORMAT = dwarf-with-dsym\n")
+
+        XCTAssertTrue(formula.contains("compilationMode: 'wholeModule'"), formula)
+        XCTAssertTrue(formula.contains("debugInformation: 'true'"), formula)
+        XCTAssertTrue(formula.contains("optimisationLevel: 'speed'"), formula)
+    }
 }

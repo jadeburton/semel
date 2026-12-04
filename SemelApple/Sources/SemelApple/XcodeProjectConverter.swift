@@ -105,7 +105,9 @@ public struct XcodeProjectConverter: Node {
     /// 31: what a simulator bundle's run-script phases add joins the tree at the bundle's
     /// root, where it was a second product of that name (B-172).
     /// 32: `buildSettings`, settings over every level, as on `xcodebuild`'s command line.
-    public static let implementationVersion = 32
+    /// 33: a Release configuration's Swift code generation — `SWIFT_OPTIMIZATION_LEVEL`,
+    /// `SWIFT_COMPILATION_MODE`, `-g` for `dwarf-with-dsym` — as compile literals.
+    public static let implementationVersion = 33
 
     // MARK: Ports
 
