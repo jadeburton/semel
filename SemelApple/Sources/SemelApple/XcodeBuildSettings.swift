@@ -72,13 +72,16 @@ struct XcodeBuildSettings {
     /// (`iphonesimulator`), with `xcconfig` giving, for each xcconfig path a configuration
     /// is based on (relative to the project's folder), its assignments with its includes
     /// spliced in — nil or empty for a file that is not there, which is then an empty
-    /// level — and `extra` as the values the converter itself knows (`TARGET_NAME`).
+    /// level — and `extra` as the values the converter itself knows (`TARGET_NAME`). Then
+    /// `overrides`, the settings a build is given on its command line, `xcodebuild … KEY=VALUE`,
+    /// over every level and every target.
     static func resolve(project: XcodeProject,
                         target: XcodeProject.Target,
                         configuration name: String,
                         sdk: String,
                         xcconfig: (String) -> [XcodeSettingAssignment]?,
-                        extra: [String: String]) throws -> XcodeBuildSettings {
+                        extra: [String: String],
+                        overrides: [String: String] = [:]) throws -> XcodeBuildSettings {
         guard let projectConfiguration = project.configuration(named: name) else {
             throw XcodeProjectError.noSuchConfiguration(name, available: project.configurations.map(\.name))
         }
@@ -95,6 +98,7 @@ struct XcodeBuildSettings {
         assignments += targetConfiguration.xcconfigPath.flatMap(xcconfig) ?? []
         assignments += Self.assignments(from: targetConfiguration.settings)
         assignments += Self.assignments(from: extra)
+        assignments += Self.assignments(from: overrides)
 
         let context = XcodeSettingContext(sdk: sdk, configuration: name)
         var evaluated = evaluate(assignments, in: context)
