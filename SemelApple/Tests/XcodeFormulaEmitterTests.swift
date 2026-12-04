@@ -1399,4 +1399,11 @@ extension XcodeFormulaEmitterTests {
                        ["include funcs SwiftFormulaConverter(path: 'input:/repo/Packages/Kit', root: 'input:/repo', configuration: 'release').formula"])
         XCTAssertEqual(try includes("Beta"), try includes("Release"))
     }
+
+    /// `DEAD_CODE_STRIPPING=YES` links the executable with `-dead_strip`, as Xcode does;
+    /// without it, no flag.
+    func test_deadCodeStrippingLinksWithDeadStrip() throws {
+        XCTAssertTrue(try formula(xcconfig: "DEAD_CODE_STRIPPING = YES\n").contains("-Xlinker,-dead_strip"))
+        XCTAssertFalse(try formula(xcconfig: "DEAD_CODE_STRIPPING = NO\n").contains("-dead_strip"))
+    }
 }

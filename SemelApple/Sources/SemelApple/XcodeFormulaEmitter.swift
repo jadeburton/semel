@@ -1209,6 +1209,11 @@ struct XcodeFormulaEmitter {
             // point, and the flag that marks it safe for one.
             linkerArguments += ["-Xlinker", "-e", "-Xlinker", "_NSExtensionMain", "-Xlinker", "-application_extension"]
         }
+        // Code nothing reaches left out, as Xcode links where `DEAD_CODE_STRIPPING` says so —
+        // but for a test host, whose test bundles resolve what they call in it when loaded.
+        if settings["DEAD_CODE_STRIPPING"] == "YES" && !isTestHost {
+            linkerArguments += ["-Xlinker", "-dead_strip"]
+        }
         var linkerLiterals = ["linkage": "executable", "outputName": identity.productName, "target": identity.target]
         // A test bundle is a loadable bundle linked against its host's executable, which it is
         // loaded into, with XCTest; and it finds the frameworks of the app it is in, or its own.

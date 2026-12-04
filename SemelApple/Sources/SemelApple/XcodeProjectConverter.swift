@@ -111,7 +111,8 @@ public struct XcodeProjectConverter: Node {
     /// build installs; packages built as release for every configuration but Debug.
     /// 34: a target's C and Objective-C compiled at its `GCC_OPTIMIZATION_LEVEL`, with DWARF
     /// for `dwarf-with-dsym`.
-    public static let implementationVersion = 34
+    /// 35: `DEAD_CODE_STRIPPING=YES` links with `-dead_strip`, but a test host.
+    public static let implementationVersion = 35
 
     // MARK: Ports
 

@@ -163,12 +163,12 @@ final class SequelAceFixtureTests: SemelAppleTestCase {
     // MARK: - What it links
 
     /// The frameworks phase's SDK libraries are `-l`s, in the phase's order, beside its
-    /// SDK frameworks.
+    /// SDK frameworks; and the code nothing reaches is stripped, as its settings say.
     func test_theSDKsLibrariesAreLinkedByName() throws {
         let formula = try appFormula()
 
         XCTAssertTrue(formula.contains("arguments: '-framework,Cocoa,-framework,Quartz,-framework,QuickLookUI,-framework,Security,"
-                                       + "-framework,WebKit,-lc++,-lz,-licucore,-lbz2'"), formula)
+                                       + "-framework,WebKit,-lc++,-lz,-licucore,-lbz2,-Xlinker,-dead_strip'"), formula)
     }
 
     /// `Frameworks/ShortcutRecorder.framework`, prebuilt and in the repository, is compiled
