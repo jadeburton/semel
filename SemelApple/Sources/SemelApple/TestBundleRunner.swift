@@ -66,7 +66,8 @@ public struct TestBundleRunner: Node {
     /// the library replaces every generator a test reaches with one seeded from it, so
     /// `UUID()`, `.random(in:)` and CryptoKit's keys give the same values in every run, and
     /// a result that depends on them is still a function of the inputs, the seed among them
-    /// (the owner, 2026-12-03). And one moment the wall clock starts at, 2026-01-01T00:00:00Z,
+    /// (the owner, 2026-12-03). Each test draws from a sequence of its own, from the seed and
+    /// its name, so which classes the walk admits does not change what a test draws. And one moment the wall clock starts at, 2026-01-01T00:00:00Z,
     /// running on from there, so `Date()` reads the same day in every run (the owner,
     /// 2026-12-03: a fixed start, not a frozen clock, which would never reach a deadline).
     static let environment = ["TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8", "SEMEL_LOCALE": "en_US",

@@ -142,9 +142,19 @@ Each a PR of its own:
    index gives: `ContinuousClock` is `_Concurrency`'s, and `ProcessInfo` and `Process` are
    named as `NSProcessInfo` and `NSTask`, by Objective-C USRs with no module, so the list
    names them by USR. The walk now runs whenever a package's tests are built.
-5. `verify-tests.sh` running a second seed and environment. A test that differs under a
+5. (Built.) `verify-tests.sh` running a second seed and environment. A test that differs under a
    shifted clock or another seed depends on a declared input, so the verifier reports it
    as information, apart from a difference between two runs under the node's own
-   conditions, which no input explains and which still fails the check.
+   conditions, which no input explains and which still fails the check. Each run now has
+   the node's environment and nothing of the caller's (before, it inherited the caller's,
+   Swift's hashing seeded among it); the caller's variables are a condition of their own.
+   Found on the way: with one generator for the whole process, a test's values depended on
+   the tests before it, and on whether they failed, since XCTest draws when it records a
+   failure; the verifier then blamed a later test for an earlier one's difference. The
+   library now starts the generator again at each test, from the seed and the test's name
+   (an XCTest observer it adds once the bundle loads), so what a test draws is its own,
+   whatever the walk admits around it (`TestConditionsPerTestSeedTests`). Once in three
+   runs of the verifier's own check a seeded test still differed under another locale;
+   not yet explained.
 6. One app's package re-walked, its list trimmed to what the shipped one does not cover,
    and the classes admitted counted.
