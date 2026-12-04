@@ -1064,3 +1064,42 @@ extension XcodeProjectTests {
                        ["IceCubesApp", "IceCubesShareExtension", "IceCubesTests"])
     }
 }
+
+// MARK: - UI-test bundles
+
+extension XcodeProjectTests {
+
+    /// The unit-test fixture with a UI-test bundle that depends on the app, which it tests
+    /// from its own runner, for the iPhone only.
+    static var uiTestFixture: String {
+        testFixture
+            .replacingOccurrences(of: "targets = ( T1, T2, T3 );", with: "targets = ( T1, T2, T3, T4 );")
+            .replacingOccurrences(of: #"SG4 = { isa = PBXFileSystemSynchronizedRootGroup; path = IceCubesTests; exceptions = ( ); sourceTree = "<group>"; };"#,
+                                  with: #"""
+                SG4 = { isa = PBXFileSystemSynchronizedRootGroup; path = IceCubesTests; exceptions = ( ); sourceTree = "<group>"; };
+                                T4 = { isa = PBXNativeTarget; name = IceCubesUITests; productType = "com.apple.product-type.bundle.ui-testing"; productReference = PR4; buildConfigurationList = CL5; buildPhases = ( ); dependencies = ( TD2 ); fileSystemSynchronizedGroups = ( SG5 ); packageProductDependencies = ( ); };
+                                TD2 = { isa = PBXTargetDependency; target = T1; };
+                                PR4 = { isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = IceCubesUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+                                CL5 = { isa = XCConfigurationList; buildConfigurations = ( C7 ); };
+                                C7 = { isa = XCBuildConfiguration; name = Debug; buildSettings = { PRODUCT_NAME = "$(TARGET_NAME)"; PRODUCT_BUNDLE_IDENTIFIER = com.example.IceCubesUITests; GENERATE_INFOPLIST_FILE = YES; TARGETED_DEVICE_FAMILY = 1; TEST_TARGET_NAME = IceCubesApp; }; };
+                                SG5 = { isa = PBXFileSystemSynchronizedRootGroup; path = IceCubesUITests; exceptions = ( ); sourceTree = "<group>"; };
+                """#)
+    }
+
+    /// A UI-test bundle that depends on the app tests it from outside: it is no bundle the
+    /// app hosts, and no bundle a build of the app alone builds.
+    func test_aUITestBundleThatDependsOnTheAppTestsIt() throws {
+        let project = try XcodeProject(pbxproj: Data(Self.uiTestFixture.utf8))
+        let app = try XCTUnwrap(project.applications.first)
+        let uiTests = try XCTUnwrap(project.targets.first { $0.name == "IceCubesUITests" })
+
+        XCTAssertTrue(uiTests.isUITestBundle)
+        XCTAssertTrue(uiTests.isTestBundle)
+        XCTAssertFalse(uiTests.isUnitTestBundle)
+        XCTAssertEqual(project.uiTestBundles(testing: app).map(\.name), ["IceCubesUITests"])
+        XCTAssertEqual(project.unitTestBundles(hostedBy: app).map(\.name), ["IceCubesTests"])
+        XCTAssertEqual(project.bundleTargets(of: app, includingTests: true).map(\.name),
+                       ["IceCubesApp", "IceCubesShareExtension", "IceCubesTests"])
+    }
+}
+

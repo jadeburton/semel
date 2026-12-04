@@ -36,7 +36,7 @@ final class InstalledToolsTests: XCTestCase {
     func test_everyToolTheToolchainsDeclareIsFoundOnThisMachine() {
         XCTAssertEqual(Set(registry.registeredDescriptors.map(\.name)),
                        ["clang", "libtool", "lex", "swiftc", "swift", "actool", "ibtool", "xcstringstool", "codesign", "momc", "xctest", "sh",
-                        "dsymutil", "strip"])
+                        "dsymutil", "strip", "XCTRunner"])
     }
 
     /// B-17. Every tool found here is registered under a fingerprint of the binary behind

@@ -113,7 +113,9 @@ public struct XcodeProjectConverter: Node {
     /// for `dwarf-with-dsym`.
     /// 35: `DEAD_CODE_STRIPPING=YES`, Xcode's default, links with `-dead_strip`, but a test host.
     /// 36: and so for a project that names it nowhere.
-    public static let implementationVersion = 36
+    /// 37: `tests: 'true'` on the simulator also builds each UI-test bundle testing the
+    /// application, into a runner application of its own, `<Bundle>-Runner.app`.
+    public static let implementationVersion = 37
 
     // MARK: Ports
 
@@ -140,7 +142,7 @@ public struct XcodeProjectConverter: Node {
     /// `SwiftFormulaConverter`'s.
     public static let configNamespaces: [String] =
         configNamespaces(compilingCFamilySources: true, compilingInterfaceBuilderDocuments: true, signingBundles: true,
-                         generatingScanners: true, compilingDataModels: true, runningScripts: true)
+                         generatingScanners: true, compilingDataModels: true, runningScripts: true, runningUITests: true)
 
     /// The ones a project's formula selects from, by what its targets hold: the clang
     /// tools only for a target with C-family sources, ibtool only for one with a xib or
@@ -151,7 +153,8 @@ public struct XcodeProjectConverter: Node {
     /// keys on every build.
     public static func configNamespaces(compilingCFamilySources: Bool, compilingInterfaceBuilderDocuments: Bool,
                                         signingBundles: Bool, generatingScanners: Bool,
-                                        compilingDataModels: Bool, runningScripts: Bool = false) -> [String] {
+                                        compilingDataModels: Bool, runningScripts: Bool = false,
+                                        runningUITests: Bool = false) -> [String] {
         var namespaces = [
             XcodeFormulaEmitter.swiftCompilerNamespace,
             XcodeFormulaEmitter.swiftLinkerNamespace,
@@ -177,6 +180,11 @@ public struct XcodeProjectConverter: Node {
         }
         if runningScripts {
             namespaces.append(ShellScriptPhaseConfiguration.settingNamespace)
+        }
+        // For the formula that asks for the tests, as a package's test blocks are written for
+        // the line that asks for its tests (B-172).
+        if runningUITests {
+            namespaces.append(UITestRunnerAppConfiguration.settingNamespace)
         }
         return namespaces
     }
@@ -251,7 +259,7 @@ public struct XcodeProjectConverter: Node {
     var applicationName: String? { thisNode.properties["application"] }
     /// `tests: 'true'`: the unit-test bundles the application hosts are built too, each into
     /// its `PlugIns/`, and the application is compiled for them — its module written, with
-    /// testing enabled. A formula's choice, apart from the formula that builds the app alone,
+    /// testing enabled; and on the simulator each UI-test bundle, in its runner application. A formula's choice, apart from the formula that builds the app alone,
     /// since an edit to the app would otherwise compile every test against it (B-172).
     var includesTests: Bool { thisNode.properties["tests"] == "true" }
     /// `buildSettings: 'TESTER_BUILD=YES OTHER=1'`: build settings given as on

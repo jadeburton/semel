@@ -183,7 +183,8 @@ public enum GeneratedFiles {
             signingBundles: XcodeProjectConverter.signsBundles(forSDK: platform.sdkName),
             generatingScanners: compiledSources.hasLexSources,
             compilingDataModels: compiledSources.hasDataModels,
-            runningScripts: compiledSources.hasScriptPhases)
+            runningScripts: compiledSources.hasScriptPhases,
+            runningUITests: compiledSources.hasUITestBundles && platform.sdkName == "iphonesimulator")
         var namespaces: [String] = []
         // A project compiles catalogs of its own, so the asset catalog compiler is among
         // `own` whatever its packages hold.
