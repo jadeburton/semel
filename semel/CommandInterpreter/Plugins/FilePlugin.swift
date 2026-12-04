@@ -45,6 +45,29 @@ final class FilePlugin: CommandPlugin {
 
     // MARK: - push
 
+    /// `path`, absolute or from `~`, as a path from `baseDirectory` — empty for the base
+    /// itself — or nil when it is not under it. Compared as written and with symlinks
+    /// resolved on either side: a base under `/tmp` is `/private/tmp` once resolved, and a
+    /// path typed either way names the same place.
+    static func pathFromBase(of path: String, baseDirectory: String) -> String? {
+        let expanded = (path.hasPrefix("~") ? (path as NSString).expandingTildeInPath : path) as NSString
+        let base = baseDirectory as NSString
+        let targets = [expanded.standardizingPath, expanded.resolvingSymlinksInPath]
+        let roots = [base.standardizingPath, base.resolvingSymlinksInPath]
+        for target in targets {
+            for root in roots {
+                if target == root {
+                    return ""
+                }
+                let prefix = root.hasSuffix("/") ? root : root + "/"
+                if target.hasPrefix(prefix) {
+                    return String(target.dropFirst(prefix.count))
+                }
+            }
+        }
+        return nil
+    }
+
     /// Several paths are one push: one batch, one work list — so a file two of them reach
     /// is sent once — and one report, which counts rather than names once the list is
     /// long. What `semel-watch` issues for a burst of saves; a path that matches nothing is
@@ -58,18 +81,23 @@ final class FilePlugin: CommandPlugin {
         let matcher = FileWildcardMatcher(input: ExternalFileSystemLister(rootDirectoryPath: context.baseDirectory))
         var entries: [FileWildcardEntry] = []
         for externalPathOrWildcard in arguments {
-            // The matcher is rooted at baseDirectory, and Path drops a leading slash, so an
-            // absolute path would silently be reinterpreted as relative and match nothing.
-            // Say so instead of doing nothing.
-            guard !externalPathOrWildcard.hasPrefix("/"), !externalPathOrWildcard.hasPrefix("~") else {
-                context.outputError("push: \(externalPathOrWildcard): only paths under \(context.baseDirectory) can be pushed")
-                continue
+            // A path on disk — absolute, or from `~` — names a place under baseDirectory or
+            // nowhere the engine holds: under it, it is pushed as its path from there, which
+            // `resolve` reads from the root whatever the current directory; anywhere else it
+            // is refused, rather than read as relative and matching nothing.
+            var pathOrWildcard = externalPathOrWildcard
+            if externalPathOrWildcard.hasPrefix("/") || externalPathOrWildcard.hasPrefix("~") {
+                guard let underBase = Self.pathFromBase(of: externalPathOrWildcard, baseDirectory: context.baseDirectory) else {
+                    context.outputError("push: \(externalPathOrWildcard): only paths under \(context.baseDirectory) can be pushed")
+                    continue
+                }
+                pathOrWildcard = "/" + underBase
             }
 
             // Resolve the user-supplied wildcard relative to the internal current directory
             // so that "push *.c" from "src/a" reads baseDirectory/src/a/*.c and stores
             // the files at input:/src/a/*.c.  `resolve` also folds away "." and "..".
-            let effectiveWildcard = context.resolve(externalPathOrWildcard,
+            let effectiveWildcard = context.resolve(pathOrWildcard,
                                                     relativeTo: context.currentDirectoryPath)
 
             let matched = try matcher.findAllMatching(pathOrWildcard: effectiveWildcard)

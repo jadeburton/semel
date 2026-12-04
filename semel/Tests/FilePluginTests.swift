@@ -326,11 +326,41 @@ final class FilePluginTests: XCTestCase {
         XCTAssertEqual(connection.daemonRequests.last, .endBatch)
     }
 
-    func test_pushOfAnAbsolutePathIsRefusedWithoutSendingAnything() throws {
+    func test_pushOfAnAbsolutePathOutsideTheBaseIsRefusedWithoutSendingAnything() throws {
         try run("push", ["/etc/hosts"])
 
         XCTAssertTrue(connection.requests.isEmpty)
         XCTAssertEqual(context.errors, ["push: /etc/hosts: only paths under \(externalRoot.path) can be pushed"])
+    }
+
+    /// An absolute path under the base is the file it names there, pushed as its relative
+    /// path would be, from whatever the current directory is.
+    func test_pushOfAnAbsolutePathUnderTheBaseSendsThatFile() throws {
+        try write("src/a.c", "int main() {}")
+        context.currentDirectoryPath = Path("other")
+        connection.reply(.ok)
+        connection.reply(.pushFile(didChange: true))
+        connection.reply(.ok)
+
+        try run("push", [externalRoot.appendingPathComponent("src/a.c").path])
+
+        XCTAssertEqual(connection.daemonRequests, [.beginBatch, .pushFile(path: "src/a.c", mode: 0o644), .endBatch])
+        XCTAssertTrue(context.errors.isEmpty, "\(context.errors)")
+    }
+
+    /// Written with symlinks resolved — `/private/tmp` for a base under `/tmp` — or not, or
+    /// from `~`, a path under the base is under it; one beside it is not.
+    func test_aPathIsUnderTheBaseHoweverItIsWritten() throws {
+        let base = externalRoot.path
+        let resolved = (base as NSString).resolvingSymlinksInPath
+        XCTAssertEqual(FilePlugin.pathFromBase(of: base + "/src/a.c", baseDirectory: base), "src/a.c")
+        XCTAssertEqual(FilePlugin.pathFromBase(of: resolved + "/src/a.c", baseDirectory: base), "src/a.c")
+        XCTAssertEqual(FilePlugin.pathFromBase(of: base + "/src/a.c", baseDirectory: resolved), "src/a.c")
+        XCTAssertEqual(FilePlugin.pathFromBase(of: base + "/src/*.c", baseDirectory: base), "src/*.c")
+        XCTAssertEqual(FilePlugin.pathFromBase(of: base + "/", baseDirectory: base), "")
+        XCTAssertEqual(FilePlugin.pathFromBase(of: "~/project/a.c", baseDirectory: NSHomeDirectory() + "/project"), "a.c")
+        XCTAssertNil(FilePlugin.pathFromBase(of: base + "-other/a.c", baseDirectory: base))
+        XCTAssertNil(FilePlugin.pathFromBase(of: "/etc/hosts", baseDirectory: base))
     }
 
     func test_pushOfNothingIsAnError() throws {
