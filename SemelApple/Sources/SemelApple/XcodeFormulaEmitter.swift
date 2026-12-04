@@ -36,6 +36,41 @@ struct XcodeFormulaEmitter {
 
     let project: XcodeProject
     let build: Build
+
+    /// What a target's settings ask of its executable's symbols, as Xcode's: a dSYM where
+    /// `DEBUG_INFORMATION_FORMAT` is `dwarf-with-dsym`, and the executable stripped, in
+    /// `STRIP_STYLE`, when the build installs (`DEPLOYMENT_POSTPROCESSING=YES`, which
+    /// `xcodebuild archive` sets, as a release formula's `buildSettings` does) and
+    /// `STRIP_INSTALLED_PRODUCT` is not `NO`.
+    static func debugSymbols(_ settings: XcodeBuildSettings) -> (makesDSYM: Bool, strips: Bool, style: String) {
+        let makesDSYM = settings["DEBUG_INFORMATION_FORMAT"] == "dwarf-with-dsym" && settings["GCC_GENERATE_DEBUGGING_SYMBOLS"] != "NO"
+        let strips = settings["DEPLOYMENT_POSTPROCESSING"] == "YES" && settings["STRIP_INSTALLED_PRODUCT"] != "NO"
+        return (makesDSYM, strips, settings["STRIP_STYLE"].flatMap { $0.isEmpty ? nil : $0 } ?? "all")
+    }
+
+    /// What the configuration asks of a target's Swift code generation, as Xcode's settings
+    /// say it: `SWIFT_OPTIMIZATION_LEVEL` as `optimisationLevel`, a whole-module compile where
+    /// `SWIFT_COMPILATION_MODE` is `wholemodule`, and `-g` where a dSYM is made
+    /// (`DEBUG_INFORMATION_FORMAT` `dwarf-with-dsym`). Literals, over the project's config:
+    /// a Release build is optimised whatever the config chooses for development builds, batch
+    /// among it. `-Onone`, Debug's, is left unsaid, the compiler's own default, so a Debug
+    /// build's compiles stay as they were; so is Debug's `dwarf`, for now: DWARF in a Debug
+    /// build's objects is for a debugger, and costs every development compile.
+    static func swiftCodeGeneration(_ settings: XcodeBuildSettings) -> [String: String] {
+        var literals: [String: String] = [:]
+        switch settings["SWIFT_OPTIMIZATION_LEVEL"] {
+        case "-O": literals["optimisationLevel"] = "speed"
+        case "-Osize": literals["optimisationLevel"] = "size"
+        default: break
+        }
+        if settings["SWIFT_COMPILATION_MODE"] == "wholemodule" {
+            literals["compilationMode"] = "wholeModule"
+        }
+        if settings["DEBUG_INFORMATION_FORMAT"] == "dwarf-with-dsym" && settings["GCC_GENERATE_DEBUGGING_SYMBOLS"] != "NO" {
+            literals["debugInformation"] = "true"
+        }
+        return literals
+    }
     /// Every local package of the project, relative to its folder: those it declares and
     /// those found in its synchronized folders (`LocalPackageSearch`).
     let localPackagePaths: [String]
@@ -609,8 +644,11 @@ struct XcodeFormulaEmitter {
                 folders.append("\(build.root)/Dependencies/\(name)")
             }
         }
+        // A package has two configurations, and Xcode builds it in Release for every one of
+        // the project's but Debug.
+        let configuration = build.configuration == "Debug" ? "" : ", configuration: 'release'"
         return Array(Set(folders)).sorted().map {
-            "include funcs SwiftFormulaConverter(path: '\($0)', root: '\(build.root)').formula"
+            "include funcs SwiftFormulaConverter(path: '\($0)', root: '\(build.root)'\(configuration)).formula"
         }
     }
 
@@ -812,6 +850,7 @@ struct XcodeFormulaEmitter {
         // literals a package target's `swiftSettings` become: facts about the target a
         // config file must not change.
         compilerLiterals.merge(try XcodeSwiftSettings(settings: settings, languageMode: identity.languageMode).literals()) { _, swift in swift }
+        compilerLiterals.merge(Self.swiftCodeGeneration(settings)) { _, configuration in configuration }
         var compilerArguments: [String] = []
         if target.isExtension {
             compilerArguments.append("-application-extension")
@@ -1170,6 +1209,11 @@ struct XcodeFormulaEmitter {
             // point, and the flag that marks it safe for one.
             linkerArguments += ["-Xlinker", "-e", "-Xlinker", "_NSExtensionMain", "-Xlinker", "-application_extension"]
         }
+        // Code nothing reaches left out, as Xcode links where `DEAD_CODE_STRIPPING` says so —
+        // but for a test host, whose test bundles resolve what they call in it when loaded.
+        if settings["DEAD_CODE_STRIPPING"] == "YES" && !isTestHost {
+            linkerArguments += ["-Xlinker", "-dead_strip"]
+        }
         var linkerLiterals = ["linkage": "executable", "outputName": identity.productName, "target": identity.target]
         // A test bundle is a loadable bundle linked against its host's executable, which it is
         // loaded into, with XCTest; and it finds the frameworks of the app it is in, or its own.
@@ -1215,10 +1259,34 @@ struct XcodeFormulaEmitter {
             (entitlements.map { ",\n        entitlements: ['entitlements': \($0)]" } ?? "") +
             (testHost.map { ",\n        bundleLoader: ['loader': \($0.executable)]" } ?? "") +
             "\n    )"
-        if isTestHost {
-            // Named, so the test bundles can link against it.
+        let symbols = Self.debugSymbols(settings)
+        if isTestHost || symbols.makesDSYM || symbols.strips {
+            // Named, so the test bundles can link against it, and the dSYM and the strip read it.
             blocks.append("func executable_\(name)() =\n" + linker)
-            products.append(.file(path: layout.executablePath(named: identity.productName), expression: " executable_\(name)().output"))
+            var executable = "executable_\(name)().output"
+            let executableWire = "[\(Self.quoted(identity.productName)): executable_\(name)().output]"
+            if symbols.makesDSYM {
+                // From the unstripped executable and the objects its debug map names, laid as
+                // the link laid them; a product of its own beside the bundle, as Xcode's
+                // archive keeps it.
+                blocks.append(
+                    "func dsym_\(name)() =\n" +
+                    "    DSYMGenerator(\n" +
+                    "        configuration: ['config': \(configuration(namespace: DSYMGeneratorConfiguration.settingNamespace, literals: [:]))],\n" +
+                    "        executable: \(executableWire)" +
+                    (objectEntries.isEmpty ? "" : ",\n        input: \(linkerInput)") +
+                    ",\n        objectTrees: [\n" + linkedTrees.joined(separator: ",\n") + "\n        ]\n    )")
+                blocks.append("product \(Self.quoted(target.productFileName + ".dSYM/")) = dsym_\(name)().dsym")
+            }
+            if symbols.strips {
+                blocks.append(
+                    "func stripped_\(name)() =\n" +
+                    "    SymbolStripper(\n" +
+                    "        configuration: ['config': \(configuration(namespace: SymbolStripperConfiguration.settingNamespace, literals: ["style": symbols.style]))],\n" +
+                    "        executable: \(executableWire)\n    )")
+                executable = "stripped_\(name)().output"
+            }
+            products.append(.file(path: layout.executablePath(named: identity.productName), expression: " " + executable))
         } else {
             products.append(.file(path: layout.executablePath(named: identity.productName), expression: "\n" + linker + ".output"))
         }
@@ -1910,7 +1978,19 @@ struct XcodeFormulaEmitter {
         if let standard = settings["CLANG_CXX_LANGUAGE_STANDARD"], !standard.isEmpty, standard != "compiler-default" {
             literals["cxxStandard"] = standard
         }
-        result.compilerLiterals = ObjectiveCSources.withArguments(literals, Self.compileStageFlags(result.otherFlags))
+        // The configuration's code generation: `GCC_OPTIMIZATION_LEVEL` for the compile and,
+        // for the macros it defines, the preprocessing; DWARF for a dSYM. Debug's `0` is left
+        // unsaid, the compiler's own default, so a Debug build's compiles stay as they were.
+        let level = settings["GCC_OPTIMIZATION_LEVEL"].flatMap { $0.isEmpty || $0 == "0" ? nil : $0 }
+        var compileLiterals = literals
+        if let level {
+            literals["optimisationLevel"] = level
+            compileLiterals["optimisationLevel"] = level
+        }
+        if Self.debugSymbols(settings).makesDSYM {
+            compileLiterals["debugInformation"] = "true"
+        }
+        result.compilerLiterals = ObjectiveCSources.withArguments(compileLiterals, Self.compileStageFlags(result.otherFlags))
         if !result.defines.isEmpty {
             literals["defines"] = result.defines.joined(separator: ",")
         }

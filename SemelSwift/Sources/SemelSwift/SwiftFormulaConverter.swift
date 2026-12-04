@@ -191,7 +191,10 @@ struct SwiftFormulaConverter: Node {
     /// passes over, so cargo accepts them.
     /// 36: the tests' own modules are walked with or without `testCallList`, which is the
     /// project's list over the shipped one (the test-leaves design, step 4).
-    public static let implementationVersion = 36
+    /// 37: `configuration: 'release'` compiles every Swift target optimised, whole-module and
+    /// with debug information, as `swift build -c release` and Xcode's Release do.
+    /// 38: and a release build's C-family targets at `-Os`, the compile with DWARF.
+    public static let implementationVersion = 38
 
     /// The config namespaces a formula this converter emits selects from. `prepare`
     /// writes a block for each of these and no other, because a block nothing reads is
@@ -320,6 +323,32 @@ struct SwiftFormulaConverter: Node {
     static let testCallWalkerNode   = "TestCallWalker"
 
     var includesTests: Bool { thisNode.properties[Self.testsProperty] == "true" }
+
+    /// `configuration: 'release'`: the package built as `swift build -c release` builds it,
+    /// and as Xcode builds a package for any configuration but Debug — each Swift target
+    /// optimised for speed, compiled as one module, with DWARF for the dSYM of what links it.
+    /// Literals over the project's config, which may choose batch compiles for development.
+    /// `debug`, the default, leaves the code generation to that config, as before.
+    static let configurationProperty = "configuration"
+
+    var isReleaseBuild: Bool {
+        get throws {
+            switch thisNode.properties[Self.configurationProperty] ?? "debug" {
+            case "debug": return false
+            case "release": return true
+            case let other:
+                throw ErrorCondition.settingNotAccepted(key: Self.configurationProperty, value: other, accepted: ["debug", "release"])
+            }
+        }
+    }
+
+    /// What a release build adds to a Swift target's compile.
+    static let releaseCodeGeneration = ["optimisationLevel": "speed", "compilationMode": "wholeModule", "debugInformation": "true"]
+    /// And to a C-family target's: optimised for size, as Xcode's Release builds a package's
+    /// C (`GCC_OPTIMIZATION_LEVEL` `s`), with DWARF; the preprocessing is told the level,
+    /// for the macros it defines.
+    static let releaseClangCompile = ["optimisationLevel": "s", "debugInformation": "true"]
+    static let releaseClangPreprocess = ["optimisationLevel": "s"]
 
     /// The platform a test bundle is built and run in, as SwiftPM names it: the Mac that
     /// builds, where `xctest` runs it.
@@ -3328,6 +3357,9 @@ struct SwiftFormulaConverter: Node {
         if !headersOnly.isEmpty {
             literals["headersOnlyFolders"] = headersOnly.joined(separator: ",")
         }
+        if (try? isReleaseBuild) == true {
+            literals.merge(Self.releaseClangPreprocess) { _, release in release }
+        }
         let configExpr = Self.configurationExpression(namespace: Self.clangPreprocessorNamespace,
                                                       packageFolder: buildRoot(defaultingTo: packageFolder),
                                                       literals: literals)
@@ -3405,6 +3437,9 @@ struct SwiftFormulaConverter: Node {
         var compilerLiterals = objectiveCLiterals(target: target, includingModuleName: false)
         if clangInfo.hasObjectiveC {
             compilerLiterals["defines"] = (["\(Self.swiftPackageCondition)=1"] + target.cDefines).joined(separator: ",")
+        }
+        if (try? isReleaseBuild) == true {
+            compilerLiterals.merge(Self.releaseClangCompile) { _, release in release }
         }
         let configExpr = Self.configurationExpression(namespace: Self.clangCompilerNamespace,
                                                       packageFolder: buildRoot(defaultingTo: packageFolder),
@@ -3517,6 +3552,9 @@ struct SwiftFormulaConverter: Node {
         }
         if !(target.exclude + generatedSwift.excluded).isEmpty {
             derived["excludedPaths"] = (target.exclude + generatedSwift.excluded).joined(separator: ",")
+        }
+        if try isReleaseBuild {
+            derived.merge(Self.releaseCodeGeneration) { _, release in release }
         }
 
         // The root package's own folder, not `pkgRoot`: configuration is a property of the

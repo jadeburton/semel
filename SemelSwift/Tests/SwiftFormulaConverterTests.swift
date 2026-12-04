@@ -170,10 +170,11 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
                          json: String,
                          externalManifests: [String: String] = [:],
                          folderContents: [String: [FolderManifestEntry]] = [:],
-                         linkerSettings: String? = nil) throws -> String {
+                         linkerSettings: String? = nil,
+                         properties: [String: String] = [:]) throws -> String {
         let output = try convert(packageFolder: packageFolder, json: json,
                                  externalManifests: externalManifests, folderContents: folderContents,
-                                 linkerSettings: linkerSettings)
+                                 linkerSettings: linkerSettings, properties: properties)
         return try XCTUnwrap(output.outputValues[SwiftFormulaConverter.formulaOutput]).expectValue().resolveAsString()
     }
 
@@ -2356,6 +2357,20 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
                       deepConversion.formula)
     }
 
+    /// A release build preprocesses and compiles a C target at `-Os`, as Xcode's Release
+    /// builds a package's C, the compile with DWARF; a debug one says neither.
+    func test_aReleaseBuildCompilesCTargetsForSizeWithDebugInformation() throws {
+        let release = try formula(json: appOverCLib, folderContents: cFolders, properties: ["configuration": "release"])
+        let debug = try formula(json: appOverCLib, folderContents: cFolders)
+
+        let preprocessor = try XCTUnwrap(release.components(separatedBy: "\n\n").first { $0.hasPrefix("func preprocessCLib(path)") })
+        XCTAssertTrue(preprocessor.contains("optimisationLevel: 's'"), preprocessor)
+        XCTAssertFalse(preprocessor.contains("debugInformation"), preprocessor)
+        let product = try productBlock("App", in: release)
+        XCTAssertTrue(product.contains("debugInformation: 'true', optimisationLevel: 's'"), product)
+        XCTAssertFalse(debug.contains("optimisationLevel"), debug)
+    }
+
     func test_aTargetWhoseFolderHoldsCSourcesIsBuiltThroughTheClangNodes() throws {
         let result = try formula(json: appOverCLib, folderContents: cFolders)
 
@@ -3365,6 +3380,28 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
         let output = try convert(json: packageWithTests, folderContents: packageWithTestsFolders,
                                  linkerSettings: "sdk=\(sdk)\n", properties: properties)
         return try XCTUnwrap(output.outputValues[SwiftFormulaConverter.formulaOutput]).expectValue().resolveAsString()
+    }
+
+    // MARK: - A release build
+
+    /// `configuration: 'release'` compiles each Swift target optimised, as one module, with
+    /// debug information; without it, the compile says none of that.
+    func test_aReleaseBuildCompilesOptimisedWholeModulesWithDebugInformation() throws {
+        let release = try funcDefinition("compilerKit", in: try testsFormula(properties: ["configuration": "release"]))
+        let debug = try funcDefinition("compilerKit", in: try testsFormula(properties: [:]))
+
+        for literal in ["optimisationLevel: 'speed'", "compilationMode: 'wholeModule'", "debugInformation: 'true'"] {
+            XCTAssertTrue(release.contains(literal), "\(literal) in:\n\(release)")
+            XCTAssertFalse(debug.contains(literal), "\(literal) in:\n\(debug)")
+        }
+        XCTAssertEqual(try testsFormula(properties: ["configuration": "debug"]), try testsFormula(properties: [:]))
+    }
+
+    /// A configuration a package does not have is an error naming the two it has.
+    func test_anUnknownConfigurationIsAnError() {
+        XCTAssertThrowsError(try testsFormula(properties: ["configuration": "Release"])) { error in
+            XCTAssertTrue("\(error)".contains("debug") && "\(error)".contains("release"), "\(error)")
+        }
     }
 
     /// The library is compiled again with testing enabled, for the tests' `@testable

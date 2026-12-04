@@ -105,7 +105,15 @@ public struct XcodeProjectConverter: Node {
     /// 31: what a simulator bundle's run-script phases add joins the tree at the bundle's
     /// root, where it was a second product of that name (B-172).
     /// 32: `buildSettings`, settings over every level, as on `xcodebuild`'s command line.
-    public static let implementationVersion = 32
+    /// 33: a Release configuration's Swift code generation — `SWIFT_OPTIMIZATION_LEVEL`,
+    /// `SWIFT_COMPILATION_MODE`, `-g` for `dwarf-with-dsym` — as compile literals; a dSYM
+    /// product beside each bundle for `dwarf-with-dsym`, and its executable stripped when the
+    /// build installs; packages built as release for every configuration but Debug.
+    /// 34: a target's C and Objective-C compiled at its `GCC_OPTIMIZATION_LEVEL`, with DWARF
+    /// for `dwarf-with-dsym`.
+    /// 35: `DEAD_CODE_STRIPPING=YES`, Xcode's default, links with `-dead_strip`, but a test host.
+    /// 36: and so for a project that names it nowhere.
+    public static let implementationVersion = 36
 
     // MARK: Ports
 
@@ -154,7 +162,9 @@ public struct XcodeProjectConverter: Node {
             namespaces.append(IBToolCompilerConfiguration.settingNamespace)
         }
         if signingBundles {
-            namespaces.append(CodeSignerConfiguration.settingNamespace)
+            // A signed build is the one a release is: its dSYM and stripped executable too.
+            namespaces += [CodeSignerConfiguration.settingNamespace, DSYMGeneratorConfiguration.settingNamespace,
+                           SymbolStripperConfiguration.settingNamespace]
         }
         if compilingCFamilySources {
             namespaces += [XcodeFormulaEmitter.clangPreprocessorNamespace, XcodeFormulaEmitter.clangCompilerNamespace]

@@ -26,6 +26,12 @@ struct SwiftCompilerConfiguration {
     /// Compiler-only: the linker takes no optimisation flag, so this key lives under
     /// `swift.compiler` and the linker's selector never sees it.
     let optimisationLevel: String?
+    /// `debugInformation=true`: DWARF in each object, `-g`, for a dSYM made from the link,
+    /// as an Xcode configuration whose `DEBUG_INFORMATION_FORMAT` is `dwarf-with-dsym` asks.
+    /// Its paths are the input file system's and `/semel` for the sandbox
+    /// (`-file-compilation-dir`), and it names no imported Clang module's cache file, so a
+    /// compile gives the same bytes every run and on every machine. Off unless stated.
+    let debugInformation: Bool
     let moduleName: String
     let parseAsLibrary: Bool
     /// The target's `.swiftLanguageMode`, carried by the converter as a literal; nil means
@@ -149,6 +155,7 @@ struct SwiftCompilerConfiguration {
         emitsModule = properties["emitsModule"] != "false"
         findsTestingModules = properties["findsTestingModules"] == "true"
         callGraph = properties[Self.callGraphKey] == "true"
+        debugInformation = properties["debugInformation"] == "true"
     }
 
     /// The setting that asks for the call graph; the cache key reads it too.
@@ -930,6 +937,14 @@ struct SwiftCompiler: Node {
         }
         if let optimisation = try swiftOptimisationFlag(inputs.configuration.optimisationLevel) {
             arguments.append(optimisation)
+        }
+        if inputs.configuration.debugInformation {
+            arguments.append("-g")
+            // Without the skeleton records -g adds for each imported Clang module, which name
+            // its precompiled module by its path in this run's module cache, in the sandbox:
+            // they lead a debugger to the module's types, and a dSYM made to symbolicate a
+            // crash needs none of them.
+            arguments.append(contentsOf: ["-Xfrontend", "-no-clang-module-breadcrumbs"])
         }
         if !isBatch {
             arguments.append("-o");                          arguments.append(objectOutput)

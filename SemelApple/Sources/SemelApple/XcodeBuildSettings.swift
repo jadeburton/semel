@@ -319,6 +319,9 @@ struct XcodeBuildSettings {
         "SWIFT_UPCOMING_FEATURE_NONISOLATED_NONSENDING_BY_DEFAULT": "$(SWIFT_APPROACHABLE_CONCURRENCY)",
         "SWIFT_ENABLE_BARE_SLASH_REGEX": "YES",
         "SWIFT_EXPERIMENTAL_FEATURE_DEBUG_DESCRIPTION_MACRO": "YES",
+        // Xcode links with `-dead_strip` unless a project says otherwise (Xcode 26's
+        // `showBuildSettings` for a project that names it nowhere).
+        "DEAD_CODE_STRIPPING": "YES",
     ]
 
     /// What Xcode itself sets from the project and the kind of target, beneath every level

@@ -535,7 +535,7 @@ final class XcodeFormulaEmitterTests: XCTestCase {
         XCTAssertTrue(formula.contains("product 'Ice Cubes.app/Ice Cubes' =\n    SwiftLinker("), formula)
         XCTAssertTrue(formula.contains("linkage: 'executable'"), formula)
         XCTAssertTrue(formula.contains("outputName: 'Ice Cubes'"), formula)
-        XCTAssertTrue(formula.contains("arguments: '-framework,QuickLook'"), formula)
+        XCTAssertTrue(formula.contains("arguments: '-framework,QuickLook,-Xlinker,-dead_strip'"), formula)
         XCTAssertTrue(formula.contains("objectTrees: [\n        'Ice_Cubes objects': compiler_IceCubesApp().objects,\n"), formula)
         XCTAssertTrue(formula.contains("'Timeline': objects_Timeline().files"), formula)
     }
@@ -921,7 +921,8 @@ final class XcodeFormulaEmitterTests: XCTestCase {
         XCTAssertTrue(formula.contains("arguments: '-application-extension', defines: 'DEBUG'"), formula)
         XCTAssertTrue(formula.contains("'Entity.swift': StaticFile(path: 'input:/repo/IceCubesApp/Shared/Entity.swift').output"), formula)
         XCTAssertTrue(formula.contains("product '\(appex)/IceCubesShareExtension' =\n    SwiftLinker("), formula)
-        XCTAssertTrue(formula.contains("arguments: '-Xlinker,-e,-Xlinker,_NSExtensionMain,-Xlinker,-application_extension'"), formula)
+        XCTAssertTrue(formula.contains("arguments: '-Xlinker,-e,-Xlinker,_NSExtensionMain,-Xlinker,-application_extension,-Xlinker,-dead_strip'"),
+                      formula)
         XCTAssertTrue(formula.contains("product '\(appex)/glass.wav' = StaticFile(path: 'input:/repo/IceCubesApp/Embeds/glass.wav').output"), formula)
         XCTAssertTrue(formula.contains("product '\(appex)/Info.plist' = infoPlist_IceCubesShareExtension().plist"), formula)
         XCTAssertTrue(formula.contains("\"CFBundlePackageType\":\"XPC!\""), formula)
@@ -1353,5 +1354,57 @@ extension XcodeFormulaEmitterTests {
         XCTAssertFalse(formula.contains("IceCubesTests"), formula)
         XCTAssertFalse(formula.contains("executable_IceCubesApp"), formula)
         XCTAssertTrue(try block("func compiler_IceCubesApp() =", in: formula).contains("emitsModule: 'false'"))
+    }
+
+    // MARK: - A configuration's code generation
+
+    /// Release's settings reach the Swift compile as literals over the project's config;
+    /// Debug's say nothing, so a Debug build's compiles are what they were.
+    func test_aReleaseConfigurationOptimisesWholeModulesWithDebugInformation() throws {
+        let release = XcodeBuildSettings(values: ["SWIFT_OPTIMIZATION_LEVEL": "-O", "SWIFT_COMPILATION_MODE": "wholemodule",
+                                                  "DEBUG_INFORMATION_FORMAT": "dwarf-with-dsym"])
+        let debug = XcodeBuildSettings(values: ["SWIFT_OPTIMIZATION_LEVEL": "-Onone", "SWIFT_COMPILATION_MODE": "singlefile",
+                                                "DEBUG_INFORMATION_FORMAT": "dwarf"])
+        let small = XcodeBuildSettings(values: ["SWIFT_OPTIMIZATION_LEVEL": "-Osize", "DEBUG_INFORMATION_FORMAT": "dwarf-with-dsym",
+                                                "GCC_GENERATE_DEBUGGING_SYMBOLS": "NO"])
+
+        XCTAssertEqual(XcodeFormulaEmitter.swiftCodeGeneration(release),
+                       ["optimisationLevel": "speed", "compilationMode": "wholeModule", "debugInformation": "true"])
+        XCTAssertEqual(XcodeFormulaEmitter.swiftCodeGeneration(debug), [:])
+        XCTAssertEqual(XcodeFormulaEmitter.swiftCodeGeneration(small), ["optimisationLevel": "size"])
+    }
+
+    /// In the formula: the application's compile carries them.
+    func test_theApplicationsCompileCarriesTheReleaseCodeGeneration() throws {
+        let formula = try formula(xcconfig: "SWIFT_OPTIMIZATION_LEVEL = -O\nSWIFT_COMPILATION_MODE = wholemodule\n"
+                                            + "DEBUG_INFORMATION_FORMAT = dwarf-with-dsym\n")
+
+        XCTAssertTrue(formula.contains("compilationMode: 'wholeModule'"), formula)
+        XCTAssertTrue(formula.contains("debugInformation: 'true'"), formula)
+        XCTAssertTrue(formula.contains("optimisationLevel: 'speed'"), formula)
+    }
+
+    /// The packages a target links are built in Release for every configuration but Debug,
+    /// as Xcode builds them.
+    func test_packagesAreIncludedInReleaseForEveryConfigurationButDebug() throws {
+        func includes(_ configuration: String) throws -> [String] {
+            let build = XcodeFormulaEmitter.Build(root: "input:/repo", projectFolder: "input:/repo", configuration: configuration,
+                                                  sdk: "iphoneos")
+            let emitter = XcodeFormulaEmitter(project: try XcodeProject(pbxproj: Data(XcodeProjectTests.fixture.utf8)), build: build,
+                                              localPackagePaths: ["Packages/Kit"])
+            return emitter.includes(for: [])
+        }
+
+        XCTAssertEqual(try includes("Debug"), ["include funcs SwiftFormulaConverter(path: 'input:/repo/Packages/Kit', root: 'input:/repo').formula"])
+        XCTAssertEqual(try includes("Release"),
+                       ["include funcs SwiftFormulaConverter(path: 'input:/repo/Packages/Kit', root: 'input:/repo', configuration: 'release').formula"])
+        XCTAssertEqual(try includes("Beta"), try includes("Release"))
+    }
+
+    /// `DEAD_CODE_STRIPPING`, `YES` unless a project says otherwise, links the executable with
+    /// `-dead_strip`, as Xcode does; `NO`, no flag.
+    func test_deadCodeStrippingLinksWithDeadStrip() throws {
+        XCTAssertTrue(try formula().contains("-Xlinker,-dead_strip"), "Xcode's default")
+        XCTAssertFalse(try formula(xcconfig: "DEAD_CODE_STRIPPING = NO\n").contains("-dead_strip"))
     }
 }

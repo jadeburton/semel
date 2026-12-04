@@ -237,6 +237,17 @@ final class ClangPreprocessorTests: SemelClangTestCase {
     // amalgamation includes `windows.h` and a configure step's `sqlite_cfg.h` under `#if`s
     // that are false here. The preprocessor leaves such a header out and lets clang judge.
 
+    /// The level a source is compiled at defines `__OPTIMIZE__`, so its preprocessing is
+    /// told it; none stated, no flag.
+    func test_aStatedLevelReachesThePreprocessing() throws {
+        _ = try ClangPreprocessor(thisNode: NodeRecord(id: 1, kind: ClangPreprocessor.kind))
+            .process(input: try makeInput(otherSettings: ["optimisationLevel": "s"]))
+        XCTAssertTrue(executor.lastArguments.contains("-Os"), "\(executor.lastArguments)")
+
+        _ = try ClangPreprocessor(thisNode: NodeRecord(id: 1, kind: ClangPreprocessor.kind)).process(input: try makeInput())
+        XCTAssertFalse(executor.lastArguments.contains("-Os"))
+    }
+
     private func makeInputNaming(headers: [String: NodeValue]) throws -> ProcessInput {
         let sourcePath = "src/sqlite3.c"
         var inputValues = try makeInput(sourcePath: sourcePath).inputValues

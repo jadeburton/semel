@@ -296,6 +296,29 @@ final class SwiftCompilerCallGraphTests: SemelSwiftTestCase {
         XCTAssertFalse(text.contains(NSTemporaryDirectory()), "the graph names the sandbox")
     }
 
+    // MARK: - Debug information
+
+    /// `debugInformation=true` puts DWARF in the object: the sources by their paths in the
+    /// input file system, the sandbox as `/semel`, never its real folder, so the same
+    /// compile gives the same bytes every run; without it, none.
+    func test_debugInformationIsDWARFThatNamesNoSandbox() throws {
+        func object(_ configuration: [String]) throws -> [UInt8] {
+            try XCTUnwrap(try compile(Self.sources, folder: "input:/one/Demo", configuration: configuration)
+                .outputValues[SwiftCompiler.outputObject]).expectValue().resolve()
+        }
+        let first = try object(["debugInformation=true"])
+        let second = try object(["debugInformation=true"])
+        let without = try object([])
+
+        XCTAssertTrue(first == second, "two runs of one compile differ")
+        let text = String(decoding: first, as: UTF8.self)
+        XCTAssertTrue(text.contains("__debug_info"), "no DWARF")
+        XCTAssertTrue(text.contains("input:/one/Demo/Clock.swift"), "the source is not named as the input file system names it")
+        XCTAssertTrue(text.contains(ToolSandbox.canonicalRootName), "the compilation directory is not /semel")
+        XCTAssertFalse(text.contains(NSTemporaryDirectory()), "the object names the sandbox")
+        XCTAssertFalse(String(decoding: without, as: UTF8.self).contains("__debug_info"), "DWARF without asking")
+    }
+
     // MARK: - Asked or not
 
     /// Not asked, the compile is as it was and the port holds the empty file.

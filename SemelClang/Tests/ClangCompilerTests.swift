@@ -70,6 +70,25 @@ final class ClangCompilerTests: SemelClangTestCase {
         XCTAssertFalse(executor.lastArguments.contains("-O2"))
     }
 
+    // MARK: - Code generation
+
+    /// `optimisationLevel` and `debugInformation` add `-O<level>` and `-g` after `-c`; neither
+    /// stated, neither flag, so a configuration that predates them compiles as before.
+    func test_aStatedLevelAndDebugInformationReachTheCommandLine() throws {
+        _ = try makeTool().process(input: try makeInput(otherSettings: ["optimisationLevel": "s", "debugInformation": "true"]))
+        XCTAssertEqual(Array(executor.lastArguments.prefix(5)), ["-x", "c", "-c", "-Os", "-g"])
+
+        _ = try makeTool().process(input: try makeInput())
+        XCTAssertFalse(executor.lastArguments.contains { $0.hasPrefix("-O") || $0 == "-g" })
+    }
+
+    /// A level Xcode does not have is refused, naming those it has.
+    func test_anUnknownLevelIsAnError() {
+        XCTAssertThrowsError(try makeTool().process(input: try makeInput(otherSettings: ["optimisationLevel": "-O2"]))) { error in
+            XCTAssertTrue("\(error)".contains("fast"), "\(error)")
+        }
+    }
+
     // MARK: - Command line
 
     func test_compilesTheInputAsCToAnObjectFileForTheTargetArchitecture() throws {

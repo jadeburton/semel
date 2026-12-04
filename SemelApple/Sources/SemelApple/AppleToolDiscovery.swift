@@ -27,6 +27,10 @@ enum AppleToolDiscovery {
             // xctest answers no `--version` either; it runs a bundle with the XCTest of the
             // Xcode that ships it.
             ToolFinder(name: "xctest", locate: { locate("xctest") }, version: { _ in xcodeVersion() }),
+            // dsymutil and strip, a release build's (DebugSymbols): the Xcode that ships
+            // them names them, as the binaries' fingerprints key what they make.
+            ToolFinder(name: "dsymutil", locate: { locate("dsymutil") }, version: { _ in xcodeVersion() }),
+            ToolFinder(name: "strip", locate: { locate("strip") }, version: { _ in xcodeVersion() }),
         ]
     }
 
