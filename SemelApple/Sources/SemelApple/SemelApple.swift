@@ -33,6 +33,7 @@ public enum SemelApple {
             DSYMGenerator.self,
             SymbolStripper.self,
             UITestRunnerApp.self,
+            BuildEnvironmentKeys.self,
         ])
 
         // How actool, ibtool, xcstringstool, codesign and momc are found on this machine and versioned.
@@ -118,6 +119,13 @@ public enum SemelApple {
         registerByItself(namespace: SymbolStripperConfiguration.settingNamespace, toolName: "strip")
         // The UI-test runner, copied from the platform: nothing of the machine but itself.
         registerByItself(namespace: UITestRunnerAppConfiguration.settingNamespace, toolName: "XCTRunner")
+        // What built a signed bundle, which its plist says: the platform's SDK and the
+        // system's build, beside the Xcode the tool's version names.
+        ToolNamespaceRegistry.register(.init(namespace: BuildEnvironmentKeysConfiguration.settingNamespace,
+                                             toolName: "xcodebuild",
+                                             machineSettingKeys: BuildEnvironmentKeysConfiguration.machineSettingKeys,
+                                             machineSettings: { platform in AppleToolDiscovery.buildEnvironmentSettings(sdk: platform.sdkName) },
+                                             machineFileWriter: prepare))
         // codesign is told which codesign_allocate makes room for a signature: the
         // toolchain's, a fact about the machine as the SDK is.
         ToolNamespaceRegistry.register(.init(namespace: CodeSignerConfiguration.settingNamespace,

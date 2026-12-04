@@ -149,4 +149,26 @@ final class InfoPlistBuilderTests: SemelAppleTestCase {
         XCTAssertNil(plist["ORGANIZATION_IDENTIFIER"])
         XCTAssertNil(plist["buildSettings"])
     }
+
+    /// A device bundle requires its architecture whatever the project's file says, as Xcode
+    /// adds it: a plist with no capabilities gets a list of it, a list without it gains it at
+    /// its end, a dictionary has it set; and the property is no entry itself.
+    func test_aRequiredArchitectureIsAmongTheRequiredCapabilities() throws {
+        let required = ["requiredArchitecture": "arm64"]
+        let none = try process(properties: required, base: try plistValue(["CFBundleName": "App"]))
+        XCTAssertEqual(none["UIRequiredDeviceCapabilities"] as? [String], ["arm64"])
+        XCTAssertNil(none["requiredArchitecture"])
+
+        let list = try process(properties: required, base: try plistValue(["UIRequiredDeviceCapabilities": ["metal"]]))
+        XCTAssertEqual(list["UIRequiredDeviceCapabilities"] as? [String], ["metal", "arm64"])
+
+        let already = try process(properties: required, base: try plistValue(["UIRequiredDeviceCapabilities": ["arm64", "metal"]]))
+        XCTAssertEqual(already["UIRequiredDeviceCapabilities"] as? [String], ["arm64", "metal"])
+
+        let dictionary = try process(properties: required, base: try plistValue(["UIRequiredDeviceCapabilities": ["metal": true]]))
+        XCTAssertEqual(dictionary["UIRequiredDeviceCapabilities"] as? [String: Bool], ["metal": true, "arm64": true])
+
+        XCTAssertNil(try process(base: try plistValue(["CFBundleName": "App"]))["UIRequiredDeviceCapabilities"],
+                     "a bundle that requires nothing is left as it is")
+    }
 }

@@ -1420,6 +1420,32 @@ extension XcodeFormulaEmitterTests {
         XCTAssertFalse(try uiTestFormula(includesTests: true, sdk: "iphoneos").contains("UITestRunnerApp"))
     }
 
+    // MARK: - What App Store Connect reads
+
+    /// A device bundle's plist says what built it and requires arm64, as Xcode's does: App
+    /// Store Connect refused an archive whose app and extension had neither, "built with an
+    /// SDK or version of Xcode that isn't supported" and "must include the arm64 value for
+    /// the UIRequiredDeviceCapabilities key".
+    func test_aDeviceBundlesPlistSaysWhatBuiltItAndRequiresArm64() throws {
+        let formula = try formula(sdk: "iphoneos")
+
+        XCTAssertTrue(formula.contains("'buildEnvironment': BuildEnvironmentKeys(configuration: ['config': "
+                                       + "ConfigFilter(prefix: 'apple.buildEnvironment'"), formula)
+        XCTAssertTrue(formula.contains("requiredArchitecture: 'arm64'"), formula)
+    }
+
+    /// A Mac bundle's says what built it too, and requires no iPhone's capabilities; a
+    /// simulator's, never signed or shipped, is as it was.
+    func test_onlyADeviceRequiresArm64AndOnlyASignedBundleSaysWhatBuiltIt() throws {
+        let mac = try formula(sdk: "macosx")
+        XCTAssertTrue(mac.contains("BuildEnvironmentKeys("), mac)
+        XCTAssertFalse(mac.contains("requiredArchitecture"), mac)
+
+        let simulator = try formula(sdk: "iphonesimulator")
+        XCTAssertFalse(simulator.contains("BuildEnvironmentKeys("), simulator)
+        XCTAssertFalse(simulator.contains("requiredArchitecture"), simulator)
+    }
+
     // MARK: - A configuration's code generation
 
     /// Release's settings reach the Swift compile as literals over the project's config;

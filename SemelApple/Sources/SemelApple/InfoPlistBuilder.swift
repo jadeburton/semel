@@ -19,7 +19,8 @@ public struct InfoPlistBuilder: Node {
     /// 4: several wires on `base` are an error naming them, where one was taken (B-141).
     /// 5: a failure is published as an `ErrorDocument`, the typed value a client renders,
     /// where it was a sentence (B-145).
-    public static let implementationVersion = 5
+    /// 6: the `requiredArchitecture` property.
+    public static let implementationVersion = 6
 
     // MARK: Ports
 
@@ -45,6 +46,10 @@ public struct InfoPlistBuilder: Node {
     /// `$(ORGANIZATION_IDENTIFIER)` and `$(APP_GROUP_ID)` — and a property would put each
     /// one in the plist as a key of its own.
     static let buildSettingsProperty = "buildSettings"
+    /// `arm64`: the architecture a device must have, which Xcode puts among a device
+    /// bundle's `UIRequiredDeviceCapabilities` whatever the target's plist says, and which
+    /// App Store Connect refuses a 64-bit binary's bundle without. Not an entry itself.
+    static let requiredArchitectureProperty = "requiredArchitecture"
 
     public var thisNode: NodeRecord
 
@@ -95,9 +100,12 @@ public struct InfoPlistBuilder: Node {
         // it would put the build's root in every plist, and one the cache hands another
         // project would carry the first project's.
         for (key, value) in thisNode.properties
-        where key != Self.keysProperty && key != Self.buildSettingsProperty && !Self.cacheKeyExcludedProperties.contains(key) {
+        where !Self.reservedProperties.contains(key) && !Self.cacheKeyExcludedProperties.contains(key) {
             merged[key] = Self.typed(value)
             variables[key] = value
+        }
+        if let architecture = thisNode.properties[Self.requiredArchitectureProperty] {
+            merged[Self.requiredCapabilitiesKey] = Self.requiring(architecture, in: merged[Self.requiredCapabilitiesKey])
         }
 
         var unresolved = Set<String>()
@@ -112,6 +120,25 @@ public struct InfoPlistBuilder: Node {
         return .init(outputValues: [Self.output:  .value(try [UInt8](data).intern()),
                                     Self.pkgInfo: .value(try Array(Self.pkgInfo(of: plist).utf8).intern())],
                      inputWireSpecs: [:])
+    }
+
+    /// The properties that are the node's own, never entries.
+    static let reservedProperties: Set<String> = [keysProperty, buildSettingsProperty, requiredArchitectureProperty]
+    static let requiredCapabilitiesKey = "UIRequiredDeviceCapabilities"
+
+    /// The capabilities with `architecture` among them, as Xcode adds it: a list gains it at
+    /// its end unless it has it, a dictionary has it set to true, and none at all is a list
+    /// of it alone.
+    static func requiring(_ architecture: String, in capabilities: Any?) -> Any {
+        switch capabilities {
+        case let list as [Any]:
+            return list.contains { $0 as? String == architecture } ? list : list + [architecture]
+        case var dictionary as [String: Any]:
+            dictionary[architecture] = true
+            return dictionary
+        default:
+            return [architecture]
+        }
     }
 
     /// `APPL????`: the package type and the creator code, each a four-character code, or
