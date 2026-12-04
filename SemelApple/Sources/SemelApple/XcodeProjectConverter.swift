@@ -109,7 +109,9 @@ public struct XcodeProjectConverter: Node {
     /// `SWIFT_COMPILATION_MODE`, `-g` for `dwarf-with-dsym` — as compile literals; a dSYM
     /// product beside each bundle for `dwarf-with-dsym`, and its executable stripped when the
     /// build installs; packages built as release for every configuration but Debug.
-    public static let implementationVersion = 33
+    /// 34: a target's C and Objective-C compiled at its `GCC_OPTIMIZATION_LEVEL`, with DWARF
+    /// for `dwarf-with-dsym`.
+    public static let implementationVersion = 34
 
     // MARK: Ports
 

@@ -193,7 +193,8 @@ struct SwiftFormulaConverter: Node {
     /// project's list over the shipped one (the test-leaves design, step 4).
     /// 37: `configuration: 'release'` compiles every Swift target optimised, whole-module and
     /// with debug information, as `swift build -c release` and Xcode's Release do.
-    public static let implementationVersion = 37
+    /// 38: and a release build's C-family targets at `-Os`, the compile with DWARF.
+    public static let implementationVersion = 38
 
     /// The config namespaces a formula this converter emits selects from. `prepare`
     /// writes a block for each of these and no other, because a block nothing reads is
