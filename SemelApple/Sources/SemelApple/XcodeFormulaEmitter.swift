@@ -633,8 +633,11 @@ struct XcodeFormulaEmitter {
                 folders.append("\(build.root)/Dependencies/\(name)")
             }
         }
+        // A package has two configurations, and Xcode builds it in Release for every one of
+        // the project's but Debug.
+        let configuration = build.configuration == "Debug" ? "" : ", configuration: 'release'"
         return Array(Set(folders)).sorted().map {
-            "include funcs SwiftFormulaConverter(path: '\($0)', root: '\(build.root)').formula"
+            "include funcs SwiftFormulaConverter(path: '\($0)', root: '\(build.root)'\(configuration)).formula"
         }
     }
 

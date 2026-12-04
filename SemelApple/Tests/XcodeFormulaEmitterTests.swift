@@ -1382,4 +1382,21 @@ extension XcodeFormulaEmitterTests {
         XCTAssertTrue(formula.contains("debugInformation: 'true'"), formula)
         XCTAssertTrue(formula.contains("optimisationLevel: 'speed'"), formula)
     }
+
+    /// The packages a target links are built in Release for every configuration but Debug,
+    /// as Xcode builds them.
+    func test_packagesAreIncludedInReleaseForEveryConfigurationButDebug() throws {
+        func includes(_ configuration: String) throws -> [String] {
+            let build = XcodeFormulaEmitter.Build(root: "input:/repo", projectFolder: "input:/repo", configuration: configuration,
+                                                  sdk: "iphoneos")
+            let emitter = XcodeFormulaEmitter(project: try XcodeProject(pbxproj: Data(XcodeProjectTests.fixture.utf8)), build: build,
+                                              localPackagePaths: ["Packages/Kit"])
+            return emitter.includes(for: [])
+        }
+
+        XCTAssertEqual(try includes("Debug"), ["include funcs SwiftFormulaConverter(path: 'input:/repo/Packages/Kit', root: 'input:/repo').formula"])
+        XCTAssertEqual(try includes("Release"),
+                       ["include funcs SwiftFormulaConverter(path: 'input:/repo/Packages/Kit', root: 'input:/repo', configuration: 'release').formula"])
+        XCTAssertEqual(try includes("Beta"), try includes("Release"))
+    }
 }

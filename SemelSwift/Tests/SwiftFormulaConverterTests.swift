@@ -3367,6 +3367,28 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
         return try XCTUnwrap(output.outputValues[SwiftFormulaConverter.formulaOutput]).expectValue().resolveAsString()
     }
 
+    // MARK: - A release build
+
+    /// `configuration: 'release'` compiles each Swift target optimised, as one module, with
+    /// debug information; without it, the compile says none of that.
+    func test_aReleaseBuildCompilesOptimisedWholeModulesWithDebugInformation() throws {
+        let release = try funcDefinition("compilerKit", in: try testsFormula(properties: ["configuration": "release"]))
+        let debug = try funcDefinition("compilerKit", in: try testsFormula(properties: [:]))
+
+        for literal in ["optimisationLevel: 'speed'", "compilationMode: 'wholeModule'", "debugInformation: 'true'"] {
+            XCTAssertTrue(release.contains(literal), "\(literal) in:\n\(release)")
+            XCTAssertFalse(debug.contains(literal), "\(literal) in:\n\(debug)")
+        }
+        XCTAssertEqual(try testsFormula(properties: ["configuration": "debug"]), try testsFormula(properties: [:]))
+    }
+
+    /// A configuration a package does not have is an error naming the two it has.
+    func test_anUnknownConfigurationIsAnError() {
+        XCTAssertThrowsError(try testsFormula(properties: ["configuration": "Release"])) { error in
+            XCTAssertTrue("\(error)".contains("debug") && "\(error)".contains("release"), "\(error)")
+        }
+    }
+
     /// The library is compiled again with testing enabled, for the tests' `@testable
     /// import`, and the product's own compile is left as it was; the tests compile against
     /// the testable module, find XCTest, and carry their own resource bundle's accessor.

@@ -191,7 +191,9 @@ struct SwiftFormulaConverter: Node {
     /// passes over, so cargo accepts them.
     /// 36: the tests' own modules are walked with or without `testCallList`, which is the
     /// project's list over the shipped one (the test-leaves design, step 4).
-    public static let implementationVersion = 36
+    /// 37: `configuration: 'release'` compiles every Swift target optimised, whole-module and
+    /// with debug information, as `swift build -c release` and Xcode's Release do.
+    public static let implementationVersion = 37
 
     /// The config namespaces a formula this converter emits selects from. `prepare`
     /// writes a block for each of these and no other, because a block nothing reads is
@@ -320,6 +322,27 @@ struct SwiftFormulaConverter: Node {
     static let testCallWalkerNode   = "TestCallWalker"
 
     var includesTests: Bool { thisNode.properties[Self.testsProperty] == "true" }
+
+    /// `configuration: 'release'`: the package built as `swift build -c release` builds it,
+    /// and as Xcode builds a package for any configuration but Debug — each Swift target
+    /// optimised for speed, compiled as one module, with DWARF for the dSYM of what links it.
+    /// Literals over the project's config, which may choose batch compiles for development.
+    /// `debug`, the default, leaves the code generation to that config, as before.
+    static let configurationProperty = "configuration"
+
+    var isReleaseBuild: Bool {
+        get throws {
+            switch thisNode.properties[Self.configurationProperty] ?? "debug" {
+            case "debug": return false
+            case "release": return true
+            case let other:
+                throw ErrorCondition.settingNotAccepted(key: Self.configurationProperty, value: other, accepted: ["debug", "release"])
+            }
+        }
+    }
+
+    /// What a release build adds to a Swift target's compile.
+    static let releaseCodeGeneration = ["optimisationLevel": "speed", "compilationMode": "wholeModule", "debugInformation": "true"]
 
     /// The platform a test bundle is built and run in, as SwiftPM names it: the Mac that
     /// builds, where `xctest` runs it.
@@ -3517,6 +3540,9 @@ struct SwiftFormulaConverter: Node {
         }
         if !(target.exclude + generatedSwift.excluded).isEmpty {
             derived["excludedPaths"] = (target.exclude + generatedSwift.excluded).joined(separator: ",")
+        }
+        if try isReleaseBuild {
+            derived.merge(Self.releaseCodeGeneration) { _, release in release }
         }
 
         // The root package's own folder, not `pkgRoot`: configuration is a property of the
