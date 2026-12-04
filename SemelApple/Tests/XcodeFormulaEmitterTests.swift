@@ -535,7 +535,7 @@ final class XcodeFormulaEmitterTests: XCTestCase {
         XCTAssertTrue(formula.contains("product 'Ice Cubes.app/Ice Cubes' =\n    SwiftLinker("), formula)
         XCTAssertTrue(formula.contains("linkage: 'executable'"), formula)
         XCTAssertTrue(formula.contains("outputName: 'Ice Cubes'"), formula)
-        XCTAssertTrue(formula.contains("arguments: '-framework,QuickLook'"), formula)
+        XCTAssertTrue(formula.contains("arguments: '-framework,QuickLook,-Xlinker,-dead_strip'"), formula)
         XCTAssertTrue(formula.contains("objectTrees: [\n        'Ice_Cubes objects': compiler_IceCubesApp().objects,\n"), formula)
         XCTAssertTrue(formula.contains("'Timeline': objects_Timeline().files"), formula)
     }
@@ -921,7 +921,8 @@ final class XcodeFormulaEmitterTests: XCTestCase {
         XCTAssertTrue(formula.contains("arguments: '-application-extension', defines: 'DEBUG'"), formula)
         XCTAssertTrue(formula.contains("'Entity.swift': StaticFile(path: 'input:/repo/IceCubesApp/Shared/Entity.swift').output"), formula)
         XCTAssertTrue(formula.contains("product '\(appex)/IceCubesShareExtension' =\n    SwiftLinker("), formula)
-        XCTAssertTrue(formula.contains("arguments: '-Xlinker,-e,-Xlinker,_NSExtensionMain,-Xlinker,-application_extension'"), formula)
+        XCTAssertTrue(formula.contains("arguments: '-Xlinker,-e,-Xlinker,_NSExtensionMain,-Xlinker,-application_extension,-Xlinker,-dead_strip'"),
+                      formula)
         XCTAssertTrue(formula.contains("product '\(appex)/glass.wav' = StaticFile(path: 'input:/repo/IceCubesApp/Embeds/glass.wav').output"), formula)
         XCTAssertTrue(formula.contains("product '\(appex)/Info.plist' = infoPlist_IceCubesShareExtension().plist"), formula)
         XCTAssertTrue(formula.contains("\"CFBundlePackageType\":\"XPC!\""), formula)
@@ -1400,10 +1401,10 @@ extension XcodeFormulaEmitterTests {
         XCTAssertEqual(try includes("Beta"), try includes("Release"))
     }
 
-    /// `DEAD_CODE_STRIPPING=YES` links the executable with `-dead_strip`, as Xcode does;
-    /// without it, no flag.
+    /// `DEAD_CODE_STRIPPING`, `YES` unless a project says otherwise, links the executable with
+    /// `-dead_strip`, as Xcode does; `NO`, no flag.
     func test_deadCodeStrippingLinksWithDeadStrip() throws {
-        XCTAssertTrue(try formula(xcconfig: "DEAD_CODE_STRIPPING = YES\n").contains("-Xlinker,-dead_strip"))
+        XCTAssertTrue(try formula().contains("-Xlinker,-dead_strip"), "Xcode's default")
         XCTAssertFalse(try formula(xcconfig: "DEAD_CODE_STRIPPING = NO\n").contains("-dead_strip"))
     }
 }
