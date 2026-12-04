@@ -17,6 +17,7 @@ public enum ServerLauncher {
     public enum Failure: Error, CustomStringConvertible {
         case noServerBeside(executable: String)
         case didNotAnswer(socketPath: String, log: String, tail: String)
+        case exited(socketPath: String, log: String, tail: String)
 
         public var description: String {
             switch self {
@@ -24,6 +25,9 @@ public enum ServerLauncher {
                 return "no `semelserv` beside \(executable); build both, or start one yourself"
             case .didNotAnswer(let socketPath, let log, let tail):
                 return "started semelserv, but nothing answers at \(socketPath); its log is \(log)"
+                     + (tail.isEmpty ? "" : ":\n\(tail)")
+            case .exited(let socketPath, let log, let tail):
+                return "started semelserv, but it stopped before answering at \(socketPath); its log is \(log)"
                      + (tail.isEmpty ? "" : ":\n\(tail)")
             }
         }
@@ -53,8 +57,14 @@ public enum ServerLauncher {
     /// Two clients starting a server at once is the race `Server.claimSocket` already
     /// settles: the second finds the socket answering and exits, and both clients connect
     /// to the first.
+    ///
+    /// Waited on for as long as the started process lives, up to `timeout`: a cold start
+    /// fingerprints every tool binary before it listens, which takes a few seconds on a
+    /// fast machine and over ten on a slow one, so a short fixed wait gives up on a server
+    /// that is starting. A process that has exited is said at once, unless the socket
+    /// answers — another client's server, which this one deferred to.
     public static func start(socketPath: String,
-                             timeout: TimeInterval = 15,
+                             timeout: TimeInterval = 120,
                              say: (String) -> Void) throws -> SocketConnection {
         guard let server = serverExecutable() else {
             throw Failure.noServerBeside(executable: Bundle.main.executableURL?.path ?? "semel")
@@ -65,11 +75,14 @@ public enum ServerLauncher {
 
         let shell = Process()
         shell.executableURL = URL(fileURLWithPath: "/bin/sh")
-        shell.arguments = ["-c", #"nohup "$0" >> "$1" 2>&1 &"#, server.path, log]
-        shell.standardOutput = FileHandle.nullDevice
+        shell.arguments = ["-c", #"nohup "$0" >> "$1" 2>&1 & echo $!"#, server.path, log]
+        let processIdentifier = Pipe()
+        shell.standardOutput = processIdentifier
         shell.standardError  = FileHandle.nullDevice
         try shell.run()
+        let echoed = processIdentifier.fileHandleForReading.readDataToEndOfFile()
         shell.waitUntilExit()
+        let serverProcess = pid_t(String(decoding: echoed, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
 
         say("Started semelserv (log: \(log))")
 
@@ -77,6 +90,12 @@ public enum ServerLauncher {
         while true {
             if let connection = try? SocketConnection.connect(to: socketPath, timeout: 1) {
                 return connection
+            }
+            if let serverProcess, kill(serverProcess, 0) != 0, errno == ESRCH {
+                if let connection = try? SocketConnection.connect(to: socketPath, timeout: 1) {
+                    return connection
+                }
+                throw Failure.exited(socketPath: socketPath, log: log, tail: tail(of: log))
             }
             guard Date() < deadline else {
                 throw Failure.didNotAnswer(socketPath: socketPath, log: log, tail: tail(of: log))
