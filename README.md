@@ -38,7 +38,7 @@ cd semel
 swift build -c release
 ```
 
-The build places seven executables under `.build/release`: `semelserv`, the engine; `semel`, the CLI; `semel-swift`, a tool to prepare a Swift project/package for Semel, including placing SPM dependendencies; `semel-clang`, which adds a Semel configuration file to the C/C++ source directory; `semel-watch`, which pushes a tree into the engine as you save; `semel-monitor`, which shows at the top right of the screen what each settle did; and `semel-cache`, a cache server several engines can share. Beside them it places what the test runner uses: `semel-confine`, the launcher a confined tool runs under, and `libSemelTestConditions.dylib`, the library that fixes a test run's locale.
+The build places seven executables under `.build/release`: `semelserv`, the engine; `semel`, the CLI; `semel-swift`, a tool to prepare a Swift project/package for Semel, including placing SPM dependendencies; `semel-clang`, which adds a Semel configuration file to the C/C++ source directory; `semel-watch`, which pushes a tree into the engine as you save; `semel-monitor`, which shows at the top right of the screen what each settle did; and `semel-cache`, a cache server several engines can share. Beside them it places what the test runner uses: `semel-confine`, the launcher a confined tool runs under, and `libSemelTestConditions.dylib`, the library that holds a test run's clock, randomness, file times and locale.
 
 ## Usage
 
@@ -318,9 +318,21 @@ include package(p: <Explore>)
 A package's test targets are built and run when a formula asks, with `tests: 'true'`. Each test target becomes two products: `<Target>.xctest/`, a Mac
 test bundle whose code is linked against the package's targets compiled again with testing enabled, for `@testable import`, with every resource bundle
 it reads at the bundle's top; and `<Target>.result`, which a `TestBundleRunner` publishes: `ModelsTests.xctest: 412 tests passed.`, or the run's
-failure. The run is a node like any other: confined, in UTC and `en_US` — Foundation's locale fixed by a library Semel builds and inserts into
-`xctest` (`libSemelTestConditions.dylib`), launched through `semel-confine` — with Swift's hashing unseeded, and run again only when the bundle
-or the data it reads changes, its result cached. Only the converted package's tests are built, never a dependency's, and only in a build for
+failure. The run is a node like any other, run again only when the bundle or the data it reads changes, its result cached. What could make
+two runs differ is held where it enters the process, at the calls into the OS, by a library Semel builds and inserts into `xctest`
+(`libSemelTestConditions.dylib`, launched through `semel-confine`), which replaces those calls through dyld's interposing:
+
+- the wall clock starts at 2026-01-01T00:00:00Z and runs on (`SEMEL_CLOCK_START`), and file times move with it, so a file written in a run
+  reads as written at the run's time;
+- randomness comes from one seed (`SEMEL_RANDOM_SEED`): `UUID()`, `.random(in:)`, `shuffled()` and CryptoKit's keys give the same values in
+  every run;
+- Foundation's locale is `en_US`, the time zone UTC, and Swift's hashing unseeded;
+- files are confined to the run's sandbox, there is no network, and the system's services are denied but a few that answer from the system
+  and the hardware alone (`ToolSandbox.allowedServices`: audio codecs, the video encoder and decoder, backup exclusion, the user's folders,
+  certificate trust), so a `UserDefaults` suite lives in memory and goes with the run.
+
+What cannot be held — elapsed time, scheduling, addresses — `scripts/verify-tests.sh` looks for: it runs a bundle again, confined as the node
+runs it, with the clock moved, in other time zones and in a German locale, and names any test whose result differs. Only the converted package's tests are built, never a dependency's, and only in a build for
 macOS, where `xctest` runs them. Tests that read data outside their resources name the folders with `testData`, each laid in the run's working
 folder under the name before the `=`:
 
@@ -517,8 +529,8 @@ semel-cache/     semel-cache — the shared cache: entries and objects under a h
                              answers in batches), the handlers, semel.cache.config, and the
                              serve, status and purge commands
 machine-file/    SemelMachineFile: the one writer of semel.machine.config, for both tools
-test-conditions/ libSemelTestConditions.dylib — inserted into xctest, fixes Foundation's
-                 locale for a test run
+test-conditions/ libSemelTestConditions.dylib — inserted into xctest, holds a test run's
+                 wall clock, file times, randomness and Foundation's locale
 ```
 
 The packages they link:
@@ -602,7 +614,8 @@ SemelApple/      Apple platform node types — what an app bundle needs beyond c
   InfoPlistBuilder       Merges base, partial plists and keys; resolves $(VAR)
   CoreDataModelCompiler  momc over an .xcdatamodel(d) → .mom or .momd (a tree)
   XcodeProjectConverter  Turns an .xcodeproj and its xcconfig into a formula for the app and its extensions
-  TestBundleRunner       Runs a test bundle with xctest, confined, in a fixed time zone and locale
+  TestBundleRunner       Runs a test bundle with xctest, confined, with its clock, seed, time zone
+                         and locale declared
 SemelExamples/   Nodes that exist to be read
   LineCounter            One `name: count` line per input wire — the tutorial's reference copy
 SemelDatabaseModels/        GRDB schema models (NodeRecord, Wire, OutputPort, …)
