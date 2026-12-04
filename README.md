@@ -99,6 +99,15 @@ push src/**/*.swift
 rm build/**
 ```
 
+A path is one of two kinds. A path on disk — what `push` sends, the folder `build` and `watch` take — is a place under
+the base: relative, it is read from the current directory; absolute or from `~`, it is that place, written as it is or
+with symbolic links resolved (`/var/…` and `/private/var/…` alike). A place outside the base is refused, `..` past the
+base's root included, rather than read as the file of that name inside it; the base itself, or `.` at its root, pushes
+everything at the root. A path in the internal file system — what `rm`, `cp`, `ls`, `cd` and `export` take — is read
+from the current directory, a leading `/` being the root, with `.` and `..` folded as a shell folds them. A
+destination on disk — `--into`, `cp`'s destination — is read from the directory `semel` was started in. A path with a
+space is quoted at the prompt: `push "my folder"`.
+
 ### Build engine
 
 | Command | Description |

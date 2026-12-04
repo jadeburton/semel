@@ -75,8 +75,10 @@ final class NavigationPlugin: CommandPlugin {
         let results: [ListEntry]
         let displayBase: Path
 
-        if let pattern = pathOrWildcard {
-            let fullPattern = base.isEmpty ? Path(pattern) : base / pattern
+        // As `cd` and `cp` read a path: `.` and `..` folded, a leading `/` the root — which,
+        // named so, is listed as `ls` alone lists it there.
+        let resolvedPattern = pathOrWildcard.map { context.resolve($0, relativeTo: base) }
+        if let fullPattern = resolvedPattern, !fullPattern.isEmpty {
 
             if fullPattern.containsWildcard {
                 let staticSegs = fullPattern.segments.prefix(while: {
@@ -95,8 +97,9 @@ final class NavigationPlugin: CommandPlugin {
                 }
             }
         } else {
-            let pattern = base.isEmpty ? Path("*") : base / "*"
-            displayBase = base
+            let listed = resolvedPattern ?? base
+            let pattern = listed.isEmpty ? Path("*") : listed / "*"
+            displayBase = listed
             results = try list(pattern, in: targetFS, context: context)
         }
 

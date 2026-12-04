@@ -254,9 +254,13 @@ final class EnginePlugin: CommandPlugin {
             throw CommandParserError.missingArgument(command: "watch", expected: "<folder>")
         }
 
-        // Read as `push` reads its argument: from the session's current directory, under
-        // the base.
-        let resolved = context.resolve(folderToken, relativeTo: context.currentDirectoryPath)
+        // Read as `push` reads its argument: a place on disk under the base, relative from
+        // the session's current directory, absolute or from `~` as it is.
+        guard let resolved = ExternalPathSanitizer.pathUnderBase(folderToken, baseDirectory: context.baseDirectory,
+                                                                 currentDirectory: context.currentDirectoryPath) else {
+            context.outputError("watch: \(folderToken): only folders under \(context.baseDirectory) can be watched")
+            return
+        }
         let folder = resolved.isEmpty ? "." : resolved.string
         var isDirectory: ObjCBool = false
         let onDisk = (context.baseDirectory as NSString).appendingPathComponent(resolved.string)

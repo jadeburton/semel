@@ -567,14 +567,27 @@ public final class CommandInterpreter: CommandContext {
     /// The `build` macro's steps. The report is printed once, at the end: the settles the
     /// follow loop answers by pushing what they named are held, and the one that stands is
     /// the verdict.
-    private func build(folder: String, destination: String?, follows: Bool, verbose: Bool) throws {
+    private func build(folder argument: String, destination: String?, follows: Bool, verbose: Bool) throws {
+        // The folder is a place on disk under the base, read once as `push` reads one — from
+        // the session's current directory, or absolute — and every step after takes it from
+        // the root: the push, the follow, the export and the output folder it names.
+        guard let underBase = ExternalPathSanitizer.pathUnderBase(argument, baseDirectory: baseDirectory,
+                                                                  currentDirectory: currentDirectoryPath) else {
+            outputError("build: \(argument): only folders under \(baseDirectory) can be built")
+            return
+        }
+        let folder = underBase.isEmpty ? "." : underBase.string
+        let currentDirectoryBefore = currentDirectoryPath
+        currentDirectoryPath = .empty
+        defer { currentDirectoryPath = currentDirectoryBefore }
+
         let errorsBefore = errorsReported
         printsErrorEvents = false
         defer { printsErrorEvents = true }
         holdSettles()
         defer { _ = releaseSettles() }
         let refusedBefore = batchesRefused
-        try run("push \(folder)")
+        try run(tokens: ["push", folder])
         // A refused push changed nothing, so there is nothing to wait for, and what the
         // last build exported is still what `input:` builds.
         guard batchesRefused == refusedBefore else {
@@ -612,7 +625,7 @@ public final class CommandInterpreter: CommandContext {
             // A named destination with nothing to put in it is `export`'s error to report;
             // the default one is only used when there is something to put in it.
             if try destination != nil || hasProducts(folder) {
-                try run("export \(folder) --into \(exportFolder)")
+                try run(tokens: ["export", folder, "--into", exportFolder])
             } else {
                 outputMessage("Nothing to export: the build published no products.")
             }
@@ -866,7 +879,7 @@ public final class CommandInterpreter: CommandContext {
             let formula = formulaName(in: folder)
             for path in Set(onDisk).sorted() {
                 outputMessage("\(formula) needs \(Self.relativePath(to: path, from: folder))")
-                try run("push \(path)")
+                try run(tokens: ["push", path])
                 pushed.insert(path)
             }
             errorsBeforeSettle = errorsReported

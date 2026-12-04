@@ -45,29 +45,6 @@ final class FilePlugin: CommandPlugin {
 
     // MARK: - push
 
-    /// `path`, absolute or from `~`, as a path from `baseDirectory` — empty for the base
-    /// itself — or nil when it is not under it. Compared as written and with symlinks
-    /// resolved on either side: a base under `/tmp` is `/private/tmp` once resolved, and a
-    /// path typed either way names the same place.
-    static func pathFromBase(of path: String, baseDirectory: String) -> String? {
-        let expanded = (path.hasPrefix("~") ? (path as NSString).expandingTildeInPath : path) as NSString
-        let base = baseDirectory as NSString
-        let targets = [expanded.standardizingPath, expanded.resolvingSymlinksInPath]
-        let roots = [base.standardizingPath, base.resolvingSymlinksInPath]
-        for target in targets {
-            for root in roots {
-                if target == root {
-                    return ""
-                }
-                let prefix = root.hasSuffix("/") ? root : root + "/"
-                if target.hasPrefix(prefix) {
-                    return String(target.dropFirst(prefix.count))
-                }
-            }
-        }
-        return nil
-    }
-
     /// Several paths are one push: one batch, one work list — so a file two of them reach
     /// is sent once — and one report, which counts rather than names once the list is
     /// long. What `semel-watch` issues for a burst of saves; a path that matches nothing is
@@ -81,24 +58,17 @@ final class FilePlugin: CommandPlugin {
         let matcher = FileWildcardMatcher(input: ExternalFileSystemLister(rootDirectoryPath: context.baseDirectory))
         var entries: [FileWildcardEntry] = []
         for externalPathOrWildcard in arguments {
-            // A path on disk — absolute, or from `~` — names a place under baseDirectory or
-            // nowhere the engine holds: under it, it is pushed as its path from there, which
-            // `resolve` reads from the root whatever the current directory; anywhere else it
-            // is refused, rather than read as relative and matching nothing.
-            var pathOrWildcard = externalPathOrWildcard
-            if externalPathOrWildcard.hasPrefix("/") || externalPathOrWildcard.hasPrefix("~") {
-                guard let underBase = Self.pathFromBase(of: externalPathOrWildcard, baseDirectory: context.baseDirectory) else {
-                    context.outputError("push: \(externalPathOrWildcard): only paths under \(context.baseDirectory) can be pushed")
-                    continue
-                }
-                pathOrWildcard = "/" + underBase
+            // A path on disk, read as a place under the base (`pathUnderBase`): relative from
+            // the session's current directory, absolute or from `~` as it is. Anywhere else —
+            // `..` past the base's root among them — it is refused, never read as the place of
+            // that name inside the base. The base itself is everything at its root.
+            guard let underBase = ExternalPathSanitizer.pathUnderBase(externalPathOrWildcard,
+                                                                      baseDirectory: context.baseDirectory,
+                                                                      currentDirectory: context.currentDirectoryPath) else {
+                context.outputError("push: \(externalPathOrWildcard): only paths under \(context.baseDirectory) can be pushed")
+                continue
             }
-
-            // Resolve the user-supplied wildcard relative to the internal current directory
-            // so that "push *.c" from "src/a" reads baseDirectory/src/a/*.c and stores
-            // the files at input:/src/a/*.c.  `resolve` also folds away "." and "..".
-            let effectiveWildcard = context.resolve(pathOrWildcard,
-                                                    relativeTo: context.currentDirectoryPath)
+            let effectiveWildcard = underBase.isEmpty ? Path("*") : underBase
 
             let matched = try matcher.findAllMatching(pathOrWildcard: effectiveWildcard)
             guard !matched.isEmpty else {
@@ -1098,7 +1068,13 @@ final class FilePlugin: CommandPlugin {
         // report can name.
         var removal = RemovalTally()
         for pathOrWildcard in pathsOrWildcards {
-            let fullPattern: Path = base.isEmpty ? Path(pathOrWildcard) : base / pathOrWildcard
+            // As `cd` and `cp` read a path: `.` and `..` folded, a leading `/` the root. The
+            // root itself is not removed: an empty pattern is not a removal anyone typed.
+            let fullPattern = context.resolve(pathOrWildcard, relativeTo: base)
+            guard !fullPattern.isEmpty else {
+                context.outputError("rm: \(pathOrWildcard): the root is not removed; `rm '*'` removes what it holds")
+                continue
+            }
             let takenBefore = removal.count
             let (last, _) = try context.request(.remove(pattern: fullPattern.string)) { part in
                 guard case .remove(let files, let folders) = part else {

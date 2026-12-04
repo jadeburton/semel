@@ -348,19 +348,39 @@ final class FilePluginTests: XCTestCase {
         XCTAssertTrue(context.errors.isEmpty, "\(context.errors)")
     }
 
-    /// Written with symlinks resolved — `/private/tmp` for a base under `/tmp` — or not, or
-    /// from `~`, a path under the base is under it; one beside it is not.
+    /// Written with symlinks resolved — `/private/var` for a base under `/var` — or not,
+    /// relative, or from `~`, a path under the base is under it; one beside it, or above it
+    /// by `..`, is not.
     func test_aPathIsUnderTheBaseHoweverItIsWritten() throws {
         let base = externalRoot.path
-        let resolved = (base as NSString).resolvingSymlinksInPath
-        XCTAssertEqual(FilePlugin.pathFromBase(of: base + "/src/a.c", baseDirectory: base), "src/a.c")
-        XCTAssertEqual(FilePlugin.pathFromBase(of: resolved + "/src/a.c", baseDirectory: base), "src/a.c")
-        XCTAssertEqual(FilePlugin.pathFromBase(of: base + "/src/a.c", baseDirectory: resolved), "src/a.c")
-        XCTAssertEqual(FilePlugin.pathFromBase(of: base + "/src/*.c", baseDirectory: base), "src/*.c")
-        XCTAssertEqual(FilePlugin.pathFromBase(of: base + "/", baseDirectory: base), "")
-        XCTAssertEqual(FilePlugin.pathFromBase(of: "~/project/a.c", baseDirectory: NSHomeDirectory() + "/project"), "a.c")
-        XCTAssertNil(FilePlugin.pathFromBase(of: base + "-other/a.c", baseDirectory: base))
-        XCTAssertNil(FilePlugin.pathFromBase(of: "/etc/hosts", baseDirectory: base))
+        let resolved = try XCTUnwrap(realpath(base, nil).map { pointer in
+            defer { free(pointer) }
+            return String(cString: pointer)
+        })
+        XCTAssertNotEqual(resolved, base, "the test needs a base whose path is a link")
+        func under(_ argument: String, base: String = base, from folder: String = "") -> String? {
+            ExternalPathSanitizer.pathUnderBase(argument, baseDirectory: base, currentDirectory: Path(folder))?.string
+        }
+        XCTAssertEqual(under(base + "/src/a.c"), "src/a.c")
+        XCTAssertEqual(under(resolved + "/src/a.c"), "src/a.c")
+        XCTAssertEqual(under(base + "/src/a.c", base: resolved), "src/a.c")
+        XCTAssertEqual(under(resolved + "/src/*.c"), "src/*.c", "a wildcard, which no folder resolves")
+        XCTAssertEqual(under(base + "/new/not-there.c", base: resolved), "new/not-there.c")
+        XCTAssertEqual(under(base + "/"), "")
+        XCTAssertEqual(under(base + "//src/./deep/../a.c"), "src/a.c")
+        XCTAssertEqual(under("a.c", from: "src"), "src/a.c")
+        XCTAssertEqual(under("../lib/l.c", from: "src"), "lib/l.c")
+        XCTAssertEqual(under(".", from: "src"), "src")
+        XCTAssertEqual(under("."), "")
+        XCTAssertEqual(under("../\(externalRoot.lastPathComponent)/a.c"), "a.c")
+        XCTAssertEqual(under("~/project/a.c", base: NSHomeDirectory() + "/project"), "a.c")
+        XCTAssertNil(under(".."))
+        XCTAssertNil(under("../../x.c", from: "src"))
+        XCTAssertNil(under(base + "/src/../../x.c"))
+        XCTAssertNil(under(base + "-other/a.c"))
+        XCTAssertNil(under("/etc/hosts"))
+        XCTAssertNil(under("/src/a.c"))
+        XCTAssertEqual(under("/etc/hosts", base: "/"), "etc/hosts", "a base at the disk's root holds every path")
     }
 
     func test_pushOfNothingIsAnError() throws {
