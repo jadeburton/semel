@@ -132,8 +132,16 @@ Each a PR of its own:
    probe on the hosted CI image); 27 does, through `backupd`'s sandbox endpoint. So
    `ConfinedServicesTests` compares the profile with itself with every service allowed,
    which is what the denial changes.
-4. The shipped list in Semel, the project list made optional and layered on it, and the
-   converter reading both.
+4. (Built.) The shipped list in Semel, the project list made optional and layered on it, and the
+   converter reading both. The shipped list is short because the SDK's calls default to
+   pure: each call graph names the modules of its externals that the SDK or the toolchain
+   provides (`SwiftCallGraph.sdkModules`), and a call into one, or a C or Objective-C
+   declaration with no module, that no line names is pure; a call into other code no line
+   names stays ambient. The list's text is pinned to the walker's version by its digest. A
+   real compile (`SwiftCompilerCallGraphTests`) checks each leaf class against the names the
+   index gives: `ContinuousClock` is `_Concurrency`'s, and `ProcessInfo` and `Process` are
+   named as `NSProcessInfo` and `NSTask`, by Objective-C USRs with no module, so the list
+   names them by USR. The walk now runs whenever a package's tests are built.
 5. `verify-tests.sh` running a second seed and environment. A test that differs under a
    shifted clock or another seed depends on a declared input, so the verifier reports it
    as information, apart from a difference between two runs under the node's own

@@ -47,16 +47,19 @@ final class TestCallWalkerTests: SemelSwiftTestCase {
         let admitted: TestSelection
     }
 
-    private func walk(_ graphs: [SwiftCallGraph], list: String) throws -> Output {
+    /// The walk of `graphs` with `list` as the project's, or with none.
+    private func walk(_ graphs: [SwiftCallGraph], list: String?) throws -> Output {
         let node = try TestCallWalker(thisNode: NodeRecord(id: 1, kind: TestCallWalker.kind))
         var wires: [String: NodeValue] = [:]
         for graph in graphs {
             wires[graph.module] = .value(try graph.toJSON().intern())
         }
-        let output = try node.process(input: ProcessInput(inputValues: [
-            TestCallWalker.callGraphs: wires,
-            TestCallWalker.list:       ["list": .value(try list.intern())],
-        ]))
+        // Every port the node declares is there, an unwired one empty.
+        var inputs: [String: [String: NodeValue]] = [TestCallWalker.callGraphs: wires, TestCallWalker.list: [:]]
+        if let list {
+            inputs[TestCallWalker.list] = ["list": .value(try list.intern())]
+        }
+        let output = try node.process(input: ProcessInput(inputValues: inputs))
         let verdictsJSON = try XCTUnwrap(output.outputValues[TestCallWalker.verdicts]).expectValue().resolveAsString()
         let report = try XCTUnwrap(output.outputValues[TestCallWalker.report]).expectValue().resolveAsString()
         let admittedJSON = try XCTUnwrap(output.outputValues[TestCallWalker.admitted]).expectValue().resolveAsString()
@@ -115,17 +118,17 @@ final class TestCallWalkerTests: SemelSwiftTestCase {
     }
 
     func test_theReportShowsTheClassesPathAndTheListLinesStillToWrite() throws {
-        let unknown = symbol("s:ProcessInfo.environment", "Foundation", "ProcessInfo.environment")
+        let unknown = symbol("s:Pool.connect", "Networking", "Pool.connect()")
         let graph = SwiftCallGraph(
-            module: "KitTests", types: [testClass("EnvTests")],
-            definitions: [method("testEnv", in: "EnvTests", calls: [unknown.usr])],
+            module: "KitTests", types: [testClass("PoolTests")],
+            definitions: [method("testConnect", in: "PoolTests", calls: [unknown.usr])],
             externals: [unknown])
         let output = try walk([graph], list: basicList)
         XCTAssertEqual(output.report, """
-            KitTests.EnvTests: ambient: testEnv → ProcessInfo.environment
+            KitTests.PoolTests: ambient: testConnect → Pool.connect()
 
-            # Not in the list; each counts as ambient until classified.
-            ambient Foundation.ProcessInfo.environment  # TODO
+            # In no list, nor the SDK's; each counts as ambient until the project's list classifies it.
+            ambient Networking.Pool.connect()  # TODO
 
             """)
     }
@@ -185,10 +188,11 @@ final class TestCallWalkerTests: SemelSwiftTestCase {
     }
 
     func test_sandboxedCountsAsPure() throws {
+        let read = symbol("s:Database.read", "GRDB", "Database.read(_:)")
         let graph = SwiftCallGraph(
             module: "KitTests", types: [testClass("FileTests")],
-            definitions: [method("testFile", in: "FileTests", calls: [dateInit.usr])], externals: [dateInit])
-        XCTAssertEqual(try walk([graph], list: "sandboxed Foundation.*").verdicts.classes.first?.verdict, .pure)
+            definitions: [method("testFile", in: "FileTests", calls: [read.usr])], externals: [read])
+        XCTAssertEqual(try walk([graph], list: "sandboxed GRDB.*").verdicts.classes.first?.verdict, .pure)
     }
 
     func test_aMalformedListLineIsAnErrorNamingItsNumber() throws {
@@ -224,11 +228,21 @@ final class TestCallWalkerTests: SemelSwiftTestCase {
     }
 
     func test_anExternalWithNoModuleIsListedByItsUSR() throws {
-        let odd = symbol("c:@F@rand", nil, "rand")
+        let odd = symbol("s:Unreadable", nil, "Unreadable")
         let graph = SwiftCallGraph(
             module: "KitTests", types: [testClass("OddTests")],
-            definitions: [method("testRand", in: "OddTests", calls: [odd.usr])], externals: [odd])
-        XCTAssertTrue(try walk([graph], list: "").report.contains("ambient usr:c:@F@rand  # TODO"))
+            definitions: [method("testOdd", in: "OddTests", calls: [odd.usr])], externals: [odd])
+        XCTAssertTrue(try walk([graph], list: "").report.contains("ambient usr:s:Unreadable  # TODO"))
+    }
+
+    /// A C or Objective-C declaration with no module counts as the SDK's.
+    func test_aCDeclarationWithNoModuleIsPureWhenNoLineNamesIt() throws {
+        let rand = symbol("c:@F@rand", nil, "rand")
+        let graph = SwiftCallGraph(
+            module: "KitTests", types: [testClass("RandTests")],
+            definitions: [method("testRand", in: "RandTests", calls: [rand.usr])], externals: [rand])
+        XCTAssertEqual(try walk([graph], list: nil).verdicts.classes.first?.verdict, .pure)
+        XCTAssertEqual(try walk([graph], list: "ambient usr:c:@F@rand").verdicts.classes.first?.verdict, .ambient)
     }
 
     /// Two ways to reach the same ambient symbol: the shorter wins, and among equals the
@@ -260,7 +274,10 @@ final class TestCallWalkerTests: SemelSwiftTestCase {
         XCTAssertEqual(TestCallWalker.descriptor.outputPorts, ["verdicts", "report", "admitted"])
         XCTAssertEqual(TestCallWalker.descriptor.inputPorts.map(\.name), ["callGraphs", "list"])
         XCTAssertEqual([TestCallWalker.kind, TestClassVerdicts.kind], [55, 56])
-        XCTAssertEqual(TestCallWalker.implementationVersion, 3)
+        XCTAssertEqual(TestCallWalker.implementationVersion, 4)
+        guard case .optional = TestCallWalker.descriptor.inputPorts[1] else {
+            return XCTFail("the project's list is optional")
+        }
     }
 
     // MARK: - What the runner is told to run
@@ -382,5 +399,56 @@ final class TestCallWalkerTests: SemelSwiftTestCase {
 
         XCTAssertEqual(try walk([graph], list: "ambient usr:c:objc(cs)NSFileManager*").verdicts.classes.first?.verdict, .ambient)
         XCTAssertEqual(try walk([graph], list: "pure usr:c:objc(cs)NSFileManager*").verdicts.classes.first?.verdict, .pure)
+    }
+
+    // MARK: - The shipped list, and the SDK under it
+
+    /// A call into a module the SDK provides is pure when no line names it; one into other
+    /// code is ambient, and the report asks for a line for it alone.
+    func test_aCallIntoTheSDKNoLineNamesIsPureAndOtherCodeIsAmbient() throws {
+        let read = symbol("s:Database.read", "GRDB", "Database.read(_:)")
+        let graph = SwiftCallGraph(
+            module: "KitTests", types: [testClass("IDTests"), testClass("StoreTests")],
+            definitions: [method("testID", in: "IDTests", calls: [uuidInit.usr, arrayAppend.usr]),
+                          method("testStore", in: "StoreTests", calls: [uuidInit.usr, read.usr])],
+            externals: [uuidInit, arrayAppend, read], sdkModules: ["Foundation", "Swift"])
+
+        let output = try walk([graph], list: nil)
+
+        XCTAssertEqual(output.verdicts.classes, [
+            .init(testClass: "KitTests.IDTests", verdict: .pure, path: []),
+            .init(testClass: "KitTests.StoreTests", verdict: .ambient, path: ["testStore", "Database.read(_:)"]),
+        ])
+        XCTAssertEqual(output.verdicts.unclassified, [read])
+        XCTAssertEqual(output.admitted.classes, ["KitTests.IDTests"])
+    }
+
+    /// Without a project list, the shipped one decides: the clock is clock, the host is
+    /// ambient, the declared environment is pure.
+    func test_withoutAProjectListTheShippedOneDecides() throws {
+        let hostName = symbol("c:objc(cs)NSProcessInfo(im)hostName", nil, "NSProcessInfo.hostName.getter")
+        let environment = symbol("c:objc(cs)NSProcessInfo(im)environment", nil, "NSProcessInfo.environment.getter")
+        let graph = SwiftCallGraph(
+            module: "KitTests", types: [testClass("ClockTests"), testClass("EnvironmentTests"), testClass("HostTests")],
+            definitions: [method("testNow", in: "ClockTests", calls: [dateInit.usr]),
+                          method("testEnvironment", in: "EnvironmentTests", calls: [environment.usr]),
+                          method("testHost", in: "HostTests", calls: [hostName.usr])],
+            externals: [dateInit, environment, hostName], sdkModules: ["Foundation"])
+
+        let output = try walk([graph], list: nil)
+
+        XCTAssertEqual(output.verdicts.classes.map(\.verdict), [.clock, .pure, .ambient])
+        XCTAssertEqual(output.verdicts.unclassified, [])
+    }
+
+    /// The project's line for a pattern the shipped list has replaces it.
+    func test_aProjectLineReplacesTheShippedLineForTheSamePattern() throws {
+        let graph = SwiftCallGraph(
+            module: "KitTests", types: [testClass("ClockTests")],
+            definitions: [method("testNow", in: "ClockTests", calls: [dateInit.usr])],
+            externals: [dateInit], sdkModules: ["Foundation"])
+
+        XCTAssertEqual(try walk([graph], list: nil).verdicts.classes.first?.verdict, .clock)
+        XCTAssertEqual(try walk([graph], list: "ambient Foundation.Date.init()").verdicts.classes.first?.verdict, .ambient)
     }
 }

@@ -338,17 +338,22 @@ targets; the formula it writes builds no tests until `tests: 'true'` is added.
 
 A test belongs in the graph only when its result is a function of its inputs; one that reads the clock, a random number or the machine's
 state does not, and runs outside it, in whatever runs tests for the project. Semel decides which test classes are which by reading their code,
-not by trusting an annotation. With `testCallList` naming a list the project keeps, each test module and the package's targets it reaches are
-indexed while they compile, and a `TestCallWalker` walks every call each test class makes, through every module the bundle links, to the calls
-that leave the project's code. The list says what each of those is, one line per symbol or prefix, the most specific line winning:
+not by trusting an annotation. Each test module and the package's targets it reaches are indexed while they compile, and a `TestCallWalker`
+walks every call each test class makes, through every module the bundle links, to the calls that leave the project's code.
+
+A test runs with every way to vary held where it enters the process, at the calls into the OS: the wall clock starts at a declared time,
+randomness comes from a declared seed (`UUID()`, `.random(in:)`, CryptoKit's keys), the time zone, locale and hashing are fixed, files and the
+network are confined, and the system's services are denied but a few. So a call into the SDK counts as pure, and the list Semel ships
+(`ShippedTestCalls.swift`) names only what cannot be held: elapsed time, addresses, the host and the process, other programs. It also names
+the clock's readers, which `scripts/verify-tests.sh` runs again under a shifted clock. A project adds a list of its own, `testCallList`, only
+for code the walk cannot read and the SDK does not hold, such as another package's modules or a binary framework. One line per symbol or prefix,
+the most specific line of either list winning, and the project's for a pattern both name:
 
 ```
 # Models/semel.test-calls: <class> <pattern>  # why
-pure      Foundation.*                  # values in, values out
-sandboxed Foundation.Data.write(to:options:)  # the sandbox confines it
-clock     Foundation.Date.init()        # admitted while shifted-clock runs agree
-ambient   Foundation.UUID.init()        # random: the class stays outside the graph
-ambient   usr:c:objc(cs)NSUserDefaults*  # an Objective-C class by its USR prefix
+sandboxed GRDB.*                       # databases in the temporary folder
+ambient   Analytics.Session.start()    # sends what the host is
+pure      usr:c:@F@vendor_checksum     # a C library's function, by its USR
 ```
 
 ```
@@ -356,10 +361,10 @@ func package(p) = SwiftFormulaConverter(path: p, root: <.>, tests: 'true', testC
 ```
 
 A class reaching nothing worse than `clock` is admitted, and the runner runs the admitted classes in one `xctest` run: `ModelsTests.xctest: 287
-tests passed, in 38 of 54 classes.` A call no line matches counts as `ambient`. `<Target>.calls` is the walk's report: each class's verdict,
-the call path that decided it, and the calls the list does not yet classify, as lines to paste into it. The walk is a node too, so it runs
-again only when the code or the list changes. What it cannot see: a call from the SDK back into the project's code (an encoder calling
-`Codable` conformances), and C or Objective-C code, which is not indexed.
+tests passed, in 38 of 54 classes.` A call into other code that no line matches counts as `ambient`. `<Target>.calls` is the walk's report:
+each class's verdict, the call path that decided it, and the calls neither list classifies, as lines to paste into the project's. The walk is
+a node too, so it runs again only when the code, a list or Semel's version of the shipped list changes. What it cannot see: a call from the
+SDK back into the project's code (an encoder calling `Codable` conformances), and C or Objective-C code, which is not indexed.
 
 ### Products that are folders
 

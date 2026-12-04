@@ -2,9 +2,10 @@
 //  TestCallList.swift
 //  SemelSwift
 //
-//  The project's list of what its tests may call: one entry per line, written by people,
-//  read by the test walk (B-172). Kept as text because people write it; the walk reads it
-//  into this type once and matches externals against that.
+//  What a test may call: one entry per line, written by people, read by the test walk
+//  (B-172). Two lists, layered: the one Semel ships (`ShippedTestCalls.swift`), and a
+//  project's own, optional, over it. Kept as text because people write them; the walk reads
+//  them into this type once and matches externals against that.
 //
 
 import Foundation
@@ -41,11 +42,13 @@ enum TestCallClass: String, CaseIterable {
 }
 
 struct TestCallListError: Error, ErrorConditionConvertible, CustomStringConvertible, Equatable {
+    /// Which list: `the shipped test list`, `the project's test list`.
+    var list = TestCallList.projectListName
     let line: Int
     let problem: String
 
     var description: String {
-        "the test list, line \(line): \(problem)"
+        "\(list), line \(line): \(problem)"
     }
 
     var errorCondition: ErrorCondition {
@@ -62,9 +65,45 @@ struct TestCallList {
     private var usrPrefixes: [(prefix: String, callClass: TestCallClass)] = []
 
     static let usrPrefix = "usr:"
+    static let shippedListName = "the shipped test list"
+    static let projectListName = "the project's test list"
 
+    /// One list alone, as a project's.
     init(text: String) throws {
+        try self.init(shipped: "", project: text)
+    }
+
+    /// The shipped list with the project's over it. A pattern in both takes the project's
+    /// class: the same pattern is the same specificity, and the project knows its code.
+    /// Otherwise the most specific line of either wins, as within one.
+    init(shipped: String, project: String?) throws {
+        var lines: [String: TestCallClass] = [:]
+        do {
+            for line in try Self.lines(of: shipped) {
+                lines[line.pattern] = line.callClass
+            }
+        } catch var error as TestCallListError {
+            error.list = Self.shippedListName
+            throw error
+        }
+        for line in try Self.lines(of: project ?? "") {
+            lines[line.pattern] = line.callClass
+        }
+        for (pattern, callClass) in lines.sorted(by: { $0.key < $1.key }) {
+            add(pattern: pattern, callClass: callClass)
+        }
+        let longestFirst: ((prefix: String, callClass: TestCallClass), (prefix: String, callClass: TestCallClass)) -> Bool = {
+            $0.prefix.count > $1.prefix.count || ($0.prefix.count == $1.prefix.count && $0.prefix < $1.prefix)
+        }
+        prefixes.sort(by: longestFirst)
+        usrPrefixes.sort(by: longestFirst)
+    }
+
+    /// A list's lines as pattern and class, each pattern checked; a pattern given two
+    /// classes is an error.
+    private static func lines(of text: String) throws -> [(pattern: String, callClass: TestCallClass)] {
         var seen: [String: (callClass: TestCallClass, line: Int)] = [:]
+        var lines: [(pattern: String, callClass: TestCallClass)] = []
         for (index, rawLine) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
             let number = index + 1
             let words = rawLine.split(whereSeparator: { $0 == " " || $0 == "\t" })
@@ -87,51 +126,40 @@ struct TestCallList {
             if let earlier = seen[pattern], earlier.callClass != callClass {
                 throw TestCallListError(line: number, problem: "`\(pattern)` is already \(earlier.callClass.rawValue) on line \(earlier.line)")
             }
+            try checkPattern(pattern, line: number)
             seen[pattern] = (callClass, number)
-            try add(pattern: pattern, callClass: callClass, line: number)
+            lines.append((pattern, callClass))
         }
-        let longestFirst: ((prefix: String, callClass: TestCallClass), (prefix: String, callClass: TestCallClass)) -> Bool = {
-            $0.prefix.count > $1.prefix.count || ($0.prefix.count == $1.prefix.count && $0.prefix < $1.prefix)
-        }
-        prefixes.sort(by: longestFirst)
-        usrPrefixes.sort(by: longestFirst)
+        return lines
     }
 
-    private mutating func add(pattern: String, callClass: TestCallClass, line: Int) throws {
+    /// Throws for a pattern that names nothing or has a `*` anywhere but at its end.
+    private static func checkPattern(_ pattern: String, line: Int) throws {
+        let body = pattern.hasPrefix(usrPrefix) ? String(pattern.dropFirst(usrPrefix.count)) : pattern
+        if pattern.hasPrefix(usrPrefix), body.isEmpty || body == "*" {
+            throw TestCallListError(line: line, problem: "`usr:` names no USR")
+        }
+        if body.dropLast().contains("*") {
+            throw TestCallListError(line: line, problem: "`*` may only end a pattern: `\(pattern)`")
+        }
+    }
+
+    private mutating func add(pattern: String, callClass: TestCallClass) {
         if pattern.hasPrefix(Self.usrPrefix) {
             let usr = String(pattern.dropFirst(Self.usrPrefix.count))
-            guard !usr.isEmpty, usr != "*" else {
-                throw TestCallListError(line: line, problem: "`usr:` names no USR")
-            }
             // An Objective-C class's members share its USR's start, `c:objc(cs)NSFileManager`,
             // and have no module to name them by, so a prefix of a USR is how one line takes
             // a class.
             if usr.hasSuffix("*") {
-                let prefix = String(usr.dropLast())
-                guard !prefix.contains("*") else {
-                    throw TestCallListError(line: line, problem: "`*` may only end a pattern: `\(pattern)`")
-                }
-                usrPrefixes.append((prefix, callClass))
-                return
+                usrPrefixes.append((String(usr.dropLast()), callClass))
+            } else {
+                byUSR[usr] = callClass
             }
-            guard !usr.contains("*") else {
-                throw TestCallListError(line: line, problem: "`*` may only end a pattern: `\(pattern)`")
-            }
-            byUSR[usr] = callClass
-            return
+        } else if pattern.hasSuffix("*") {
+            prefixes.append((String(pattern.dropLast()), callClass))
+        } else {
+            byName[pattern] = callClass
         }
-        if pattern.hasSuffix("*") {
-            let prefix = String(pattern.dropLast())
-            guard !prefix.contains("*") else {
-                throw TestCallListError(line: line, problem: "`*` may only end a pattern: `\(pattern)`")
-            }
-            prefixes.append((prefix, callClass))
-            return
-        }
-        guard !pattern.contains("*") else {
-            throw TestCallListError(line: line, problem: "`*` may only end a pattern: `\(pattern)`")
-        }
-        byName[pattern] = callClass
     }
 
     /// The class a line gives the symbol, nil when none matches. Most specific wins: its USR,

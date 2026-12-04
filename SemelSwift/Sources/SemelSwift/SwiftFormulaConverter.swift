@@ -189,7 +189,9 @@ struct SwiftFormulaConverter: Node {
     /// its report (B-172).
     /// 35: a crate's vendored crates include each one's `.cargo-checksum.json`, which `**`
     /// passes over, so cargo accepts them.
-    public static let implementationVersion = 35
+    /// 36: the tests' own modules are walked with or without `testCallList`, which is the
+    /// project's list over the shipped one (the test-leaves design, step 4).
+    public static let implementationVersion = 36
 
     /// The config namespaces a formula this converter emits selects from. `prepare`
     /// writes a block for each of these and no other, because a block nothing reads is
@@ -307,11 +309,13 @@ struct SwiftFormulaConverter: Node {
     static let testDataProperty = "testData"
 
     /// `testCallList: 'input:/Models/semel.test-calls'`: the project's list of which
-    /// outside calls a test may make (the test-nodes design, section 1). With it, each test
+    /// outside calls a test may make, over the one Semel ships (`TestCallList.shipped`, the
+    /// test-leaves design). Optional: for the code the walk cannot read and the SDK does not
+    /// hold, another package's modules or a binary framework. With or without it, each test
     /// target's own modules are compiled for their call graphs too, a `TestCallWalker`
     /// decides which test classes may be a node, its report is the product
     /// `<Target>.calls`, and the runner runs only those classes; the rest are a client's
-    /// to run. Without it, every class runs in the node, as before (B-172).
+    /// to run (B-172).
     static let testCallListProperty = "testCallList"
     static let testCallWalkerNode   = "TestCallWalker"
 
@@ -336,7 +340,7 @@ struct SwiftFormulaConverter: Node {
     struct TestBuild {
         var targets: [String] = []
         var data: [(name: String, folder: String)] = []
-        /// The project's call list (`testCallListProperty`), nil when the tests are not walked.
+        /// The project's call list (`testCallListProperty`), nil when it keeps none.
         var callList: String?
     }
 
@@ -2592,7 +2596,7 @@ struct SwiftFormulaConverter: Node {
             for target in swiftTargets {
                 let isTestTarget = target.name == testTarget.name
                 let compiledWith = isTestTarget || testable.contains(target.name) ? testable : []
-                let walked = tests.callList != nil && (isTestTarget || testable.contains(target.name))
+                let walked = isTestTarget || testable.contains(target.name)
                 if walked {
                     callGraphWires.append("            '\(target.name)': \(compilerFuncName(for: target.name, testable: compiledWith))().callGraph")
                 }
@@ -2634,7 +2638,7 @@ struct SwiftFormulaConverter: Node {
                                          binaryTargets: binaryTargets, testable: testable, bundleWires: bundleWires,
                                          rootPackageFolder: rootPackageFolder, platform: platform, lookupAll: allTargetsNamed)
             blocks += testProducts(testTarget: testTarget, data: tests.data, rootPackageFolder: rootPackageFolder,
-                                   walk: tests.callList.map { (list: $0, callGraphs: callGraphWires) })
+                                   walk: (list: tests.callList, callGraphs: callGraphWires))
         }
 
         guard unbuiltBinaryTargets.isEmpty else {
@@ -3781,7 +3785,7 @@ struct SwiftFormulaConverter: Node {
     /// under its file name and each `testData` folder under its name. With a `walk`, the
     /// classes the walk admits are all the run runs, and the walk's report is a product too.
     private func testProducts(testTarget: SPMTarget, data: [(name: String, folder: String)], rootPackageFolder: String,
-                              walk: (list: String, callGraphs: [String])? = nil) -> [String] {
+                              walk: (list: String?, callGraphs: [String])? = nil) -> [String] {
         let bundleName = "\(testTarget.name).xctest"
         let bundle     = "\(testBundleFuncName(for: testTarget.name))().files"
         let selector   = Self.configSelector(namespace: Self.testBundleRunnerNamespace,
@@ -3796,9 +3800,9 @@ struct SwiftFormulaConverter: Node {
         var blocks = ["product '\(bundleName)/' = \(bundle)"]
         if let walk {
             let walkFunc = "testCallWalk\(sanitizedIdentifier(testTarget.name))"
+            let list = walk.list.map { ",\n        list: ['list': StaticFile(path: '\($0)').output]" } ?? ""
             blocks.append("func \(walkFunc)() =\n    \(Self.testCallWalkerNode)(\n" +
-                          "        callGraphs: [\n" + walk.callGraphs.joined(separator: ",\n") + "\n        ],\n" +
-                          "        list: ['list': StaticFile(path: '\(walk.list)').output]\n    )")
+                          "        callGraphs: [\n" + walk.callGraphs.joined(separator: ",\n") + "\n        ]" + list + "\n    )")
             blocks.append("product '\(testTarget.name).calls' = \(walkFunc)().report")
             runnerArgs += ",\n        classes: ['classes': \(walkFunc)().admitted]"
         }

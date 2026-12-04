@@ -3433,9 +3433,9 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
 
     // MARK: - The test walk (B-172)
 
-    /// With a call list the test target's and the package's own testable compiles publish
-    /// their call graphs, a `TestCallWalker` reads one per module and the list, its report
-    /// is a product, and the runner is wired only to the classes the walk admits.
+    /// The test target's and the package's own testable compiles publish their call graphs,
+    /// a `TestCallWalker` reads one per module and the project's list, its report is a
+    /// product, and the runner is wired only to the classes the walk admits.
     func test_aCallListWiresTheWalkBetweenTheCompilesAndTheRunner() throws {
         let result = try testsFormula(properties: ["tests": "true", "testCallList": "input:/shared/semel.test-calls"])
 
@@ -3471,15 +3471,23 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
             .contains("list: ['list': StaticFile(path: 'input:/pkg/semel.test-calls').output]"), "got:\n\(result)")
     }
 
-    /// Without the property the formula is what it was: no graph asked of any compile, no
-    /// walk, no product for it, and the runner takes every class.
-    func test_withoutACallListTheFormulaHasNoWalk() throws {
+    /// Without the property the walk is there all the same, with the shipped list alone:
+    /// the project's list is optional (the test-leaves design, step 4).
+    func test_withoutACallListTheWalkHasTheShippedListAlone() throws {
         let result = try testsFormula(properties: ["tests": "true"])
 
-        for absent in ["callGraph", "TestCallWalker", "testCallWalk", ".calls", "classes:", "admitted"] {
-            XCTAssertFalse(result.contains(absent), "\(absent) in:\n\(result)")
-        }
-        XCTAssertTrue(result.contains("product 'KitTests.result' ="), "got:\n\(result)")
+        XCTAssertEqual(try funcDefinition("testCallWalkKitTests", in: result), """
+            func testCallWalkKitTests() =
+                TestCallWalker(
+                    callGraphs: [
+                        'Kit': testableCompilerKit().callGraph,
+                        'KitTests': compilerKitTests().callGraph
+                    ]
+                )
+            """)
+        XCTAssertEqual(try productBlock("KitTests.calls", in: result), "product 'KitTests.calls' = testCallWalkKitTests().report")
+        XCTAssertTrue(try productBlock("KitTests.result", in: result).contains("classes: ['classes': testCallWalkKitTests().admitted]"),
+                      "got:\n\(result)")
     }
 
     /// A call list without `tests: 'true'` asks for nothing: no test target is built.

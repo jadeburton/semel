@@ -343,7 +343,9 @@ struct SwiftCompiler: Node {
     /// with, its fingerprint taking modules by their paths, and the module is laid as new.
     /// 21: the new `callGraph` port, the module's `SwiftCallGraph` when `callGraph=true`
     /// and the empty file otherwise (B-172).
-    public static let implementationVersion = 21
+    /// 22: the graph names the modules of its externals the SDK or the toolchain provides
+    /// (`SwiftCallGraph.sdkModules`, the test-leaves design, step 4).
+    public static let implementationVersion = 22
 
     /// The implicit module cache, a folder of the sandbox, as clang's is
     /// (`ClangLanguageFeatures.moduleCachePath`): the Clang modules and the SDK's modules a
