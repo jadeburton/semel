@@ -343,6 +343,11 @@ struct SwiftFormulaConverter: Node {
 
     /// What a release build adds to a Swift target's compile.
     static let releaseCodeGeneration = ["optimisationLevel": "speed", "compilationMode": "wholeModule", "debugInformation": "true"]
+    /// And to a C-family target's: optimised for size, as Xcode's Release builds a package's
+    /// C (`GCC_OPTIMIZATION_LEVEL` `s`), with DWARF; the preprocessing is told the level,
+    /// for the macros it defines.
+    static let releaseClangCompile = ["optimisationLevel": "s", "debugInformation": "true"]
+    static let releaseClangPreprocess = ["optimisationLevel": "s"]
 
     /// The platform a test bundle is built and run in, as SwiftPM names it: the Mac that
     /// builds, where `xctest` runs it.
@@ -3351,6 +3356,9 @@ struct SwiftFormulaConverter: Node {
         if !headersOnly.isEmpty {
             literals["headersOnlyFolders"] = headersOnly.joined(separator: ",")
         }
+        if (try? isReleaseBuild) == true {
+            literals.merge(Self.releaseClangPreprocess) { _, release in release }
+        }
         let configExpr = Self.configurationExpression(namespace: Self.clangPreprocessorNamespace,
                                                       packageFolder: buildRoot(defaultingTo: packageFolder),
                                                       literals: literals)
@@ -3428,6 +3436,9 @@ struct SwiftFormulaConverter: Node {
         var compilerLiterals = objectiveCLiterals(target: target, includingModuleName: false)
         if clangInfo.hasObjectiveC {
             compilerLiterals["defines"] = (["\(Self.swiftPackageCondition)=1"] + target.cDefines).joined(separator: ",")
+        }
+        if (try? isReleaseBuild) == true {
+            compilerLiterals.merge(Self.releaseClangCompile) { _, release in release }
         }
         let configExpr = Self.configurationExpression(namespace: Self.clangCompilerNamespace,
                                                       packageFolder: buildRoot(defaultingTo: packageFolder),

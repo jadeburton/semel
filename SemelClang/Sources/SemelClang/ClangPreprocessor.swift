@@ -89,6 +89,8 @@ struct ClangPreprocessorConfiguration {
     /// held a server at seven gigabytes; 1,415 of them are headers. A file below one that
     /// another header folder holds as well is placed whatever it is.
     let headersOnlyFolders: [String]
+    /// `optimisationLevel`, as the compiler is told it: `-O<level>`, for the macros it defines.
+    let optimisationLevel: String?
 
     init(properties: [String: String]) throws {
         var required = RequiredSettings(properties: properties, namespace: Self.settingNamespace)
@@ -97,6 +99,7 @@ struct ClangPreprocessorConfiguration {
         try required.check()
         headerMapProduct = properties["headerMapProduct"].flatMap { $0.isEmpty ? nil : $0 }
         headersOnlyFolders = (properties["headersOnlyFolders"] ?? "").split(separator: ",").map(String.init).filter { !$0.isEmpty }
+        optimisationLevel = try clangOptimisationLevel(properties["optimisationLevel"], namespace: Self.settingNamespace)
 
         defines   = (properties["defines"] ?? "").split(separator: ",").map(String.init).filter { !$0.isEmpty }
         arguments = clangArguments(properties)
@@ -530,6 +533,11 @@ public struct ClangPreprocessor: Node {
         let language = Self.language(for: inputs.inputSourceFile.filePath)
         arguments.append("-E")
         arguments.append("-x"); arguments.append(language)
+        // The level the source is compiled at defines `__OPTIMIZE__` and `__OPTIMIZE_SIZE__`,
+        // which code branches on, so the preprocessing is told it too.
+        if let level = inputs.configuration.optimisationLevel {
+            arguments.append("-O\(level)")
+        }
         arguments.append(contentsOf: inputs.placed.searchArguments)
         arguments.append("-I"); arguments.append(".")
         // Each header folder is a search path: files are placed in the sandbox at their

@@ -1973,7 +1973,19 @@ struct XcodeFormulaEmitter {
         if let standard = settings["CLANG_CXX_LANGUAGE_STANDARD"], !standard.isEmpty, standard != "compiler-default" {
             literals["cxxStandard"] = standard
         }
-        result.compilerLiterals = ObjectiveCSources.withArguments(literals, Self.compileStageFlags(result.otherFlags))
+        // The configuration's code generation: `GCC_OPTIMIZATION_LEVEL` for the compile and,
+        // for the macros it defines, the preprocessing; DWARF for a dSYM. Debug's `0` is left
+        // unsaid, the compiler's own default, so a Debug build's compiles stay as they were.
+        let level = settings["GCC_OPTIMIZATION_LEVEL"].flatMap { $0.isEmpty || $0 == "0" ? nil : $0 }
+        var compileLiterals = literals
+        if let level {
+            literals["optimisationLevel"] = level
+            compileLiterals["optimisationLevel"] = level
+        }
+        if Self.debugSymbols(settings).makesDSYM {
+            compileLiterals["debugInformation"] = "true"
+        }
+        result.compilerLiterals = ObjectiveCSources.withArguments(compileLiterals, Self.compileStageFlags(result.otherFlags))
         if !result.defines.isEmpty {
             literals["defines"] = result.defines.joined(separator: ",")
         }

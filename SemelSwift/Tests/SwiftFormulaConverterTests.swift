@@ -170,10 +170,11 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
                          json: String,
                          externalManifests: [String: String] = [:],
                          folderContents: [String: [FolderManifestEntry]] = [:],
-                         linkerSettings: String? = nil) throws -> String {
+                         linkerSettings: String? = nil,
+                         properties: [String: String] = [:]) throws -> String {
         let output = try convert(packageFolder: packageFolder, json: json,
                                  externalManifests: externalManifests, folderContents: folderContents,
-                                 linkerSettings: linkerSettings)
+                                 linkerSettings: linkerSettings, properties: properties)
         return try XCTUnwrap(output.outputValues[SwiftFormulaConverter.formulaOutput]).expectValue().resolveAsString()
     }
 
@@ -2354,6 +2355,20 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
         XCTAssertEqual(deepConversion.passes, shallowConversion.passes, "three folders down costs no pass more")
         XCTAssertTrue(deepConversion.formula.contains("Folder(path: 'input:/pkg/Sources/Lib/A/B/C/en.lproj').manifest"),
                       deepConversion.formula)
+    }
+
+    /// A release build preprocesses and compiles a C target at `-Os`, as Xcode's Release
+    /// builds a package's C, the compile with DWARF; a debug one says neither.
+    func test_aReleaseBuildCompilesCTargetsForSizeWithDebugInformation() throws {
+        let release = try formula(json: appOverCLib, folderContents: cFolders, properties: ["configuration": "release"])
+        let debug = try formula(json: appOverCLib, folderContents: cFolders)
+
+        let preprocessor = try XCTUnwrap(release.components(separatedBy: "\n\n").first { $0.hasPrefix("func preprocessCLib(path)") })
+        XCTAssertTrue(preprocessor.contains("optimisationLevel: 's'"), preprocessor)
+        XCTAssertFalse(preprocessor.contains("debugInformation"), preprocessor)
+        let product = try productBlock("App", in: release)
+        XCTAssertTrue(product.contains("debugInformation: 'true', optimisationLevel: 's'"), product)
+        XCTAssertFalse(debug.contains("optimisationLevel"), debug)
     }
 
     func test_aTargetWhoseFolderHoldsCSourcesIsBuiltThroughTheClangNodes() throws {

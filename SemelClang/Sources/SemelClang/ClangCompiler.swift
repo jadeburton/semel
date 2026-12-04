@@ -32,6 +32,12 @@ struct ClangCompilerConfiguration {
     /// module the compile builds declares none (B-77 item 4). Text already preprocessed has
     /// no macro left for them to change.
     let defines: [String]
+    /// `optimisationLevel`: `0`, `1`, `2`, `3`, `s`, `z` or `fast`, Xcode's
+    /// `GCC_OPTIMIZATION_LEVEL` values, as `-O<level>`; nil, the default, says no flag.
+    let optimisationLevel: String?
+    /// `debugInformation=true`: `-g`, DWARF in the object for a dSYM, its compilation
+    /// directory `/semel`. Off unless stated.
+    let debugInformation: Bool
 
     init(properties: [String: String]) throws {
         var required = RequiredSettings(properties: properties, namespace: Self.settingNamespace)
@@ -45,6 +51,8 @@ struct ClangCompilerConfiguration {
         features  = try .init(properties: properties, namespace: Self.settingNamespace, readsModuleName: false)
         sdkPath   = properties["sdkPath"]
         defines   = (properties["defines"] ?? "").split(separator: ",").map(String.init).filter { !$0.isEmpty }
+        optimisationLevel = try clangOptimisationLevel(properties["optimisationLevel"], namespace: Self.settingNamespace)
+        debugInformation = properties["debugInformation"] == "true"
     }
 
     /// `sdkPath` for a source in `language`: required when it loads modules, which fail
@@ -162,6 +170,12 @@ public struct ClangCompiler: Node {
 
         arguments.append("-x");      arguments.append(language)
         arguments.append("-c")
+        if let level = inputs.configuration.optimisationLevel {
+            arguments.append("-O\(level)")
+        }
+        if inputs.configuration.debugInformation {
+            arguments.append("-g")
+        }
 
         if let standard = try inputs.configuration.standards.standard(
             forLanguage: language,
@@ -210,4 +224,17 @@ public struct ClangCompiler: Node {
                      errorLog: .value(try result.errorOutput.intern()),
                      infoLog: .value(try result.infoOutput.intern()))
     }
+}
+
+/// A declared clang optimisation level, checked: Xcode's `GCC_OPTIMIZATION_LEVEL` values. Nil
+/// when none is declared, which emits no flag, so a tree that declares none builds as before.
+func clangOptimisationLevel(_ declared: String?, namespace: String) throws -> String? {
+    guard let declared else {
+        return nil
+    }
+    let accepted = ["0", "1", "2", "3", "s", "z", "fast"]
+    guard accepted.contains(declared) else {
+        throw ErrorCondition.settingNotAccepted(key: "\(namespace).optimisationLevel", value: declared, accepted: accepted)
+    }
+    return declared
 }
