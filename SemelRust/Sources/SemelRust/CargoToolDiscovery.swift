@@ -23,7 +23,7 @@ enum CargoToolDiscovery {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let rustup = "\(home)/.cargo/bin/rustup"
         if FileManager.default.isExecutableFile(atPath: rustup),
-           let answer = MachineQuery.output(of: rustup, ["which", "cargo"]) {
+           let answer = MachineQuery.toolchainAnswer(of: rustup, ["which", "cargo"]) {
             let path = answer.trimmingCharacters(in: .whitespacesAndNewlines)
             if FileManager.default.isExecutableFile(atPath: path) {
                 return path
@@ -40,7 +40,7 @@ enum CargoToolDiscovery {
 
     /// `cargo 1.94.1 (29ea6fb6a 2026-03-24)`: the version with the commit it was built from.
     static func version(ofToolAt path: String) -> String? {
-        MachineQuery.output(of: path, ["--version"]).flatMap(parseVersion(from:))
+        MachineQuery.toolchainAnswer(of: path, ["--version"]).flatMap(parseVersion(from:))
     }
 
     static func parseVersion(from output: String) -> String? {
