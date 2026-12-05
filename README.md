@@ -325,7 +325,8 @@ include package(p: <Explore>)
 ```
 
 A package's test targets are built and run when a formula asks, with `tests: 'true'`. Each test target becomes two products: `<Target>.xctest/`, a Mac
-test bundle whose code is linked against the package's targets compiled again with testing enabled, for `@testable import`, with every resource bundle
+test bundle whose code is linked against the package's targets compiled with testing enabled, for `@testable import` (in a debug build the products'
+own compiles, as `swift build` enables testing in debug; in a release build a second compile), with every resource bundle
 it reads at the bundle's top; and `<Target>.result`, which a `TestBundleRunner` publishes: `ModelsTests.xctest: 412 tests passed.`, or the run's
 failure. The run is a node like any other, run again only when the bundle or the data it reads changes, its result cached. What could make
 two runs differ is held where it enters the process, at the calls into the OS, by a library Semel builds and inserts into `xctest`
