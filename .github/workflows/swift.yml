@@ -25,15 +25,22 @@ concurrency:
 # image builds this repository and passes its suites. The nightly, which nobody outside
 # can trigger, stays on the self-hosted runner (end-to-end.yml).
 #
-# The tests run as three jobs side by side, each on a machine of its own: the packages,
-# the end-to-end fixtures, and the rest of the root package. Run one after another they
-# took 36 minutes, of which the root package's tests were 21; side by side the slowest of
-# the three sets the time. Each job builds what it tests from a clean checkout, which
+# The tests run as four jobs side by side, each on a machine of its own: the packages in
+# two halves and the root package in two. Run one after another they took 36 minutes;
+# side by side the slowest of the four sets the time, so the halves are cut to take
+# about as long as each other. Each job builds what it tests from a clean checkout, which
 # costs a few minutes per job and no minutes of anyone's waiting.
 jobs:
+  # Every package step names the half it runs in. A step added without an `if` runs in
+  # both halves, which costs time and loses nothing.
   packages:
+    name: packages (${{ matrix.part }})
     runs-on: macos-26
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [ release build and small packages, 'Swift, Apple and Core' ]
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -52,35 +59,45 @@ jobs:
       # CI does and costs it nothing. It is here so that there is one build command: CI runs
       # what the documentation tells a contributor to run, and a step cannot drift from it.
       - name: Build
+        if: matrix.part == 'release build and small packages'
         run: scripts/build.sh -c release
 
       # Every package is tested. The engine lives in its own package and the toolchains in
       # theirs, so a green run of any one of them covers well under half the suite.
       - name: Test SemelNodeKit
+        if: matrix.part == 'release build and small packages'
         run: scripts/build.sh test --package-path SemelNodeKit
 
       - name: Test SemelProtocol
+        if: matrix.part == 'release build and small packages'
         run: scripts/build.sh test --package-path SemelProtocol
 
       - name: Test SemelCache
+        if: matrix.part == 'release build and small packages'
         run: scripts/build.sh test --package-path SemelCache
 
       - name: Test SemelSwift
+        if: matrix.part == 'Swift, Apple and Core'
         run: scripts/build.sh test --package-path SemelSwift
 
       - name: Test SemelClang
+        if: matrix.part == 'release build and small packages'
         run: scripts/build.sh test --package-path SemelClang
 
       - name: Test SemelApple
+        if: matrix.part == 'Swift, Apple and Core'
         run: scripts/build.sh test --package-path SemelApple
 
       - name: Test SemelRust
+        if: matrix.part == 'release build and small packages'
         run: scripts/build.sh test --package-path SemelRust
 
       - name: Test SemelExamples
+        if: matrix.part == 'release build and small packages'
         run: scripts/build.sh test --package-path SemelExamples
 
       - name: Test SemelCore
+        if: matrix.part == 'Swift, Apple and Core'
         run: scripts/build.sh test --package-path SemelCore
 
       # A test process that dies of a signal leaves its stack in a crash report, which a
@@ -90,20 +107,20 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: crash-reports-${{ github.run_id }}-packages
+          name: crash-reports-${{ github.run_id }}-packages-${{ strategy.job-index }}
           path: |
             ~/Library/Logs/DiagnosticReports/*.ips
             ~/Library/Logs/DiagnosticReports/*.crash
           if-no-files-found: ignore
 
   # The root package's tests, in two halves. SemelEndToEndTests builds the C, C++ and
-  # Swift fixtures under EndToEnd/Fixtures through semelserv, semel and semel-swift, and
-  # FixtureTests alone is about half of the root package's time, so it is a half of its
-  # own. The other half is everything else: the CLI, the transport, the servers, the
-  # watcher, the monitor, SemelCacheServerTests, which runs semel-cache over TCP on
-  # localhost, and the rest of the end-to-end tests. One half filters on the pattern and
-  # the other skips it, so a test added anywhere runs in exactly one of them. External
-  # projects are not run here; see end-to-end.yml.
+  # Swift fixtures under EndToEnd/Fixtures through semelserv, semel and semel-swift.
+  # FixtureTests and LockedFolderEndToEndTests, which pushes 20,000 files under a lock, are
+  # the two slowest classes, and they are one half. The other half is everything else:
+  # the CLI, the transport, the servers, the watcher, the monitor, SemelCacheServerTests,
+  # which runs semel-cache over TCP on localhost, and the rest of the end-to-end tests.
+  # One half filters on the pattern and the other skips it, so a test added anywhere runs
+  # in exactly one of them. External projects are not run here; see end-to-end.yml.
   root:
     name: root (${{ matrix.part }})
     runs-on: macos-26
@@ -112,7 +129,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - part: fixtures
+          - part: fixtures and locked folders
             selection: --filter
           - part: the rest
             selection: --skip
@@ -129,7 +146,7 @@ jobs:
       - name: Test the root package (${{ matrix.part }})
         env:
           SELECTION: ${{ matrix.selection }}
-        run: scripts/build.sh test "$SELECTION" '^SemelEndToEndTests\.FixtureTests/'
+        run: scripts/build.sh test "$SELECTION" '^SemelEndToEndTests\.(FixtureTests|LockedFolderEndToEndTests)/'
 
       - name: Keep crash reports on failure
         if: failure()

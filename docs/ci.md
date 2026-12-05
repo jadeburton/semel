@@ -24,15 +24,21 @@ Dependabot keeping the pins current.
 
 | Job | What it runs |
 |---|---|
-| `packages` | The release build, then each package's tests in turn |
-| `root (fixtures)` | The root package's `SemelEndToEndTests.FixtureTests` |
+| `packages (release build and small packages)` | The release build, then SemelNodeKit, SemelProtocol, SemelCache, SemelClang, SemelRust and SemelExamples |
+| `packages (Swift, Apple and Core)` | SemelSwift, SemelApple and SemelCore |
+| `root (fixtures and locked folders)` | `SemelEndToEndTests`' `FixtureTests` and `LockedFolderEndToEndTests` |
 | `root (the rest)` | Every other root package test |
 | `lint` | SwiftLint, strict |
-| `build-and-test` | Nothing of its own: it passes when the three test jobs passed |
+| `build-and-test` | Nothing of its own: it passes when the four test jobs passed |
 
 The test jobs run side by side, each on its own machine and from its own clean checkout.
-The slowest of them sets the time a run takes. The two root halves split on one pattern,
-filtered in one and skipped in the other, so a new test runs in exactly one of them.
+The slowest of them sets the time a run takes, so the halves are cut to take about as
+long as each other.
+
+- **Packages:** each package's step names the half it runs in. A step added without
+  one runs in both halves.
+- **Root:** the two halves split on one pattern, filtered in one and skipped in the
+  other, so a new test runs in exactly one of them.
 
 The `main` ruleset requires `build-and-test` and `lint`. `build-and-test` is a gate
 over the test jobs, so the ruleset need not change when the tests are divided again.
