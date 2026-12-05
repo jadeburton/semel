@@ -36,7 +36,25 @@ enum AppleToolDiscovery {
             // which the runner is made from too, are its companions.
             ToolFinder(name: "XCTRunner", locate: simulatorRunnerPath, version: { _ in xcodeVersion() },
                        companionFingerprint: runnerFingerprint(ofRunnerAt:)),
+            // The Xcode itself, whose version a signed bundle's plist names
+            // (BuildEnvironmentKeys): nothing runs it, its version is what is read.
+            ToolFinder(name: "xcodebuild", locate: { locate("xcodebuild") }, version: { _ in xcodeVersion() }),
         ]
+    }
+
+    /// What `prepare` writes under `apple.buildEnvironment` for a platform: its SDK's name,
+    /// version and build, as `xcrun` answers, and the system's build. Empty when the
+    /// platform has no SDK here.
+    static func buildEnvironmentSettings(sdk: String) -> [String: String] {
+        func answer(_ question: String) -> String? {
+            xcrun(["--sdk", sdk, question]).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
+        }
+        guard let version = answer("--show-sdk-version"), let build = answer("--show-sdk-build-version") else {
+            return [:]
+        }
+        return HostOperatingSystem.machineSettings.merging([BuildEnvironmentKeysConfiguration.sdkKey: sdk,
+                                                            BuildEnvironmentKeysConfiguration.sdkVersionKey: version,
+                                                            BuildEnvironmentKeysConfiguration.sdkBuildKey: build]) { _, sdkFact in sdkFact }
     }
 
     /// The executable of the iOS simulator platform's `XCTRunner.app`, or nil without one.

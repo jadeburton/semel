@@ -115,7 +115,9 @@ public struct XcodeProjectConverter: Node {
     /// 36: and so for a project that names it nowhere.
     /// 37: `tests: 'true'` on the simulator also builds each UI-test bundle testing the
     /// application, into a runner application of its own, `<Bundle>-Runner.app`.
-    public static let implementationVersion = 37
+    /// 38: a signed bundle's plist says what built it (`BuildEnvironmentKeys`), and a
+    /// device bundle's requires `arm64`, as App Store Connect asks of an archive.
+    public static let implementationVersion = 38
 
     // MARK: Ports
 
@@ -165,9 +167,10 @@ public struct XcodeProjectConverter: Node {
             namespaces.append(IBToolCompilerConfiguration.settingNamespace)
         }
         if signingBundles {
-            // A signed build is the one a release is: its dSYM and stripped executable too.
+            // A signed build is the one a release is: its dSYM and stripped executable too,
+            // and its plists say what built them.
             namespaces += [CodeSignerConfiguration.settingNamespace, DSYMGeneratorConfiguration.settingNamespace,
-                           SymbolStripperConfiguration.settingNamespace]
+                           SymbolStripperConfiguration.settingNamespace, BuildEnvironmentKeysConfiguration.settingNamespace]
         }
         if compilingCFamilySources {
             namespaces += [XcodeFormulaEmitter.clangPreprocessorNamespace, XcodeFormulaEmitter.clangCompilerNamespace]

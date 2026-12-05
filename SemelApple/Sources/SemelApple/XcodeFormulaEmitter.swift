@@ -1416,11 +1416,20 @@ struct XcodeFormulaEmitter {
         } else {
             base = ""
         }
+        // A signed bundle's plist says what built it, as Xcode's processing adds over the
+        // target's file, and a device's names the architecture it requires: App Store
+        // Connect refuses an archive without either.
+        if layout.isSigned {
+            partials.append("'buildEnvironment': BuildEnvironmentKeys(configuration: ['config': "
+                            + "\(configuration(namespace: BuildEnvironmentKeysConfiguration.settingNamespace, literals: [:]))]).plist")
+        }
+        let required = build.sdk == "iphoneos" ? "        \(InfoPlistBuilder.requiredArchitectureProperty): 'arm64',\n" : ""
         blocks.append(
             "func infoPlist_\(name)() =\n" +
             "    InfoPlistBuilder(\n" +
             "        keys: '\(keysJSON)',\n" +
             "        \(InfoPlistBuilder.buildSettingsProperty): '\(settingsJSON)',\n" +
+            required +
             base +
             "        partials: [\(partials.joined(separator: ", "))]\n" +
             "    )")
