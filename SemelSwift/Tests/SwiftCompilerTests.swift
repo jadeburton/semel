@@ -579,6 +579,45 @@ final class SwiftCompilerTests: SemelSwiftTestCase {
                        "Incremental: compiled 3 of 3 files clean.\n")
     }
 
+    /// A driver handed a state that sets its records aside — here because a source the
+    /// state was made with is gone — compiles every file and queues none of them by name.
+    /// The log counts every file, and says why. The remarks are swift-driver 1.168's, from
+    /// a module that lost `Other.swift` since its last run.
+    func test_aDriverThatSetsItsRecordsAsideCompiledEveryFile() throws {
+        let first = try compileIncrementally(from: nil)
+        executor.errorOutput = """
+            remark: Incremental compilation: Read dependency graph '/semel/incremental/module.priors'
+            remark: Incremental compilation: Incremental compilation has been disabled, because the following inputs were used in the previous compilation but not in this one: input:/app/Sources/Other.swift
+            remark: Incremental compilation: Reading dependencies from input:/app/Sources/A.swift
+            remark: Incremental compilation: Reading dependencies from input:/app/Sources/B.swift
+            remark: Incremental compilation: Scheduling all post-compile jobs because something was compiled
+            """
+
+        let second = try compileIncrementally(from: first.outputValues[SwiftCompiler.outputIncrementalState])
+
+        XCTAssertEqual(try state(second).runs, 1, "the state was handed to the driver")
+        XCTAssertEqual(try infoLog(second),
+                       "Incremental: compiled 2 of 2 files from the state.\n"
+                       + "  remark: Incremental compilation: Incremental compilation has been disabled, because the following "
+                       + "inputs were used in the previous compilation but not in this one: input:/app/Sources/Other.swift\n")
+    }
+
+    /// The driver's other way of saying it set its records aside: other arguments than the
+    /// ones its records were made with.
+    func test_theSummaryCountsEveryFileWhenTheDriverDisablesIncrementalCompilation() {
+        let remarks = """
+            remark: Incremental compilation: Read dependency graph '/semel/incremental/module.priors'
+            remark: Incremental compilation: Incremental compilation has been disabled, because different arguments were passed to the compiler
+            remark: Incremental compilation: Disabling incremental build: different arguments were passed to the compiler
+            remark: Incremental compilation: Reading dependencies from input:/app/A.swift
+            remark: Incremental compilation: Scheduling all post-compile jobs because something was compiled
+            """
+        XCTAssertEqual(SwiftIncrementalState.summary(driverRemarks: remarks, sources: 3, fromState: true),
+                       "Incremental: compiled 3 of 3 files from the state.\n"
+                       + "  remark: Incremental compilation: Incremental compilation has been disabled, because different arguments were passed to the compiler\n"
+                       + "  remark: Incremental compilation: Disabling incremental build: different arguments were passed to the compiler\n")
+    }
+
     func test_aCompilationModeOtherThanTheTwoIsRefused() {
         XCTAssertThrowsError(try compileTwoFiles(configuration: ["compilationMode=incremental"])) { error in
             XCTAssertEqual(error as? ErrorCondition, .settingNotAccepted(key: "swift.compiler.compilationMode", value: "incremental",
