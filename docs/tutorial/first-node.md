@@ -4,7 +4,7 @@ Half an hour, in four parts: build a small C program with Semel, watch what is a
 redone when things change, write a node type of your own, and use it in a build.
 
 This is for someone who wants to work on Semel. If you only want your Swift project built,
-the README's [clone to build](../../README.md#dependencies-and-clone-to-build) is two
+the README's [quick start](../../README.md#quick-start) is two
 commands. Words in *italics* are defined in the [glossary](../../AGENTS.md#glossary); they
 are introduced here where they first do something. The model they belong to — nodes,
 ports, wires, specs, and a value that is nothing — is drawn out in

@@ -32,17 +32,18 @@ final class HelpTests: XCTestCase {
         XCTAssertEqual(interpreter.errorsReported, 0)
     }
 
-    /// B-91. The README's command tables and `help` describe one set of commands: every
-    /// verb `help` lists, aliases included, opens a row of a table there. `semel stop` is
-    /// the exception — a word to the binary rather than a command at the prompt, which the
-    /// README describes in the paragraph about the server.
-    func test_everyVerbHelpListsHasARowInTheReadme() throws {
-        let readme = URL(fileURLWithPath: #filePath)
+    /// B-91. The command tables of `docs/commands.md` and `help` describe one set of
+    /// commands: every verb `help` lists, aliases included, opens a row of a table there.
+    /// `semel stop` is the exception — a word to the binary rather than a command at the
+    /// prompt, which the document describes in its section on the engine.
+    func test_everyVerbHelpListsHasARowInTheCommandsDocument() throws {
+        let commandsDocument = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()   // Tests
             .deletingLastPathComponent()   // semel
             .deletingLastPathComponent()   // repository root
-            .appendingPathComponent("README.md")
-        let firstCells = try String(contentsOf: readme, encoding: .utf8)
+            .appendingPathComponent("docs")
+            .appendingPathComponent("commands.md")
+        let firstCells = try String(contentsOf: commandsDocument, encoding: .utf8)
             .components(separatedBy: "\n")
             .filter { $0.hasPrefix("| `") }
             .map { $0.dropFirst(2).components(separatedBy: " | ").first ?? "" }
@@ -50,7 +51,7 @@ final class HelpTests: XCTestCase {
         for entry in CommandInterpreter.help.flatMap(\.entries) where !entry.usage.hasPrefix("semel ") {
             for verb in entry.verbs {
                 XCTAssertTrue(firstCells.contains { $0.contains("`\(verb)`") || $0.contains("`\(verb) ") },
-                              "README.md has no command-table row for `\(verb)`")
+                              "docs/commands.md has no command-table row for `\(verb)`")
             }
         }
         XCTAssertTrue(firstCells.contains { $0.contains("`explain <path>`") })
