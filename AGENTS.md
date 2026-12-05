@@ -23,7 +23,7 @@ SEMEL_E2E_EXTERNAL=1 scripts/build.sh test --filter SemelEndToEndTests   # plus 
 `scripts/build.sh` is `swift build` — or `swift test`, `swift run` if you name the verb —
 with `--disable-build-manifest-caching`. **The rule: a cold build can be plain `swift`; an
 incremental build in a tree you are editing wants the script.** A cold build plans from
-scratch whatever you type, which is why `README.md` and the tutorial's first build say
+scratch whatever you type, which is why the tutorial's first build says
 `swift build`; it is the second build onwards, after a file has appeared or gone in one of
 the path dependencies, that reuses a plan it should not. CI calls the script for every
 build and test step so that there is one command to keep true, not because a CI run needs
