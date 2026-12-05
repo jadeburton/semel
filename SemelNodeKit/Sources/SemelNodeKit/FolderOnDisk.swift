@@ -177,29 +177,7 @@ extension FolderOnDisk {
         var pending: [(entry: FileWildcardEntry, absolutePath: String)] = []
         let listed = list(absolutePath: absolutePath, relativePath: relativePath, symbolicLinkTarget: symbolicLinkTarget,
                           lister: lister, hiddenFiles: hiddenFiles, isExcluded: isExcluded, pending: &pending)
-        let total = pending.count
-        let progressLock = NSLock()
-        var filesRead = 0
-        onFilesRead?(0, total)
-        var files = [FileOnDisk?](repeating: nil, count: total)
-        files.withUnsafeMutableBufferPointer { slots in
-            DispatchQueue.concurrentPerform(iterations: total) { index in
-                slots[index] = FileOnDisk(listedAs: pending[index].entry, at: pending[index].absolutePath)
-                guard let onFilesRead else {
-                    return
-                }
-                progressLock.withLock {
-                    filesRead += 1
-                    if filesRead % filesReadBetweenReports == 0, filesRead < total {
-                        onFilesRead(filesRead, total)
-                    }
-                }
-            }
-        }
-        if total > 0 {
-            onFilesRead?(total, total)
-        }
-        return fold(listed, files: files.compactMap { $0 })
+        return fold(listed, files: FileOnDisk.readConcurrently(pending, onFilesRead: onFilesRead))
     }
 
     /// How many files a read gets through between two calls of its `onFilesRead`: often
@@ -334,6 +312,47 @@ extension FolderOnDisk {
 }
 
 extension FileOnDisk {
+
+    /// Each of `entries`, paths relative to `baseDirectory`, read and hashed on every core as
+    /// a folder's files are, in the order given: what a push compares the files a wildcard
+    /// matched one by one with what the server holds (B-170). `onFilesRead` is told as
+    /// `FolderOnDisk.read`'s is.
+    public static func read(_ entries: [FileWildcardEntry], under baseDirectory: String,
+                            onFilesRead: ((_ read: Int, _ total: Int) -> Void)? = nil) -> [FileOnDisk] {
+        let pending = entries.map { entry in
+            (entry: entry, absolutePath: (baseDirectory as NSString).appendingPathComponent(entry.path.string))
+        }
+        return readConcurrently(pending, onFilesRead: onFilesRead)
+    }
+
+    /// Opening and hashing each file is most of what a push of an unchanged tree costs the
+    /// client, and the files are independent of one another.
+    static func readConcurrently(_ pending: [(entry: FileWildcardEntry, absolutePath: String)],
+                                 onFilesRead: ((_ read: Int, _ total: Int) -> Void)?) -> [FileOnDisk] {
+        let total = pending.count
+        let progressLock = NSLock()
+        var filesRead = 0
+        onFilesRead?(0, total)
+        var files = [FileOnDisk?](repeating: nil, count: total)
+        files.withUnsafeMutableBufferPointer { slots in
+            DispatchQueue.concurrentPerform(iterations: total) { index in
+                slots[index] = FileOnDisk(listedAs: pending[index].entry, at: pending[index].absolutePath)
+                guard let onFilesRead else {
+                    return
+                }
+                progressLock.withLock {
+                    filesRead += 1
+                    if filesRead % FolderOnDisk.filesReadBetweenReports == 0, filesRead < total {
+                        onFilesRead(filesRead, total)
+                    }
+                }
+            }
+        }
+        if total > 0 {
+            onFilesRead?(total, total)
+        }
+        return files.compactMap { $0 }
+    }
 
     /// Reads and hashes the file, unless it is a link, whose bytes the fold does not read.
     init(listedAs entry: FileWildcardEntry, at absolutePath: String) {

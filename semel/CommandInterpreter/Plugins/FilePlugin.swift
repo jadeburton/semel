@@ -110,6 +110,7 @@ final class FilePlugin: CommandPlugin {
         var work: [PushWork] = []
         var notOnDisk: [String] = []
         var comparedFolders: [Path] = []
+        var matchedFiles = Set<String>()
         for entry in entries {
             // A folder inside one already compared was queued with it: comparing it again
             // would only ask the server the same question about part of the same tree.
@@ -118,8 +119,9 @@ final class FilePlugin: CommandPlugin {
                 continue
             }
             let plan = try expand(entry, excluding: isExcluded, context: context)
-            if case .folder = entry.kind {
-                comparedFolders.append(entry.path)
+            switch entry.kind {
+            case .folder: comparedFolders.append(entry.path)
+            case .file:   matchedFiles.insert(entry.path.string)
             }
             notOnDisk.append(contentsOf: plan.notOnDisk)
             for item in plan.work where alreadyQueued.insert(item.entry.path.string).inserted {
@@ -135,6 +137,8 @@ final class FilePlugin: CommandPlugin {
                 return
             }
         }
+
+        work = try Self.sparingHeld(matchedFiles, in: work, context: context)
 
         let replaced = Self.replacedByTheirLocks(work: work, notOnDisk: notOnDisk, baseDirectory: context.baseDirectory)
 
@@ -654,6 +658,56 @@ final class FilePlugin: CommandPlugin {
             }
             plan(subfolder, decisions: decisions, heldChildren: heldChildren, into: &work, notOnDisk: &notOnDisk)
         }
+    }
+
+    /// The work with each file the push matched one by one — by a wildcard, or by name —
+    /// marked held when the server holds it as the disk has it, so it costs no request
+    /// (B-170).
+    ///
+    /// A folder's push compares by roots (`expand`). A matched file brings no folder of
+    /// its own, so it is compared with the children of the folder it is in, asked for in
+    /// one request for all such folders. Only a file the server holds with a value is read
+    /// to compare; a name it lacks is sent unread, as before.
+    ///
+    /// A push of no more files than one request carries sends them as they are: asking
+    /// would cost the round trip that the answer saves.
+    private static func sparingHeld(_ matchedFiles: Set<String>, in work: [PushWork],
+                                    context: any CommandContext) throws -> [PushWork] {
+        let toCompare = work.indices.filter { index in
+            guard case .send(let entry) = work[index] else {
+                return false
+            }
+            return entry.kind == .file && matchedFiles.contains(entry.path.string)
+        }
+        guard toCompare.count > filesPerRequest else {
+            return work
+        }
+
+        func folder(of path: Path) -> String {
+            (path.deletingLastComponent ?? .empty).string
+        }
+        context.showPushStatus(.comparing)
+        let parentFolders = Set(toCompare.map { folder(of: work[$0].entry.path) }).sorted()
+        let heldChildren = try heldChildren(of: parentFolders, context: context)
+        func held(_ path: Path) -> HeldChild? {
+            heldChildren[folder(of: path)]?[path.lastComponent ?? ""]
+        }
+
+        let worthReading = toCompare.filter { index in
+            guard let child = held(work[index].entry.path) else {
+                return false
+            }
+            return child.kind == .file && child.contentHash != nil
+        }
+        let onDisk = FileOnDisk.read(worthReading.map { work[$0].entry }, under: context.baseDirectory) { read, total in
+            context.showPushStatus(.reading(read: read, total: total))
+        }
+
+        var result = work
+        for (index, file) in zip(worthReading, onDisk) where isHeld(file, as: held(file.path)) {
+            result[index] = .held(file.entry)
+        }
+        return result
     }
 
     /// Whether the server holds `file` as the disk has it: the same bytes, mode and link.
