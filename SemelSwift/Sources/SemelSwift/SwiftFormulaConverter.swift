@@ -194,7 +194,10 @@ struct SwiftFormulaConverter: Node {
     /// 37: `configuration: 'release'` compiles every Swift target optimised, whole-module and
     /// with debug information, as `swift build -c release` and Xcode's Release do.
     /// 38: and a release build's C-family targets at `-Os`, the compile with DWARF.
-    public static let implementationVersion = 38
+    /// 39: with `tests: 'true'` in a debug build, the package's targets the tests reach are
+    /// compiled once, testing enabled and their call graphs asked for, for the products and
+    /// the tests alike; a release build still compiles them again for the tests.
+    public static let implementationVersion = 39
 
     /// The config namespaces a formula this converter emits selects from. `prepare`
     /// writes a block for each of these and no other, because a block nothing reads is
@@ -297,10 +300,12 @@ struct SwiftFormulaConverter: Node {
     /// `<Target>.xctest/` tree product, and run by a `TestBundleRunner` whose result is the
     /// product `<Target>.result` — the graph's own test, run again only when what it reads
     /// changes (FUTURE 11). A formula's choice, as `XcodeProjectConverter`'s `tests` is:
-    /// building the tests compiles every target they reach a second time, for
-    /// `@testable import`, which a build of the products alone has no use for. Only the
-    /// converted package's tests, never a dependency's, and never a vendored package's
-    /// converted on its own: SwiftPM runs a root package's tests alone.
+    /// building the tests compiles every target they reach with testing enabled, for
+    /// `@testable import`, and asks for its call graph — in a debug build the products'
+    /// own compiles, as `swift build` enables testing in debug; in a release build a
+    /// second compile beside each product's, which a build of the products alone has no
+    /// use for. Only the converted package's tests, never a dependency's, and never a
+    /// vendored package's converted on its own: SwiftPM runs a root package's tests alone.
     static let testsProperty = "tests"
 
     /// `testData: 'testdata=input:/Models/testdata'`: folders the tests read outside
@@ -2334,6 +2339,25 @@ struct SwiftFormulaConverter: Node {
             return (allTargets, clangTargets)
         }
 
+        // The package's own targets a test target reaches, itself aside: SwiftPM compiles
+        // every target of a package whose tests it builds with testing enabled, and one
+        // compiled both ways would be linked twice. A dependency's are compiled once.
+        func testableTargets(reachedFrom testTarget: SPMTarget) -> Set<String> {
+            Set(reachedTargets(from: [testTarget]).swift.filter { $0.overridePackageFolder == nil && $0.name != testTarget.name }.map(\.name))
+        }
+        // In a debug build, the targets the tests reach are compiled once, with testing
+        // enabled and their call graphs asked for, and that compile is the products' as well
+        // as the tests': `swift build` enables testing in debug too, and a second compile
+        // differing only in `-enable-testing` doubled the work of every edit to a library
+        // the tests reach. A release build keeps its products' compiles as `swift build -c
+        // release` has them, and compiles these again for the tests (`testableCompiler…`).
+        let testedTargets = tests.targets.compactMap { allTargetsByName[$0] }
+        let compiledForTesting: Set<String> = try isReleaseBuild
+            ? []
+            : testedTargets.reduce(into: Set<String>()) { union, testTarget in
+                union.formUnion(testableTargets(reachedFrom: testTarget))
+            }.subtracting(testedTargets.map(\.name))
+
         for product in productsToBuild(in: rootManifest) {
             let productRoots = product.targets.flatMap(allTargetsNamed)
             let binaryTargets = sliceSelectedBinaryTargets(reachedFrom: productRoots, reachingProduct: product.name)
@@ -2368,8 +2392,8 @@ struct SwiftFormulaConverter: Node {
             // Every package macro the product's targets use, built before the compiles that
             // load it (B-80).
             blocks += try macroExecutableFuncDefs(reachedFrom: allTargets, packageFolder: rootPackageFolder, platform: platform,
-                                                  lookupAll: allTargetsNamed, emittedFuncs: &emittedFuncs,
-                                                  unbuilt: &macrosForAnotherPlatform)
+                                                  lookupAll: allTargetsNamed, compiledForTesting: compiledForTesting,
+                                                  emittedFuncs: &emittedFuncs, unbuilt: &macrosForAnotherPlatform)
 
             // Emit one func definition per unique target (shared across products).
             for target in allTargets {
@@ -2382,7 +2406,8 @@ struct SwiftFormulaConverter: Node {
                                                binaryTargets: usableBinaryTargets(from: target),
                                                generatedSwift: generatedSwift(for: target, packageFolder: rootPackageFolder,
                                                                               binaryArtifacts: binaryArtifacts),
-                                               writesObjectiveCInterface: importedByObjectiveC.contains(target.name)))
+                                               writesObjectiveCInterface: importedByObjectiveC.contains(target.name),
+                                               literals: Self.testingLiterals(for: target, compiledForTesting: compiledForTesting)))
                 emittedFuncs.insert(fn)
             }
 
@@ -2596,16 +2621,16 @@ struct SwiftFormulaConverter: Node {
 
         // ── each test target the formula asks for (B-172) ─────────────────────
         // Built as a product is, from the same funcs wherever they are the same nodes, with
-        // two differences: every target of the package the tests reach is compiled again
-        // with testing enabled, which is what `@testable import` reads; and the objects are
-        // linked into a loadable bundle `xctest` runs, laid out as a Mac `.xctest`.
-        for testTarget in tests.targets.compactMap({ allTargetsByName[$0] }) {
+        // two differences: every target of the package the tests reach is compiled with
+        // testing enabled, which is what `@testable import` reads — in a release build a
+        // second time, beside the product's; and the objects are linked into a loadable
+        // bundle `xctest` runs, laid out as a Mac `.xctest`.
+        for testTarget in testedTargets {
             let binaryTargets = sliceSelectedBinaryTargets(reachedFrom: [testTarget], reachingProduct: testTarget.name)
             let (swiftTargets, clangTargets) = reachedTargets(from: [testTarget])
-            // The package's own targets, the test target aside: SwiftPM compiles every
-            // target of a package whose tests it builds with testing enabled, and one
-            // compiled both ways would be linked twice. A dependency's are compiled once.
-            let testable = Set(swiftTargets.filter { $0.overridePackageFolder == nil && $0.name != testTarget.name }.map(\.name))
+            // Those compiled with testing enabled by a func of their own, beside the
+            // product's: none in a debug build, whose products' compiles are those.
+            let testable = testableTargets(reachedFrom: testTarget).subtracting(compiledForTesting)
 
             for target in clangTargets where emittedFuncs.insert(headerTreeFuncName(for: target.name)).inserted {
                 blocks.append(headerTreeFuncDef(target: target, packageFolder: rootPackageFolder))
@@ -2616,22 +2641,24 @@ struct SwiftFormulaConverter: Node {
                                      plugins: target.pluginUsages.map(\.description))
             }
             blocks += try macroExecutableFuncDefs(reachedFrom: swiftTargets, packageFolder: rootPackageFolder, platform: platform,
-                                                  lookupAll: allTargetsNamed, emittedFuncs: &emittedFuncs,
-                                                  unbuilt: &macrosForAnotherPlatform)
+                                                  lookupAll: allTargetsNamed, compiledForTesting: compiledForTesting,
+                                                  emittedFuncs: &emittedFuncs, unbuilt: &macrosForAnotherPlatform)
             // The modules whose code the walk follows: the test target's and the package's
-            // own, compiled for the tests alone, so asking for their graphs moves no product's
-            // compile. A dependency's calls are outside calls, which the list classifies.
+            // own, compiled with testing enabled. A dependency's calls are outside calls,
+            // which the list classifies.
             var callGraphWires: [String] = []
             for target in swiftTargets {
                 let isTestTarget = target.name == testTarget.name
                 let compiledWith = isTestTarget || testable.contains(target.name) ? testable : []
-                let walked = isTestTarget || testable.contains(target.name)
+                let walked = isTestTarget || testable.contains(target.name) || compiledForTesting.contains(target.name)
                 if walked {
                     callGraphWires.append("            '\(target.name)': \(compilerFuncName(for: target.name, testable: compiledWith))().callGraph")
                 }
                 guard emittedFuncs.insert(compilerFuncName(for: target.name, testable: compiledWith)).inserted else { continue }
                 // The test target finds XCTest, and writes no module: nothing imports it.
-                var literals = isTestTarget ? ["findsTestingModules": "true", "emitsModule": "false"] : [:]
+                var literals = isTestTarget
+                    ? ["findsTestingModules": "true", "emitsModule": "false"]
+                    : Self.testingLiterals(for: target, compiledForTesting: compiledForTesting)
                 if walked {
                     literals["callGraph"] = "true"
                 }
@@ -2905,6 +2932,7 @@ struct SwiftFormulaConverter: Node {
                                          packageFolder: String,
                                          platform: String?,
                                          lookupAll: (String) -> [SPMTarget],
+                                         compiledForTesting: Set<String> = [],
                                          emittedFuncs: inout Set<String>,
                                          unbuilt: inout [String: MacroForAnotherPlatform]) throws -> [String] {
         var blocks: [String] = []
@@ -2917,7 +2945,8 @@ struct SwiftFormulaConverter: Node {
                     continue
                 }
                 blocks += try macroExecutableFuncDefs(macro: macro, packageFolder: packageFolder, platform: platform,
-                                                      lookupAll: lookupAll, emittedFuncs: &emittedFuncs)
+                                                      lookupAll: lookupAll, compiledForTesting: compiledForTesting,
+                                                      emittedFuncs: &emittedFuncs)
             }
         }
         return blocks
@@ -2933,11 +2962,14 @@ struct SwiftFormulaConverter: Node {
     /// compiled as its targets are for anything else.
     ///
     /// Linked with the build's own linker settings, which are the Mac's in a build for
-    /// macOS, the only one a macro is built in (`macroPlatform`).
+    /// macOS, the only one a macro is built in (`macroPlatform`). A target the tests reach
+    /// is compiled as the products and the tests compile it (`compiledForTesting`): one
+    /// func of a name is one compile, whichever part of the formula writes it first.
     private func macroExecutableFuncDefs(macro: SPMTarget,
                                          packageFolder: String,
                                          platform: String?,
                                          lookupAll: (String) -> [SPMTarget],
+                                         compiledForTesting: Set<String>,
                                          emittedFuncs: inout Set<String>) throws -> [String] {
         let executableFunc = macroExecutableFuncName(for: macro.name)
         guard emittedFuncs.insert(executableFunc).inserted else {
@@ -2952,7 +2984,8 @@ struct SwiftFormulaConverter: Node {
             blocks.append(headerTreeFuncDef(target: target, packageFolder: packageFolder))
         }
         for target in swiftTargets where emittedFuncs.insert(compilerFuncName(for: target.name)).inserted {
-            blocks.append(try buildFuncDef(target: target, packageFolder: packageFolder, platform: platform, lookupAll: lookupAll))
+            blocks.append(try buildFuncDef(target: target, packageFolder: packageFolder, platform: platform, lookupAll: lookupAll,
+                                           literals: Self.testingLiterals(for: target, compiledForTesting: compiledForTesting)))
         }
         for target in swiftTargets where emittedFuncs.insert(assetCatalogFuncName(for: target.name)).inserted {
             if let assets = assetCatalogFuncDef(target: target, rootPackageFolder: packageFolder) {
@@ -3030,6 +3063,20 @@ struct SwiftFormulaConverter: Node {
     // "MyTarget-A" → "compilerMyTarget_A"  (must be a valid formula identifier)
     private func compilerFuncName(for targetName: String) -> String {
         "compiler\(sanitizedIdentifier(targetName))"
+    }
+
+    /// What enables testing in a compile: the arguments literal, as Xcode's emitter states it.
+    private static let testingArgumentsKey = "arguments"
+    private static let testingArguments    = "-enable-testing"
+
+    /// The literals of a compile `compiledForTesting` names: testing enabled, for the tests'
+    /// `@testable import`, and the module's call graph asked for, for the test walk — the
+    /// same compile the tests of a release build get from `testableCompiler<Target>()`.
+    private static func testingLiterals(for target: SPMTarget, compiledForTesting: Set<String>) -> [String: String] {
+        guard compiledForTesting.contains(target.name) else {
+            return [:]
+        }
+        return [testingArgumentsKey: testingArguments, SwiftCompilerConfiguration.callGraphKey: "true"]
     }
 
     /// The compiler func of `targetName` in a build whose `testable` targets are compiled
@@ -3503,7 +3550,7 @@ struct SwiftFormulaConverter: Node {
         // Compiled for a test bundle's `@testable import` (B-172): what makes the target that
         // compile rather than the product's, so a literal, as Xcode's emitter states it.
         if testable.contains(target.name) {
-            derived["arguments"] = "-enable-testing"
+            derived[Self.testingArgumentsKey] = Self.testingArguments
         }
         // The Objective-C interface an Objective-C target that reaches this one imports,
         // under the name SwiftPM gives it (B-77 item 4).
