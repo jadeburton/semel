@@ -71,7 +71,7 @@ public struct ShellScriptPhase: Node {
     static var finder: ToolFinder {
         ToolFinder(name: "sh", locate: { FileManager.default.isExecutableFile(atPath: "/bin/sh") ? "/bin/sh" : nil },
                    version: { path in
-                       MachineQuery.output(of: path, ["--version"])?
+                       MachineQuery.toolchainAnswer(of: path, ["--version"])?
                            .split(separator: "\n").first.map { $0.trimmingCharacters(in: .whitespaces) }
                    })
     }

@@ -52,6 +52,42 @@ public enum MachineQuery {
         return text
     }
 
+    /// What `output(of:_:)` answers, asked once per process: for a question about the
+    /// installed toolchain — where a tool is, which version it reports, which SDK is
+    /// installed — whose answer cannot change while the process runs against it.
+    ///
+    /// Tool discovery asks every such question each time an engine starts. A server starts
+    /// one engine, but a test process starts one per test, and a dozen tool launches
+    /// (`xcrun --find`, `xcodebuild -version`, `<tool> --version`) took five seconds of
+    /// every test that made an engine once the toolchains were registered. A question whose
+    /// answer can change mid-process — which simulators exist, which identities a keychain
+    /// holds — goes to `output(of:_:)` instead.
+    public static func toolchainAnswer(of launchPath: String, _ arguments: [String]) -> String? {
+        toolchainAnswers.answer(to: [launchPath] + arguments) {
+            output(of: launchPath, arguments)
+        }
+    }
+
+    private static let toolchainAnswers = Answers()
+
+    /// Answers by question, a question being the launch path and its arguments. A missing
+    /// answer is kept too: a tool that is not installed is not looked for twice. Engines
+    /// start concurrently in tests, so the memo is locked; two first askers may both run
+    /// the query, and they get the same answer.
+    private final class Answers: @unchecked Sendable {
+        private let lock = NSLock()
+        private var byQuestion: [[String]: String?] = [:]
+
+        func answer(to question: [String], asking: () -> String?) -> String? {
+            if let known = lock.withLock({ byQuestion[question] }) {
+                return known
+            }
+            let answer = asking()
+            lock.withLock { byQuestion[question] = answer }
+            return answer
+        }
+    }
+
     /// The developer folder the machine's toolchain is found in — what `xcode-select -p`
     /// answers, which is `DEVELOPER_DIR` when this process has one and the folder
     /// `xcode-select` names when it does not — or nil on a machine without one. Asked once
