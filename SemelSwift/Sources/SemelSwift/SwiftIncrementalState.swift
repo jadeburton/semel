@@ -157,15 +157,27 @@ struct SwiftIncrementalState {
     /// One line saying what the driver compiled, from its `-driver-show-incremental`
     /// remarks: `Incremental: compiled 1 of 170 files from the state.` Each file the driver
     /// queued is named in a remark `{compile: <object> <= <source>}`, once or more.
+    ///
+    /// A driver handed records it will not use — a source they name is gone, the arguments
+    /// are not the ones they were made with — says so in a remark of its own and compiles
+    /// every file, queuing none by name, so a count of the queued remarks would be 0.
     static func summary(driverRemarks: String, sources: Int, fromState: Bool) -> String {
+        let remarks = driverRemarks.split(separator: "\n")
         var compiled = Set<String>()
-        for line in driverRemarks.split(separator: "\n") where line.contains("Incremental compilation: Queuing") {
+        for line in remarks where line.contains("Incremental compilation: Queuing") {
             if let start = line.range(of: "<= "), let end = line.range(of: "}", range: start.upperBound..<line.endIndex) {
                 compiled.insert(String(line[start.upperBound..<end.lowerBound]))
             }
         }
-        let count = fromState ? compiled.count : sources
+        let recordsSetAside = remarks.filter { line in
+            recordsSetAsideRemarks.contains { line.contains("Incremental compilation: \($0)") }
+        }
+        let count = fromState && recordsSetAside.isEmpty ? compiled.count : sources
         var summary = "Incremental: compiled \(count) of \(sources) files " + (fromState ? "from the state.\n" : "clean.\n")
+        if fromState, !recordsSetAside.isEmpty {
+            summary += recordsSetAside.prefix(5).map { "  \($0.trimmingCharacters(in: .whitespaces))\n" }.joined()
+            return summary
+        }
         // Every file from a state: the driver says why, in a remark that is none of the
         // per-file ones.
         if fromState, count == sources {
@@ -177,6 +189,11 @@ struct SwiftIncrementalState {
         }
         return summary
     }
+
+    /// How swift-driver begins a remark saying it set its records aside and compiles the
+    /// module clean: "Incremental compilation has been disabled, because …" (or ": …"), and
+    /// "Disabling incremental build: …".
+    private static let recordsSetAsideRemarks = ["Incremental compilation has been disabled", "Disabling incremental build"]
 
     /// Whether a failed compile's error stream holds a diagnostic in a source — `path.swift:
     /// 12:5: error:` — which a clean compile would only repeat. Anything else, from a run

@@ -3404,11 +3404,12 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
         }
     }
 
-    /// The library is compiled again with testing enabled, for the tests' `@testable
-    /// import`, and the product's own compile is left as it was; the tests compile against
-    /// the testable module, find XCTest, and carry their own resource bundle's accessor.
+    /// In a release build the library is compiled again with testing enabled, for the
+    /// tests' `@testable import`, and the product's own compile is left as it was; the
+    /// tests compile against the testable module, find XCTest, and carry their own
+    /// resource bundle's accessor.
     func test_testsAskedForCompileTheTestTargetAgainstATestableCompileOfTheLibrary() throws {
-        let result = try testsFormula(properties: ["tests": "true"])
+        let result = try testsFormula(properties: ["tests": "true", "configuration": "release"])
 
         let testable = try funcDefinition("testableCompilerKit", in: result)
         XCTAssertTrue(testable.contains("arguments: '-enable-testing'"), "got:\n\(testable)")
@@ -3423,9 +3424,49 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
         XCTAssertFalse(tests.contains("enable-testing"), "got:\n\(tests)")
     }
 
-    /// The objects are linked into a loadable bundle with XCTest, the testable library's
-    /// and not the product's, and laid out as a Mac `.xctest` with every resource bundle
-    /// at its top, where `Bundle.module` looks.
+    /// A debug build compiles the library once: the product's compile is the testable one,
+    /// with testing enabled and its call graph asked for, as `swift build` enables testing
+    /// in debug, and the test target, the test bundle's link and the walk are wired to it.
+    /// An edit to the library then runs one `SwiftCompiler` for it, not two.
+    func test_aDebugBuildWithTestsCompilesTheLibraryOnceForTheProductAndTheTests() throws {
+        let result = try testsFormula(properties: ["tests": "true"])
+
+        let libraryCompiles = result.components(separatedBy: "\n\n").filter {
+            $0.hasPrefix("func ") && $0.contains("SwiftCompiler(") && $0.contains("Folder(path: 'input:/pkg/Sources/Kit').manifest")
+        }
+        XCTAssertEqual(libraryCompiles.count, 1, "one compile of Kit in:\n\(result)")
+        XCTAssertFalse(result.contains("testableCompiler"), "got:\n\(result)")
+
+        let library = try funcDefinition("compilerKit", in: result)
+        XCTAssertTrue(library.contains("arguments: '-enable-testing'"), "got:\n\(library)")
+        XCTAssertTrue(library.contains("callGraph: 'true'"), "got:\n\(library)")
+        XCTAssertTrue(try funcDefinition("compilerKitTests", in: result).contains("'Kit': compilerKit().swiftmodule"), "got:\n\(result)")
+        XCTAssertTrue(try funcDefinition("testExecutableKitTests", in: result).contains("'Kit': compilerKit().objects"), "got:\n\(result)")
+        XCTAssertTrue(try funcDefinition("testCallWalkKitTests", in: result).contains("'Kit': compilerKit().callGraph"), "got:\n\(result)")
+    }
+
+    /// A release build keeps the product's compile as `swift build -c release` has it,
+    /// without testing enabled, and compiles the library a second time for the tests.
+    func test_aReleaseBuildWithTestsCompilesTheLibraryAgainForTheTests() throws {
+        let result = try testsFormula(properties: ["tests": "true", "configuration": "release"])
+
+        let product = try funcDefinition("compilerKit", in: result)
+        XCTAssertFalse(product.contains("enable-testing"), "got:\n\(product)")
+        XCTAssertFalse(product.contains("callGraph"), "got:\n\(product)")
+        let testable = try funcDefinition("testableCompilerKit", in: result)
+        XCTAssertTrue(testable.contains("arguments: '-enable-testing'"), "got:\n\(testable)")
+        XCTAssertTrue(testable.contains("callGraph: 'true'"), "got:\n\(testable)")
+        XCTAssertTrue(try funcDefinition("compilerKitTests", in: result).contains("'Kit': testableCompilerKit().swiftmodule"),
+                      "got:\n\(result)")
+        XCTAssertTrue(try funcDefinition("testExecutableKitTests", in: result).contains("'Kit': testableCompilerKit().objects"),
+                      "got:\n\(result)")
+        XCTAssertTrue(try funcDefinition("testCallWalkKitTests", in: result).contains("'Kit': testableCompilerKit().callGraph"),
+                      "got:\n\(result)")
+    }
+
+    /// The objects are linked into a loadable bundle with XCTest, the testable library's —
+    /// in a debug build the product's own — and laid out as a Mac `.xctest` with every
+    /// resource bundle at its top, where `Bundle.module` looks.
     func test_testsAskedForLinkAMacTestBundleCarryingEveryResourceBundle() throws {
         let result = try testsFormula(properties: ["tests": "true"])
 
@@ -3433,9 +3474,8 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
         XCTAssertTrue(executable.contains("linkage: 'bundle'"), "got:\n\(executable)")
         XCTAssertTrue(executable.contains("arguments: '-framework,XCTest'"), "got:\n\(executable)")
         XCTAssertTrue(executable.contains("findsTestingModules: 'true'"), "got:\n\(executable)")
-        XCTAssertTrue(executable.contains("'Kit': testableCompilerKit().objects"), "got:\n\(executable)")
+        XCTAssertTrue(executable.contains("'Kit': compilerKit().objects"), "got:\n\(executable)")
         XCTAssertTrue(executable.contains("'KitTests': compilerKitTests().objects"), "got:\n\(executable)")
-        XCTAssertFalse(executable.contains("compilerKit()"), "got:\n\(executable)")
 
         let bundle = try funcDefinition("testBundleKitTests", in: result)
         XCTAssertTrue(bundle.contains("TreeMerger(under: 'Contents/MacOS', input: ['files': TreeBuilder(input: "
@@ -3476,16 +3516,15 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
     func test_aCallListWiresTheWalkBetweenTheCompilesAndTheRunner() throws {
         let result = try testsFormula(properties: ["tests": "true", "testCallList": "input:/shared/semel.test-calls"])
 
-        XCTAssertTrue(try funcDefinition("testableCompilerKit", in: result).contains("callGraph: 'true'"), "got:\n\(result)")
+        XCTAssertTrue(try funcDefinition("compilerKit", in: result).contains("callGraph: 'true'"), "got:\n\(result)")
         XCTAssertTrue(try funcDefinition("compilerKitTests", in: result).contains("callGraph: 'true'"), "got:\n\(result)")
-        XCTAssertFalse(try funcDefinition("compilerKit", in: result).contains("callGraph"), "the product's compile is untouched")
 
         let walk = try funcDefinition("testCallWalkKitTests", in: result)
         XCTAssertEqual(walk, """
             func testCallWalkKitTests() =
                 TestCallWalker(
                     callGraphs: [
-                        'Kit': testableCompilerKit().callGraph,
+                        'Kit': compilerKit().callGraph,
                         'KitTests': compilerKitTests().callGraph
                     ],
                     list: ['list': StaticFile(path: 'input:/shared/semel.test-calls').output]
@@ -3517,7 +3556,7 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
             func testCallWalkKitTests() =
                 TestCallWalker(
                     callGraphs: [
-                        'Kit': testableCompilerKit().callGraph,
+                        'Kit': compilerKit().callGraph,
                         'KitTests': compilerKitTests().callGraph
                     ]
                 )
