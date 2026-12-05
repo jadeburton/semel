@@ -24,10 +24,16 @@ concurrency:
 # are free for a public repository, and the trial (`hosted-runner-trial.yml`) showed the
 # image builds this repository and passes its suites. The nightly, which nobody outside
 # can trigger, stays on the self-hosted runner (end-to-end.yml).
+#
+# The tests run as three jobs side by side, each on a machine of its own: the packages,
+# the end-to-end fixtures, and the rest of the root package. Run one after another they
+# took 36 minutes, of which the root package's tests were 21; side by side the slowest of
+# the three sets the time. Each job builds what it tests from a clean checkout, which
+# costs a few minutes per job and no minutes of anyone's waiting.
 jobs:
-  build-and-test:
+  packages:
     runs-on: macos-26
-    timeout-minutes: 90
+    timeout-minutes: 60
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -77,13 +83,6 @@ jobs:
       - name: Test SemelCore
         run: scripts/build.sh test --package-path SemelCore
 
-      # The root package's tests include SemelEndToEndTests, which builds the C, C++
-      # and Swift fixtures under EndToEnd/Fixtures through semelserv, semel and
-      # semel-swift, twice each, and SemelCacheServerTests, which runs semel-cache over TCP on
-      # localhost. External projects are not run here; see end-to-end.yml.
-      - name: Test the CLI, the servers, the shared cache and the end-to-end fixtures
-        run: scripts/build.sh test
-
       # A test process that dies of a signal leaves its stack in a crash report, which a
       # hosted runner discards with the machine. Kept when the job fails, so the next
       # unexplained crash has a report to read; nothing is uploaded from a green run.
@@ -91,11 +90,74 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: crash-reports-${{ github.run_id }}
+          name: crash-reports-${{ github.run_id }}-packages
           path: |
             ~/Library/Logs/DiagnosticReports/*.ips
             ~/Library/Logs/DiagnosticReports/*.crash
           if-no-files-found: ignore
+
+  # The root package's tests, in two halves. SemelEndToEndTests builds the C, C++ and
+  # Swift fixtures under EndToEnd/Fixtures through semelserv, semel and semel-swift, and
+  # FixtureTests alone is about half of the root package's time, so it is a half of its
+  # own. The other half is everything else: the CLI, the transport, the servers, the
+  # watcher, the monitor, SemelCacheServerTests, which runs semel-cache over TCP on
+  # localhost, and the rest of the end-to-end tests. One half filters on the pattern and
+  # the other skips it, so a test added anywhere runs in exactly one of them. External
+  # projects are not run here; see end-to-end.yml.
+  root:
+    name: root (${{ matrix.part }})
+    runs-on: macos-26
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: fixtures
+            selection: --filter
+          - part: the rest
+            selection: --skip
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+          xcrun simctl list runtimes | grep -i ios || true
+
+      - name: Test the root package (${{ matrix.part }})
+        env:
+          SELECTION: ${{ matrix.selection }}
+        run: scripts/build.sh test "$SELECTION" '^SemelEndToEndTests\.FixtureTests/'
+
+      - name: Keep crash reports on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crash-reports-${{ github.run_id }}-root-${{ strategy.job-index }}
+          path: |
+            ~/Library/Logs/DiagnosticReports/*.ips
+            ~/Library/Logs/DiagnosticReports/*.crash
+          if-no-files-found: ignore
+
+  # The check the `main` ruleset requires. It passes only when every test job passed, so
+  # the ruleset names one check however the tests are divided. `always()` because a job
+  # whose needs failed is otherwise skipped, and a skipped required check counts as a pass.
+  build-and-test:
+    needs: [packages, root]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Every test job passed
+        env:
+          PACKAGES: ${{ needs.packages.result }}
+          ROOT: ${{ needs.root.result }}
+        run: |
+          echo "packages: $PACKAGES, root: $ROOT"
+          test "$PACKAGES" = success && test "$ROOT" = success
 
   # A separate job so a lint finding and a test failure show up as two red marks, not one.
   # `--strict` because the rule set in .swiftlint.yml is small and curated: every finding is
