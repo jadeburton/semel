@@ -45,7 +45,7 @@ enum ClangToolDiscovery {
     /// `MachineQuery`, the one launch-time process runner HermeticityTests allows besides
     /// the sandboxed tool runner.
     static func locate(_ toolName: String) -> String? {
-        guard let path = MachineQuery.output(of: "/usr/bin/xcrun", ["--find", toolName]),
+        guard let path = MachineQuery.toolchainAnswer(of: "/usr/bin/xcrun", ["--find", toolName]),
               FileManager.default.isExecutableFile(atPath: path) else {
             return nil
         }
@@ -54,7 +54,7 @@ enum ClangToolDiscovery {
 
     /// The version the clang at `path` reports, or nil if it reports nothing recognisable.
     static func version(ofToolAt path: String) -> String? {
-        MachineQuery.output(of: path, ["--version"]).flatMap(parseVersion(from:))
+        MachineQuery.toolchainAnswer(of: path, ["--version"]).flatMap(parseVersion(from:))
     }
 
     /// The tool's own version out of its `--version` output: the `Apple clang version
@@ -75,7 +75,7 @@ enum ClangToolDiscovery {
     static func lexVersion(ofToolAt path: String) -> String? {
         let flexPath = URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent("flex").path
         let flexBinary = FileManager.default.contents(atPath: flexPath)
-        return MachineQuery.output(of: path, ["--version"]).flatMap { parseLexVersion(from: $0, flexBinary: flexBinary) }
+        return MachineQuery.toolchainAnswer(of: path, ["--version"]).flatMap { parseLexVersion(from: $0, flexBinary: flexBinary) }
     }
 
     /// lex's own version out of its `--version` output, one line of the form `flex 2.6.4
@@ -112,7 +112,7 @@ enum ClangToolDiscovery {
 
     /// The version the libtool at `path` reports, or nil if it reports nothing recognisable.
     static func libtoolVersion(ofToolAt path: String) -> String? {
-        MachineQuery.output(of: path, ["-V"]).flatMap(parseLibtoolVersion(from:))
+        MachineQuery.toolchainAnswer(of: path, ["-V"]).flatMap(parseLibtoolVersion(from:))
     }
 
     /// libtool's own version out of its `-V` output, one line of the form `Apple Inc.

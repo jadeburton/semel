@@ -6,12 +6,12 @@
 import Foundation
 import SemelNodeKit
 
-/// Runs `xcrun` with `arguments` and returns its trimmed output, or nil if it has none.
-/// Every question this package asks the machine — where a tool is, which SDK is installed
-/// — goes through `MachineQuery`, the one launch-time process runner HermeticityTests
-/// allows besides the sandboxed tool runner.
+/// Runs `xcrun` with `arguments`, once per process, and returns its trimmed output, or nil
+/// if it has none. Every question this package asks the machine — where a tool is, which
+/// SDK is installed — goes through `MachineQuery`, the one launch-time process runner
+/// HermeticityTests allows besides the sandboxed tool runner.
 func xcrun(_ arguments: [String]) -> String? {
-    MachineQuery.output(of: "/usr/bin/xcrun", arguments)
+    MachineQuery.toolchainAnswer(of: "/usr/bin/xcrun", arguments)
 }
 
 // MARK: - Which SDK

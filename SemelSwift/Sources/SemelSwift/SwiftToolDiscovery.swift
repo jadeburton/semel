@@ -48,7 +48,7 @@ enum SwiftToolDiscovery {
     /// The version the Swift tool at `path` reports, or nil if it reports nothing
     /// recognisable.
     static func version(ofToolAt path: String) -> String? {
-        MachineQuery.output(of: path, ["--version"]).flatMap(parseVersion(from:))
+        MachineQuery.toolchainAnswer(of: path, ["--version"]).flatMap(parseVersion(from:))
     }
 
     /// The tool's own version out of its `--version` output: the `Apple Swift version

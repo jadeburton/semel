@@ -89,14 +89,14 @@ enum AppleToolDiscovery {
     }
 
     private static func xcrun(_ arguments: [String]) -> String? {
-        MachineQuery.output(of: "/usr/bin/xcrun", arguments)
+        MachineQuery.toolchainAnswer(of: "/usr/bin/xcrun", arguments)
     }
 
     // MARK: - actool and ibtool
 
     /// The version the actool at `path` reports, or nil if it reports nothing recognisable.
     static func actoolVersion(at path: String) -> String? {
-        MachineQuery.output(of: path, ["--version"]).flatMap(actoolVersion(fromPlist:))
+        MachineQuery.toolchainAnswer(of: path, ["--version"]).flatMap(actoolVersion(fromPlist:))
     }
 
     /// `actool --version` answers with a plist rather than a line: `com.apple.actool.version`
@@ -107,7 +107,7 @@ enum AppleToolDiscovery {
 
     /// The version the ibtool at `path` reports, or nil if it reports nothing recognisable.
     static func ibtoolVersion(at path: String) -> String? {
-        MachineQuery.output(of: path, ["--version"]).flatMap(ibtoolVersion(fromPlist:))
+        MachineQuery.toolchainAnswer(of: path, ["--version"]).flatMap(ibtoolVersion(fromPlist:))
     }
 
     /// `ibtool --version` answers as actool does, under `com.apple.ibtool.version`: both are
