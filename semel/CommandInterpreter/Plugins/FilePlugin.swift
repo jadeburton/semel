@@ -86,6 +86,12 @@ final class FilePlugin: CommandPlugin {
                 context.outputError("\(verb): \(externalPathOrWildcard): only paths under \(context.baseDirectory) can be pushed")
                 continue
             }
+            // `put .` mirrors the base as a folder: `*` matches only what the disk holds, so
+            // it could never take out a file gone from the base's top level.
+            if replacing, underBase.isEmpty {
+                entries.append(FileWildcardEntry(path: .empty, kind: .folder, state: nil, isUnreferenced: false))
+                continue
+            }
             let effectiveWildcard = underBase.isEmpty ? Path("*") : underBase
 
             let matched = try matcher.findAllMatching(pathOrWildcard: effectiveWildcard)
@@ -133,6 +139,7 @@ final class FilePlugin: CommandPlugin {
         var notOnDisk: [String] = []
         var comparedFolders: [Path] = []
         var matchedFiles = Set<String>()
+        var passedOver: [String] = []
         for entry in entries {
             // A folder inside one already compared was queued with it: comparing it again
             // would only ask the server the same question about part of the same tree.
@@ -146,8 +153,23 @@ final class FilePlugin: CommandPlugin {
             case .file:   matchedFiles.insert(entry.path.string)
             }
             notOnDisk.append(contentsOf: plan.notOnDisk)
+            passedOver.append(contentsOf: plan.passedOver)
             for item in plan.work where alreadyQueued.insert(item.entry.path.string).inserted {
                 work.append(item)
+            }
+        }
+
+        // `put` makes the input file system look like the disk below what it names, which
+        // it cannot do where the push leaves something out: refused before anything is sent
+        // or taken out. An export folder a wildcard matched is one of them.
+        if replacing {
+            let matchedExportFolders = entries.filter { isExcluded($0.path) && $0.kind == .folder }
+                .map { "\($0.path.string)/ (\(PassedOverByPush.exportFolder.description))" }
+            let refused = Array(Set(passedOver + matchedExportFolders)).sorted()
+            guard refused.isEmpty else {
+                context.outputError("\(verb): \(arguments.joined(separator: " ")) holds what a push cannot send: "
+                                    + refused.joined(separator: ", ") + "; nothing was put")
+                return
             }
         }
 
@@ -610,10 +632,10 @@ final class FilePlugin: CommandPlugin {
     /// whose hash, mode or link target differs, or that the server lacks, is sent. Where
     /// the server holds no folder at all, everything below is sent, as a push always did.
     private func expand(_ entry: FileWildcardEntry, excluding isExcluded: (Path) -> Bool,
-                        context: any CommandContext) throws -> (work: [PushWork], notOnDisk: [String]) {
+                        context: any CommandContext) throws -> ExpandedEntry {
 
         guard case .folder = entry.kind else {
-            return ([.send(entry)], [])
+            return ExpandedEntry(work: [.send(entry)], notOnDisk: [], passedOver: [])
         }
 
         // The roots first, for the dot-named files each folder holds: a walk of the disk
@@ -624,19 +646,25 @@ final class FilePlugin: CommandPlugin {
         for held in heldRoots.values.sorted(by: { $0.path < $1.path }) where !held.hiddenFiles.isEmpty {
             hiddenFiles[held.path] = held.hiddenFiles
         }
+        var passedOver: [String] = []
         let onDisk = FolderOnDisk.read(entry.path, under: context.baseDirectory, symbolicLinkTarget: entry.symbolicLinkTarget,
-                                       hiddenFiles: hiddenFiles, excluding: isExcluded) { read, total in
-            context.showPushStatus(.reading(read: read, total: total))
-        }
+                                       hiddenFiles: hiddenFiles, excluding: isExcluded,
+                                       onFilesRead: { read, total in
+                                           context.showPushStatus(.reading(read: read, total: total))
+                                       },
+                                       onPassedOver: { path, reason in
+                                           let named = path.isEmpty ? "." : path.string + (reason.isFolder ? "/" : "")
+                                           passedOver.append("\(named) (\(reason.description))")
+                                       })
 
         // The folder itself: a link is always sent, since what it holds is compared in the
         // folder above it, which this push was not asked about; any other folder only when
-        // the server does not hold it pinned.
+        // the server does not hold it pinned. The base is no folder of `input:`'s: only what
+        // is in it is pushed.
         var work: [PushWork] = []
-        if entry.symbolicLinkTarget == nil, heldRoots[entry.path.string]?.isPinned == true {
-            work.append(.held(entry))
-        } else {
-            work.append(.send(entry))
+        if !entry.path.isEmpty {
+            let isHeld = entry.symbolicLinkTarget == nil && heldRoots[entry.path.string]?.isPinned == true
+            work.append(isHeld ? .held(entry) : .send(entry))
         }
 
         var decisions: [String: FolderComparison] = [:]
@@ -650,7 +678,16 @@ final class FilePlugin: CommandPlugin {
 
         var notOnDisk: [String] = []
         Self.plan(onDisk, decisions: decisions, heldChildren: heldChildren, into: &work, notOnDisk: &notOnDisk)
-        return (work, notOnDisk)
+        return ExpandedEntry(work: work, notOnDisk: notOnDisk, passedOver: passedOver)
+    }
+
+    /// What a push does about one entry it matched: what it sends or finds held, what the
+    /// server holds below it that the disk lacks, and what the disk holds that the walk
+    /// passed over, each named as a person reads it.
+    private struct ExpandedEntry {
+        let work: [PushWork]
+        let notOnDisk: [String]
+        let passedOver: [String]
     }
 
     /// What a push does with one folder on disk, decided from its root before any child of

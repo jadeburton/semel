@@ -104,8 +104,20 @@ Push file: App/file10.swift [no change]
 ```
 
 What it reaches is what `push` reaches: a pattern matching a folder puts that folder whole.
-A path still on the disk is never removed, a dot-named one the walk skips included. The name
+`put .` puts the base as one folder, so a file gone from its top level is taken out too. A
+path still on the disk is never removed, a dot-named one the walk skips included. The name
 is HTTP's: a PUT replaces what is at a path, where a push adds to it.
+
+A folder holding something a push leaves out — a build's export folder (`semel-out`, or
+an `--into` folder inside the tree), a named pipe, socket or device, a link to nothing or
+to a folder above it, a folder the disk will not list — is refused whole, since `input:`
+could not be made to look like the disk there. Nothing is sent or taken out; put a folder
+below it instead, or `push`, which leaves them out without a word:
+
+```
+> put .
+put: . holds what a push cannot send: semel-out/ (a build's export folder); nothing was put
+```
 
 A push is a batch of its own, so one that changes a locked folder without its lock is
 refused whole. A path or pattern reaching into a locked folder, or naming its lock, pushes
