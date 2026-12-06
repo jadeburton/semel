@@ -691,19 +691,6 @@ them, dirty — 364 MB of a 434 MB footprint at one moment of the Sequel Ace pus
 41 MB live. It is bounded by count and does not grow with the tree, and
 `malloc_zone_pressure_relief` does not release it (B-155).
 
-**B-170** `open` — **A wildcard push sends and records every file the server already
-holds.** Measured 2026-10-17 while working on B-167, on main at 3734886 with release
-binaries, over a generated tree of 20,730 files in 337 folders (436 MB) the server already
-held byte for byte: `push tree/**/*.*` took 11.3 s, 9.9 s of it sending all 20,730 files in
-324 `pushFiles` requests for the server to record as unchanged, against 1.7 s for `push
-tree`, which sent none. The comparison with the server's roots and children (B-132) runs only
-in `expand`, for an entry the matcher returned as a folder; a wildcard returns files, each
-of which becomes `.send` at once. The owner pushes with `**/*.*`, so this is their everyday
-case, and with B-164's widening a locked folder reached by the pattern is already compared.
-The fix would group the matched files by the folders they are in, ask for those folders'
-roots and children in one request each as `expand` does, and send only what differs, keeping
-the work list's order and its report (`[no change]`, the `unchanged` count) as they are.
-
 **B-171** `open` — **Recording a pushed file on the server's queue costs about 1.05 ms, a
 third more than the 2026-10-04 figure.** Measured 2026-10-17 while working on B-167, on main
 at 3734886 with release binaries and a fresh home, with temporary timing around the queue's

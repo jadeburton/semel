@@ -223,6 +223,58 @@ final class FilePluginTests: XCTestCase {
         XCTAssertEqual(context.messages, ["Pushed 21 files and 1 folder, 2 unchanged"])
     }
 
+    /// B-170. The files a wildcard matches are compared with what the server holds in
+    /// their folders, asked in one request, and only those that differ or that it lacks are
+    /// sent; the rest are reported unchanged, as the server would have said of them.
+    func test_aWildcardPushSendsOnlyTheMatchedFilesTheServerDoesNotHoldAsTheDiskHasThem() throws {
+        let fileCount = FilePlugin.filesPerRequest + 6
+        for index in 0..<fileCount {
+            try write("src/file\(index).c", "\(index)")
+        }
+        // file0 holds other bytes on the server, file1 another mode, and file2 is not there.
+        let held = (3..<fileCount).map { index in
+            HeldChild(name: "file\(index).c", kind: .file, contentHash: Sha256.hash(Data("\(index)".utf8)), mode: 0o644,
+                      symbolicLinkTarget: nil, isPinned: true)
+        } + [HeldChild(name: "file0.c", kind: .file, contentHash: Sha256.hash(Data("old".utf8)), mode: 0o644,
+                       symbolicLinkTarget: nil, isPinned: true),
+             HeldChild(name: "file1.c", kind: .file, contentHash: Sha256.hash(Data("1".utf8)), mode: 0o755,
+                       symbolicLinkTarget: nil, isPinned: true)]
+        connection.reply(.folderChildren, body: try MessageCoder.encode([HeldFolder(path: "src", children: held)]))
+        connection.reply(.ok)
+        connection.reply(.pushFiles(outcomes: [.stored(didChange: true), .stored(didChange: true), .stored(didChange: true)]))
+        connection.reply(.ok)
+
+        try run("push", ["src/*.c"])
+
+        XCTAssertEqual(connection.daemonRequests.first, .folderChildren(paths: ["src"]))
+        let sent = connection.daemonRequests.flatMap { request -> [String] in
+            guard case .pushFiles(let files) = request else {
+                return []
+            }
+            return files.map(\.path)
+        }
+        XCTAssertEqual(Set(sent), ["src/file0.c", "src/file1.c", "src/file2.c"])
+        XCTAssertEqual(context.messages, ["Pushed \(fileCount) files, \(fileCount - 3) unchanged"])
+    }
+
+    /// A wildcard push of no more files than one request carries sends them without asking:
+    /// the question would cost the round trip the answer saves.
+    func test_aWildcardPushOfAFewFilesSendsThemWithoutAsking() throws {
+        try write("src/a.c", "a")
+        try write("src/b.c", "b")
+        connection.reply(.ok)
+        connection.reply(.pushFiles(outcomes: [.stored(didChange: false), .stored(didChange: true)]))
+        connection.reply(.ok)
+
+        try run("push", ["src/*.c"])
+
+        XCTAssertEqual(connection.daemonRequests, [.beginBatch,
+                                                   .pushFiles(files: [PushedFileHeader(path: "src/a.c", mode: 0o644, length: 1),
+                                                                      PushedFileHeader(path: "src/b.c", mode: 0o644, length: 1)]),
+                                                   .endBatch])
+        XCTAssertEqual(context.messages, ["Push file: src/a.c [no change]", "Push file: src/b.c"])
+    }
+
     /// A push the lock barrier refuses never says it pushed: its count leads the refusal,
     /// saying what was sent and that none of it stands (B-161).
     func test_aRefusedPushSaysWhatItSentAndThatNoneOfItCommitted() throws {
