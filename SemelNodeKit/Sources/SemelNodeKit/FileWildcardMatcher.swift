@@ -204,6 +204,43 @@ public final class FileWildcardMatcher {
     }
 }
 
+// MARK: - What a push passes over
+
+/// Why a walk of the disk passes over something a folder holds that is not dot-named. A
+/// push sends what it can and leaves these out without a word; `put` refuses a folder that
+/// holds one, since it could not make the input file system look like the disk there.
+public enum PassedOverByPush: Equatable, Sendable {
+    /// Where a build exports its products into the tree it pushes.
+    case exportFolder
+    /// A named pipe, a socket, a device: a push cannot send one and the engine cannot hold one.
+    case notAFileOrFolder
+    /// A link whose target is not there, or a loop of links.
+    case linkToNothing
+    /// A link to a folder at or above its own: following it would walk the same tree for ever.
+    case linkAboveItself
+    /// A folder the disk will not list, which would read as empty.
+    case unlisted
+
+    /// Whether what is passed over is a folder, written with a trailing `/` where it is named.
+    public var isFolder: Bool {
+        switch self {
+        case .exportFolder, .linkAboveItself, .unlisted:  return true
+        case .notAFileOrFolder, .linkToNothing:           return false
+        }
+    }
+
+    /// How a person is told, after the path.
+    public var description: String {
+        switch self {
+        case .exportFolder:      return "a build's export folder"
+        case .notAFileOrFolder:  return "neither a file nor a folder"
+        case .linkToNothing:     return "a link to nothing"
+        case .linkAboveItself:   return "a link to a folder above it"
+        case .unlisted:          return "a folder that cannot be listed"
+        }
+    }
+}
+
 // MARK: - ExternalFileSystemLister
 
 public final class ExternalFileSystemLister: FileWildcardMatcherInput {
@@ -219,12 +256,21 @@ public final class ExternalFileSystemLister: FileWildcardMatcherInput {
     /// tree on one thread, and `FileManager` with a `stat` and an `lstat` per entry was most
     /// of what a push of an unchanged tree cost (B-172).
     public func allFiles(inDirectoryPath path: String) -> [FileWildcardEntry] {
+        listing(ofDirectoryAt: path)?.entries ?? []
+    }
+
+    /// What `allFiles` lists, and beside it each name it passes over that is not dot-named:
+    /// what a push of the folder leaves out without a word, and what `put` refuses to
+    /// mirror. Nil when the folder cannot be opened, which `allFiles` reads as empty.
+    public func listing(ofDirectoryAt path: String)
+        -> (entries: [FileWildcardEntry], passedOver: [(name: String, reason: PassedOverByPush)])? {
         guard let directory = opendir(path) else {
-            return []
+            return nil
         }
         defer { closedir(directory) }
         var realDirectory: String?
         var entries: [FileWildcardEntry] = []
+        var passedOver: [(name: String, reason: PassedOverByPush)] = []
         while let pointer = readdir(directory) {
             let type = pointer.pointee.d_type
             let name = withUnsafeBytes(of: pointer.pointee.d_name) { raw in
@@ -241,16 +287,18 @@ public final class ExternalFileSystemLister: FileWildcardMatcherInput {
             case DT_LNK, DT_UNKNOWN:
                 let real = realDirectory ?? (path as NSString).resolvingSymlinksInPath
                 realDirectory = real
-                if let entry = Self.entry(named: name, inDirectoryPath: path, realDirectory: real) {
-                    entries.append(entry)
+                switch Self.classify(named: name, inDirectoryPath: path, realDirectory: real) {
+                case .listed(let entry):         entries.append(entry)
+                case .passedOver(let reason):    passedOver.append((name, reason))
                 }
             default:
-                // A named pipe, a socket, a device: left out, as `entry(named:)` leaves
+                // A named pipe, a socket, a device: left out, as `classify(named:)` leaves
                 // them (B-143).
-                continue
+                passedOver.append((name, .notAFileOrFolder))
             }
         }
-        return entries.sorted { $0.path.string < $1.path.string }
+        return (entries.sorted { $0.path.string < $1.path.string },
+                passedOver.sorted { $0.name < $1.name })
     }
 
     /// The dot-named file `name` in the folder at `path`, as `allFiles` would list it were
@@ -277,6 +325,18 @@ public final class ExternalFileSystemLister: FileWildcardMatcherInput {
 
     /// One child of a folder on disk as a push sees it, whatever its name.
     private static func entry(named name: String, inDirectoryPath path: String, realDirectory: String) -> FileWildcardEntry? {
+        guard case .listed(let entry) = classify(named: name, inDirectoryPath: path, realDirectory: realDirectory) else {
+            return nil
+        }
+        return entry
+    }
+
+    private enum Classified {
+        case listed(FileWildcardEntry)
+        case passedOver(PassedOverByPush)
+    }
+
+    private static func classify(named name: String, inDirectoryPath path: String, realDirectory: String) -> Classified {
         let fullPath = (path as NSString).appendingPathComponent(name)
         // Followed: a link to nothing, or a loop of links, is left out as a missing
         // file is. So is what is neither a file nor a folder — a named pipe, a socket, a
@@ -284,26 +344,26 @@ public final class ExternalFileSystemLister: FileWildcardMatcherInput {
         // tried to read one would refuse the whole folder over it (B-143).
         var status = stat()
         guard stat(fullPath, &status) == 0 else {
-            return nil
+            return .passedOver(.linkToNothing)
         }
         let isDirectory: Bool
         switch status.st_mode & S_IFMT {
         case S_IFDIR: isDirectory = true
         case S_IFREG: isDirectory = false
-        default:      return nil
+        default:      return .passedOver(.notAFileOrFolder)
         }
         // A directory entry on disk is the whole story: there is no port behind it to
         // ask, so this lister has no state to report and says so.
         let kind: FileWildcardEntryKind = isDirectory ? .folder : .file
         guard let linkTarget = symbolicLinkTarget(at: fullPath) else {
-            return FileWildcardEntry(path: Path(name), kind: kind, state: nil, isUnreferenced: false)
+            return .listed(FileWildcardEntry(path: Path(name), kind: kind, state: nil, isUnreferenced: false))
         }
         // A link that stays inside its own folder is pushed as the link it is, as well
         // as walked: what a bundle holds, `Versions/Current -> A` (B-77). It names
         // something below its own folder, so it is never a cycle.
         if isContained(symbolicLinkTarget: linkTarget) {
-            return FileWildcardEntry(path: Path(name), kind: kind, state: nil, isUnreferenced: false,
-                                     symbolicLinkTarget: linkTarget)
+            return .listed(FileWildcardEntry(path: Path(name), kind: kind, state: nil, isUnreferenced: false,
+                                             symbolicLinkTarget: linkTarget))
         }
         // A symbolic link into a folder above this one is a cycle: following it
         // would walk the same tree without end, growing until memory ran out. A link
@@ -311,10 +371,10 @@ public final class ExternalFileSystemLister: FileWildcardMatcherInput {
         if isDirectory {
             let realChild = (fullPath as NSString).resolvingSymlinksInPath
             if realDirectory == realChild || realDirectory.hasPrefix(realChild + "/") {
-                return nil
+                return .passedOver(.linkAboveItself)
             }
         }
-        return FileWildcardEntry(path: Path(name), kind: kind, state: nil, isUnreferenced: false)
+        return .listed(FileWildcardEntry(path: Path(name), kind: kind, state: nil, isUnreferenced: false))
     }
 
     /// What the link at `path` holds, or nil when `path` is not a link. `lstat` rather than
