@@ -758,6 +758,9 @@ public final class CommandInterpreter: CommandContext {
             HelpEntry(verbs: ["push"], usage: "push <path> ...",
                       description: "send files or folders under the base into the input file system; a push that "
                                  + "changes a locked folder without its lock is refused whole (see commit)"),
+            HelpEntry(verbs: ["put"], usage: "put <path> ...",
+                      description: "push, and in the same batch remove what the input file system holds there "
+                                 + "and the disk no longer has"),
             HelpEntry(verbs: ["rm", "remove"], usage: "rm <path> ...", description: "remove pushed files or folders"),
             HelpEntry(verbs: ["cp", "copy"], usage: "cp <path> [<destination>]",
                       description: "copy a file out of the input or output file system"),

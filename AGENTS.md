@@ -488,10 +488,9 @@ reads (`NodeError.severalWiresOnOneWirePort`) (B-141). A port you forget to decl
   with pushes they are wrapped in `begin` … `commit` so the engine settles once over the
   whole change. A push that subtracted would make one command mean two things — "send
   these" and "make the graph look like this" — and the batch is what gives a mirror its
-  atomicity, not the push. `semel-watch` is the client that mirrors a disk, and it does so
-  by issuing `rm` itself: at launch it compares what `input:` holds below each watched
-  folder with the disk and removes the difference in the same batch as its push. Do not
-  make `push` or `build` subtract. The one exception is the lock's, and it is the
+  atomicity, not the push. Mirroring a disk is a command of its own, `put`, which runs
+  the push and an `rm` of what the push found gone in one batch; `semel-watch` does the
+  same at launch for each watched folder. Do not make `push` or `build` subtract. The one exception is the lock's, and it is the
   watcher's too: a push that brings a `<folder>.semel-lock` the server does not hold as
   the disk has it removes what the server holds below `<folder>` and the disk lacks, in
   the push's batch (B-162). A lock says what its whole folder holds, so the removal is
