@@ -95,7 +95,9 @@ public enum ProtocolVersion {
     /// document can carry (B-169).
     /// Version 35 adds `demandsDoNotConverge` to the conditions a record's document can
     /// carry: a node the engine stopped for rewiring itself without settling (B-133).
-    public static let current = 35
+    /// Version 36 adds `sourcesRead` and its reply: the pushed sources outside a folder
+    /// that its formulas read, which a build of the folder compares with the disk (B-110).
+    public static let current = 36
 }
 
 public struct Hello: Codable, Equatable, Sendable {

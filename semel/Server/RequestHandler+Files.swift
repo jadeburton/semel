@@ -188,6 +188,17 @@ extension RequestHandler {
         return try MessageCoder.encode(folders)
     }
 
+    // MARK: - What a build keeps current (B-110)
+
+    /// The pushed sources outside `folder` that its formulas read, as a JSON array of
+    /// `ReadSource` for the reply's body.
+    func sourcesRead(outside folder: String) throws -> Data {
+        let sources = try SourcesRead.outside(folder: Path(folder).string).map {
+            ReadSource(path: $0.path, kind: $0.isFolder ? .folder : .file)
+        }
+        return try MessageCoder.encode(sources)
+    }
+
     // MARK: - remove
 
     /// Deletes every match in the input file system. Deletions that succeed stand even if a
