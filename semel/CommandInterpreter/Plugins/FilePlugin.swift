@@ -1,7 +1,7 @@
 // FilePlugin.swift
 // semel
 //
-// Handles: push, rm / remove, cp / copy, export
+// Handles: push, put, rm / remove, cp / copy, export
 
 import Foundation
 import SemelNodeKit
@@ -9,7 +9,7 @@ import SemelProtocol
 
 final class FilePlugin: CommandPlugin {
 
-    let verbs: Set<String> = ["push", "rm", "remove", "cp", "copy", "export"]
+    let verbs: Set<String> = ["push", "put", "rm", "remove", "cp", "copy", "export"]
 
     func handle(verb: String, tokens: [String], context: any CommandContext) throws {
         switch verb {
@@ -18,6 +18,12 @@ final class FilePlugin: CommandPlugin {
                 throw CommandParserError.missingArgument(command: "push", expected: "pathOrWildcard")
             }
             try handlePush(externalPathsOrWildcards: tokens, context: context)
+
+        case "put":
+            guard !tokens.isEmpty else {
+                throw CommandParserError.missingArgument(command: "put", expected: "pathOrWildcard")
+            }
+            try handlePush(externalPathsOrWildcards: tokens, replacing: true, context: context)
 
         case "rm", "remove":
             guard !tokens.isEmpty else {
@@ -49,7 +55,16 @@ final class FilePlugin: CommandPlugin {
     /// is sent once — and one report, which counts rather than names once the list is
     /// long. What `semel-watch` issues for a burst of saves; a path that matches nothing is
     /// reported and the rest are pushed.
-    private func handlePush(externalPathsOrWildcards arguments: [String], context: any CommandContext) throws {
+    ///
+    /// `replacing` is `put`, named for HTTP's PUT, which replaces what is at a path: the
+    /// same push, and in its batch an `rm` of what the server holds where the push looked
+    /// and the disk no longer has — below each folder it pushes, and a path it names that
+    /// is gone from the disk. A push only adds (AGENTS.md, "A push only adds"), so making
+    /// `input:` look like the disk is a command of its own, as `semel-watch` does at
+    /// launch, rather than something `push` or `build` does.
+    private func handlePush(externalPathsOrWildcards arguments: [String], replacing: Bool = false,
+                            context: any CommandContext) throws {
+        let verb = replacing ? "put" : "push"
         // Said from the first moment: matching a wildcard over a large tree walks all of it
         // before the first file is read. Erased before the push's own lines, and on every
         // way out, a thrown failure's included.
@@ -57,6 +72,9 @@ final class FilePlugin: CommandPlugin {
         defer { context.pushStatusEnded() }
         let matcher = FileWildcardMatcher(input: ExternalFileSystemLister(rootDirectoryPath: context.baseDirectory))
         var entries: [FileWildcardEntry] = []
+        // `put`: a path named outright that the disk lacks and the server holds, written
+        // as a push names what the disk lacks, a folder with a trailing `/`.
+        var namedAndGone: [String] = []
         for externalPathOrWildcard in arguments {
             // A path on disk, read as a place under the base (`pathUnderBase`): relative from
             // the session's current directory, absolute or from `~` as it is. Anywhere else —
@@ -65,19 +83,23 @@ final class FilePlugin: CommandPlugin {
             guard let underBase = ExternalPathSanitizer.pathUnderBase(externalPathOrWildcard,
                                                                       baseDirectory: context.baseDirectory,
                                                                       currentDirectory: context.currentDirectoryPath) else {
-                context.outputError("push: \(externalPathOrWildcard): only paths under \(context.baseDirectory) can be pushed")
+                context.outputError("\(verb): \(externalPathOrWildcard): only paths under \(context.baseDirectory) can be pushed")
                 continue
             }
             let effectiveWildcard = underBase.isEmpty ? Path("*") : underBase
 
             let matched = try matcher.findAllMatching(pathOrWildcard: effectiveWildcard)
             guard !matched.isEmpty else {
-                context.outputError("push: \(externalPathOrWildcard): no such file or directory")
+                if replacing, let kind = try Self.heldKind(ofNamed: effectiveWildcard, context: context) {
+                    namedAndGone.append(kind == .folder ? effectiveWildcard.string + "/" : effectiveWildcard.string)
+                    continue
+                }
+                context.outputError("\(verb): \(externalPathOrWildcard): no such file or directory")
                 continue
             }
             entries.append(contentsOf: matched)
         }
-        guard !entries.isEmpty else {
+        guard !entries.isEmpty || !namedAndGone.isEmpty else {
             return
         }
 
@@ -133,14 +155,20 @@ final class FilePlugin: CommandPlugin {
         if !excluded.isEmpty {
             work.removeAll { isExcluded($0.entry.path) }
             if work.isEmpty {
-                context.outputError("push: \(arguments.joined(separator: " ")): a build's export folder is never pushed")
+                context.outputError("\(verb): \(arguments.joined(separator: " ")): a build's export folder is never pushed")
                 return
             }
         }
 
         work = try Self.sparingHeld(matchedFiles, in: work, context: context)
 
-        let replaced = Self.replacedByTheirLocks(work: work, notOnDisk: notOnDisk, baseDirectory: context.baseDirectory)
+        // `put` takes out all the push found gone, which covers what a new lock takes.
+        let replaced = replacing ? TakenOut.nothing
+                                 : Self.replacedByTheirLocks(work: work, notOnDisk: notOnDisk,
+                                                             baseDirectory: context.baseDirectory)
+        let gone = replacing ? Self.goneFromDisk(namedAndGone + notOnDisk, baseDirectory: context.baseDirectory)
+                                 : TakenOut.nothing
+        let kept = notOnDisk.filter { !replaced.reportedPaths.contains($0) && !gone.reportedPaths.contains($0) }
 
         // One batch around the whole push, so the engine coalesces its work signals; and so
         // a push nobody wrapped in `begin` … `commit` is checked against the locks as one
@@ -162,8 +190,11 @@ final class FilePlugin: CommandPlugin {
                                           + Self.named(replaced.reportedPaths))
                     try remove(replaced.removals.map(\.string), under: .empty, reportsRemoval: false, context: context)
                 }
-                try push(work, notOnDisk: notOnDisk.filter { !replaced.reportedPaths.contains($0) }, tally: &tally,
-                         context: context)
+                if let counts = gone.counts {
+                    context.outputMessage("Taking out \(counts) the disk no longer has: " + Self.named(gone.reportedPaths))
+                    try remove(gone.removals.map(\.string), under: .empty, reportsRemoval: false, context: context)
+                }
+                try push(work, notOnDisk: kept, tally: &tally, context: context)
                 // The commit is one reply, sent when the barrier has judged the whole batch:
                 // there is nothing to count while it comes, so the line says it waits. A
                 // batch the user opened commits nothing here.
@@ -177,7 +208,7 @@ final class FilePlugin: CommandPlugin {
                 throw failure
             }
             throw ServerError(response: failure.response,
-                              lead:     "push: \(tally.counts ?? "nothing") sent, and none of it committed")
+                              lead:     "\(verb): \(tally.counts ?? "nothing") sent, and none of it committed")
         }
         context.pushStatusEnded()
         guard !tally.namedEachPath, let counts = tally.counts else {
@@ -332,13 +363,9 @@ final class FilePlugin: CommandPlugin {
     /// removal is the lock's, a file the user put there; a push that brings no new lock
     /// removes nothing, below a locked folder or anywhere else.
     ///
-    /// Only paths absent from the disk, by `lstat`: a dot-named folder the walk does not
-    /// list is still there, and is not the push's to take.
-    ///
-    /// ISSUE: a name holding `*` or `?` is left alone and stays reported as kept, since
-    /// `rm` reads its argument as a wildcard and would take its siblings too.
+    /// Only paths absent from the disk (`removable`).
     private static func replacedByTheirLocks(work: [PushWork], notOnDisk: [String],
-                                             baseDirectory: String) -> ReplacedByLocks {
+                                             baseDirectory: String) -> TakenOut {
         var folders: [Path] = []
         for case .send(let entry) in work where entry.kind == .file && entry.symbolicLinkTarget == nil {
             guard let folder = DependencyLock.dependencyPath(lockedBy: entry.path) else {
@@ -347,35 +374,68 @@ final class FilePlugin: CommandPlugin {
             folders.append(folder)
         }
         guard !folders.isEmpty else {
-            return ReplacedByLocks(folders: [], removals: [], reportedPaths: [])
+            return .nothing
         }
 
         var replacedFolders: Set<Path> = []
         var removals: [Path] = []
         var reported: [String] = []
         for held in notOnDisk {
-            let path = Path(held.hasSuffix("/") ? String(held.dropLast()) : held)
-            guard let folder = folders.first(where: { path != $0 && path.hasPrefix($0) }),
-                  !held.contains("*"), !held.contains("?") else {
-                continue
-            }
-            var status = stat()
-            let absolute = (baseDirectory as NSString).appendingPathComponent(path.string)
-            guard lstat(absolute, &status) != 0, errno == ENOENT else {
+            guard let path = removable(held, baseDirectory: baseDirectory),
+                  let folder = folders.first(where: { path != $0 && path.hasPrefix($0) }) else {
                 continue
             }
             replacedFolders.insert(folder)
             removals.append(path)
             reported.append(held)
         }
-        return ReplacedByLocks(folders: folders.filter { replacedFolders.contains($0) }, removals: removals,
-                               reportedPaths: reported)
+        return TakenOut(folders: folders.filter { replacedFolders.contains($0) }, removals: removals,
+                        reportedPaths: reported)
     }
 
-    /// What a push takes out below the folders whose new locks it brings: the folders, the
-    /// paths removed, and those paths as a push names what the disk lacks, a folder with a
-    /// trailing `/`.
-    private struct ReplacedByLocks {
+    /// What `put` takes out: every path the push found held and gone from the disk
+    /// that `removable` lets it remove. A folder's path covers what is below it, and the
+    /// push names only the topmost of what is gone, so nothing is removed twice.
+    private static func goneFromDisk(_ held: [String], baseDirectory: String) -> TakenOut {
+        var removals: [Path] = []
+        var reported: [String] = []
+        for path in held {
+            guard let removal = removable(path, baseDirectory: baseDirectory) else {
+                continue
+            }
+            removals.append(removal)
+            reported.append(path)
+        }
+        return TakenOut(folders: [], removals: removals, reportedPaths: reported)
+    }
+
+    /// The path to `rm` for one the push names as gone (`folder/` for a folder), or nil
+    /// when it is not a push's to take.
+    ///
+    /// Only a path absent from the disk, by `lstat`: a dot-named folder the walk does not
+    /// list is still there.
+    ///
+    /// ISSUE: a name holding `*` or `?` is left alone and stays reported as kept, since
+    /// `rm` reads its argument as a wildcard and would take its siblings too.
+    private static func removable(_ held: String, baseDirectory: String) -> Path? {
+        guard !held.contains("*"), !held.contains("?") else {
+            return nil
+        }
+        let path = Path(held.hasSuffix("/") ? String(held.dropLast()) : held)
+        var status = stat()
+        let absolute = (baseDirectory as NSString).appendingPathComponent(path.string)
+        guard lstat(absolute, &status) != 0, errno == ENOENT else {
+            return nil
+        }
+        return path
+    }
+
+    /// What a push takes out in its batch: below the folders whose new locks it brings, or
+    /// everything gone from the disk for `put`. The locked folders, the paths removed,
+    /// and those paths as a push names what the disk lacks, a folder with a trailing `/`.
+    private struct TakenOut {
+        static let nothing = TakenOut(folders: [], removals: [], reportedPaths: [])
+
         let folders:       [Path]
         let removals:      [Path]
         let reportedPaths: [String]
@@ -385,6 +445,30 @@ final class FilePlugin: CommandPlugin {
             let folderCount = reportedPaths.filter { $0.hasSuffix("/") }.count
             return FilePlugin.countedTogether(files: reportedPaths.count - folderCount, folders: folderCount)
         }
+    }
+
+    /// The kind of what the server holds at `path`, a path named outright, when it holds
+    /// it as pushed: a file with its bytes or a folder, pinned or not, and not a source
+    /// already removed or a name the graph only asks for. Nil for a pattern, which names
+    /// nothing outright.
+    private static func heldKind(ofNamed path: Path, context: any CommandContext) throws -> EntryKind? {
+        guard !path.string.contains("*"), !path.string.contains("?") else {
+            return nil
+        }
+        let response: DaemonResponse
+        do {
+            response = try context.request(.list(fileSystem: .input, pattern: path.string)).0
+        } catch let failure as ServerError where failure.isTheRequestsOwn {
+            // A folder on the way that the graph does not hold: the path is not held either.
+            return nil
+        }
+        guard case .list(let entries) = response else {
+            return nil
+        }
+        let held = entries.first { entry in
+            Path(entry.path) == path && (entry.status == .none || entry.status == .unreferenced)
+        }
+        return held?.kind
     }
 
     /// What a push sent, counted as the replies arrive.
