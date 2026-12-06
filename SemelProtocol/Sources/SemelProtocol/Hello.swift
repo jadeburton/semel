@@ -93,7 +93,9 @@ public enum ProtocolVersion {
     /// Version 34 gives the `errors` reply and event the graph's `ProductTally`, which the
     /// summary line counts, and adds `machineFileRemoved` to the conditions a record's
     /// document can carry (B-169).
-    public static let current = 34
+    /// Version 35 adds `demandsDoNotConverge` to the conditions a record's document can
+    /// carry: a node the engine stopped for rewiring itself without settling (B-133).
+    public static let current = 35
 }
 
 public struct Hello: Codable, Equatable, Sendable {

@@ -380,6 +380,14 @@ final class ErrorRenderingTests: XCTestCase {
                        ["SampleTool's input 'input' is wired when the node is made, from its spec, and not after"])
     }
 
+    func test_demandsDoNotConverge() {
+        XCTAssertEqual(block(.demandsDoNotConverge(type: "SampleTool", wires: ["input:/src/a.txt", "input:/src/b"], times: 8)), [
+            "SampleTool does not settle: what it asks for changes what it reads, and what it reads changes what it asks for",
+            "  asks for and lets go of: src/a.txt, src/b",
+            "  stopped at: 8 times over the same inputs",
+        ])
+    }
+
     func test_sourceWithoutIdentity() {
         XCTAssertEqual(block(.sourceWithoutIdentity(nodeID: 9)), ["node #9 has no identity, so nothing wired from it has one"])
     }
@@ -984,7 +992,8 @@ final class ErrorRenderingTests: XCTestCase {
                  .inputNotOfForm, .inputHasNoContent, .sourceCannotProcess, .processNotSupported, .cannotHaveProperties,
                  .cannotDeleteNodeWithOutputs, .nodeNotFound, .nameCollision, .graphSpecBadIntegrity, .wireWithoutOutputPort,
                  .identityMismatch, .emptyWireName, .specTableMissingRow, .specTableCycle, .specUnreadable, .duplicateWireName,
-                 .wireNotDisconnected, .circularWiring, .staticPortWiredAfterCreation, .sourceWithoutIdentity, .nodeNotPersisted,
+                 .wireNotDisconnected, .circularWiring, .staticPortWiredAfterCreation, .demandsDoNotConverge,
+                 .sourceWithoutIdentity, .nodeNotPersisted,
                  .nodeHasNoName, .noSuchFolder, .unexpectedNodeKind, .folderNotDeletable, .unexpectedValueType,
                  .kindNotSerializable, .kindNotANode, .duplicateKind,
                  .objectCorrupted, .valueUnreadable, .subtreeUnreadable, .folderUnreadable, .treeCollision, .treeHasNoEntry,

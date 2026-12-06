@@ -195,6 +195,11 @@ struct ConditionLines {
             return Drawn(headline: "a wire from node #\(fromNodeID) into node #\(toNodeID) would make the graph circular")
         case .staticPortWiredAfterCreation(let type, let port):
             return Drawn(headline: "\(type)'s input '\(port)' is wired when the node is made, from its spec, and not after")
+        case .demandsDoNotConverge(let type, let wires, let times):
+            return Drawn(headline: "\(type) does not settle: what it asks for changes what it reads, "
+                                 + "and what it reads changes what it asks for",
+                         details: [Detail(label: "asks for and lets go of", value: wires.map(path).joined(separator: ", ")),
+                                   Detail(label: "stopped at", value: "\(times) times over the same inputs")])
         case .sourceWithoutIdentity(let nodeID):
             return Drawn(headline: "node #\(nodeID) has no identity, so nothing wired from it has one")
         case .nodeNotPersisted(let kind, let name):
