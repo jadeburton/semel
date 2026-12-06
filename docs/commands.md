@@ -171,6 +171,9 @@ is non-zero whenever there are errors.
 `build` follows the formula's inputs within your tree. A source the settle reports as not
 pushed — the `semel.machine.config` beside the folder, or a path dependency beside a
 package — is pushed with a line saying which formula asked, and the build waits again.
+From then on `build` keeps it current: a file or folder outside the built folder that its
+formulas read, and that has changed on disk since it was pushed, is pushed again, with a
+line saying which formula reads it. What nothing in the build reads is left alone.
 `--no-follow` pushes the folder alone. `--verbose` adds the engine's facts under each
 error.
 

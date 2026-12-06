@@ -318,6 +318,20 @@ public struct HeldFolderRoot: Codable, Equatable, Sendable {
     }
 }
 
+/// One pushed source outside a folder that the folder's formulas read (B-110): what a
+/// build of the folder compares with the disk, to push again what has changed there.
+public struct ReadSource: Codable, Equatable, Sendable {
+    /// Relative to the input file system's root, as `push` names it.
+    public let path: String
+    /// A folder stands for everything below it, and is pushed as one.
+    public let kind: EntryKind
+
+    public init(path: String, kind: EntryKind) {
+        self.path = path
+        self.kind = kind
+    }
+}
+
 /// One folder's children as the input file system holds them, for a client comparing a
 /// folder whose root differs from the disk's, file by file (B-132).
 public struct HeldFolder: Codable, Equatable, Sendable {
@@ -397,6 +411,10 @@ public enum DaemonRequest: Codable, Equatable, Sendable {
     /// files that do (B-132). Answered by `folderChildren`, a JSON array of `HeldFolder` in
     /// the body; a path holding no folder is left out.
     case folderChildren(paths: [String])
+    /// The pushed sources outside `folder` that the formulas in `folder` read, through
+    /// whatever nodes lie between (B-110): what a build of the folder keeps current.
+    /// Answered by `sourcesRead`, a JSON array of `ReadSource` in the body, in path order.
+    case sourcesRead(folder: String)
     case remove(pattern: String)
     case fetch(fileSystem: FileSystemKind, path: String)
     /// Every failure the graph holds, or with `product` only those that stop it: a path in
@@ -494,6 +512,9 @@ public enum DaemonResponse: Codable, Equatable, Sendable {
     case contentRoots
     /// The answer to `folderChildren`: a JSON array of `HeldFolder` in the frame body.
     case folderChildren
+    /// The answer to `sourcesRead`: a JSON array of `ReadSource` in the frame body, where
+    /// `contentRoots` puts its own and for the same reason.
+    case sourcesRead
     /// What the removal took, split by kind: a client reports the two differently, and a
     /// pattern that took every file of a folder and left the folder standing is a correct
     /// outcome that reads as a no-op unless it is said.
@@ -566,7 +587,8 @@ extension DaemonResponse {
         switch self {
         case .list, .remove, .errors:
             return true
-        case .ok, .pushFile, .pushFiles, .contentRoots, .folderChildren, .fetch, .symbolicLink, .check, .collected,
+        case .ok, .pushFile, .pushFiles, .contentRoots, .folderChildren, .sourcesRead, .fetch, .symbolicLink, .check,
+             .collected,
              .cache, .cacheLimit, .sharedCache, .tools,
              .reset, .explain, .debug,
              .checkpoint, .checkpoints, .restored:

@@ -441,7 +441,12 @@ public final class CommandInterpreter: CommandContext {
     /// command's is.
     public func followSources(neededBy folder: String) -> [String] {
         var pushed: Set<String> = []
-        _ = handle { pushed = try followSources(neededBy: folder, errorsBeforeSettle: errorsReported) }
+        // What is missing, and not what has changed: a program that calls this mirrors the
+        // folders it watches itself, and a second mirror here would push under it.
+        var compared: Set<String>?
+        _ = handle {
+            pushed = try followSources(neededBy: folder, errorsBeforeSettle: errorsReported, compared: &compared)
+        }
         return pushed.sorted()
     }
 
@@ -594,10 +599,17 @@ public final class CommandInterpreter: CommandContext {
             outputMessage("Not built: the push was refused, and nothing was exported.")
             return
         }
+        // Before the wait: what the folder's formulas read from beside it and the disk now
+        // holds otherwise is part of this build, and a settle over what the engine held
+        // would be built once more after it (B-110).
+        var compared: Set<String>? = follows ? [] : nil
+        if follows {
+            try push(try changedSources(readBy: folder, compared: &compared), readBy: folder)
+        }
         let errorsBeforeSettle = errorsReported
         try run("wait")
         if follows {
-            _ = try followSources(neededBy: folder, errorsBeforeSettle: errorsBeforeSettle)
+            _ = try followSources(neededBy: folder, errorsBeforeSettle: errorsBeforeSettle, compared: &compared)
         }
         // After the last `Settled.`, which says only that the waiting is over: this is
         // what the build did, read with the report under it.
@@ -711,7 +723,8 @@ public final class CommandInterpreter: CommandContext {
     static let help: [(group: String, entries: [HelpEntry])] = [
         ("Build", [
             HelpEntry(verbs: ["build"], usage: "build <folder> [--into <dir>] [--no-follow] [--verbose]",
-                      description: "push the folder, wait, report; push what its formula needs from the tree; "
+                      description: "push the folder, wait, report; push what its formula needs from the tree, "
+                                 + "and what it reads there that has changed; "
                                  + "export the products, to semel-out/<folder> under the base unless --into says where; "
                                  + "with errors, --into still gets what is up to date"),
             HelpEntry(verbs: ["wait"], usage: "wait",
@@ -851,8 +864,12 @@ public final class CommandInterpreter: CommandContext {
     /// is. Only what exists: a path missing on disk stays the error it is. Bounded: a path
     /// is pushed once, so a round that finds only paths already tried is the last.
     ///
+    /// With a set to keep in `compared`, a round also pushes what the settle newly wired
+    /// to a source the engine holds otherwise than the disk does (`changedSources`).
+    ///
     /// Returns the paths it pushed, relative to `base`.
-    private func followSources(neededBy folder: String, errorsBeforeSettle: Int) throws -> Set<String> {
+    private func followSources(neededBy folder: String, errorsBeforeSettle: Int,
+                               compared: inout Set<String>?) throws -> Set<String> {
         var pushed: Set<String> = []
         var errorsBeforeSettle = errorsBeforeSettle
         while true {
@@ -864,7 +881,8 @@ public final class CommandInterpreter: CommandContext {
                 !pushed.contains(path)
                     && FileManager.default.fileExists(atPath: (baseDirectory as NSString).appendingPathComponent(path))
             }
-            guard !onDisk.isEmpty else {
+            let changed = try changedSources(readBy: folder, compared: &compared).filter { !pushed.contains($0.path) }
+            guard !onDisk.isEmpty || !changed.isEmpty else {
                 return pushed
             }
 
@@ -885,8 +903,54 @@ public final class CommandInterpreter: CommandContext {
                 try run(tokens: ["push", path])
                 pushed.insert(path)
             }
+            try push(changed, readBy: folder)
+            pushed.formUnion(changed.map(\.path))
             errorsBeforeSettle = errorsReported
             try run("wait")
+        }
+    }
+
+    // MARK: - Keeping current what the formula reads outside the folder (B-110)
+
+    /// The pushed sources outside `folder` that its formulas read and the disk now holds
+    /// otherwise, each compared once a build: those already in `compared` are left out,
+    /// and the rest are added to it. None when `compared` is nil, which is how a caller
+    /// says it does not want them.
+    ///
+    /// The engine says what is read — a source is on the list because a wire leads from
+    /// it to a formula in the folder — and the disk is read here, since the daemon never
+    /// reads the user's disk. So the rule is the follow's: only what the graph names, only
+    /// under `base`, only what exists. A folder beside the project that nothing in this
+    /// build reads is not looked at, whatever has changed in it.
+    private func changedSources(readBy folder: String, compared: inout Set<String>?) throws -> [ReadSource] {
+        // The base itself has nothing outside it that `build` may push.
+        guard var alreadyCompared = compared, folder != "." else {
+            return []
+        }
+        let (response, body) = try request(.sourcesRead(folder: folder))
+        guard case .sourcesRead = response, let body else {
+            return []
+        }
+        let sources = try MessageCoder.decode([ReadSource].self, from: body).filter { alreadyCompared.insert($0.path).inserted }
+        compared = alreadyCompared
+        return try FilePlugin.sourcesChangedOnDisk(sources, context: self)
+    }
+
+    /// Pushes each changed source, saying first which formula reads it: the reach is
+    /// visible when it happens, as the follow's is.
+    private func push(_ changed: [ReadSource], readBy folder: String) throws {
+        guard !changed.isEmpty else {
+            return
+        }
+        // The paths are from the root of the input file system, as the follow's are.
+        let currentDirectoryBefore = currentDirectoryPath
+        currentDirectoryPath = .empty
+        defer { currentDirectoryPath = currentDirectoryBefore }
+
+        let formula = formulaName(in: folder)
+        for source in changed {
+            outputMessage("\(formula) reads \(Self.relativePath(to: source.path, from: folder)), which has changed")
+            try run(tokens: ["push", source.path])
         }
     }
 

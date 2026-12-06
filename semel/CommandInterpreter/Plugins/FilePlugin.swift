@@ -655,7 +655,7 @@ final class FilePlugin: CommandPlugin {
 
     /// What a push does with one folder on disk, decided from its root before any child of
     /// it is looked at.
-    private enum FolderComparison: Equatable {
+    enum FolderComparison: Equatable {
         /// The server holds no folder here: everything below is sent.
         case absent
         /// The server holds it pinned under the same root: nothing below is sent.
@@ -670,7 +670,7 @@ final class FilePlugin: CommandPlugin {
 
     /// Decides every folder from the top down, stopping at a root that agrees or a folder
     /// the server lacks: what is below either is decided by it.
-    private static func compare(_ folder: FolderOnDisk, with heldRoots: [String: HeldFolderRoot],
+    static func compare(_ folder: FolderOnDisk, with heldRoots: [String: HeldFolderRoot],
                                 into decisions: inout [String: FolderComparison]) {
         guard let held = heldRoots[folder.path.string] else {
             decisions[folder.path.string] = .absent
@@ -809,7 +809,7 @@ final class FilePlugin: CommandPlugin {
     /// The roots the server holds for `path` and every folder below it, by path. None when
     /// the server does not answer with roots, which is read as a server holding nothing:
     /// everything is then sent, as a push always did.
-    private static func heldRoots(below path: Path, context: any CommandContext) throws -> [String: HeldFolderRoot] {
+    static func heldRoots(below path: Path, context: any CommandContext) throws -> [String: HeldFolderRoot] {
         let (response, body) = try context.request(.contentRoots(path: path.string))
         guard case .contentRoots = response, let body else {
             return [:]
@@ -820,7 +820,7 @@ final class FilePlugin: CommandPlugin {
 
     /// The children the server holds in each folder at `paths`, by folder path and then by
     /// name.
-    private static func heldChildren(of paths: [String], context: any CommandContext) throws -> [String: [String: HeldChild]] {
+    static func heldChildren(of paths: [String], context: any CommandContext) throws -> [String: [String: HeldChild]] {
         let (response, body) = try context.request(.folderChildren(paths: paths))
         guard case .folderChildren = response, let body else {
             return [:]

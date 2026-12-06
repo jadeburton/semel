@@ -49,9 +49,9 @@ final class MessageJSONTests: XCTestCase {
 
     /// Pinned so that a change to the message set is a change to this number too: the
     /// version is what lets a mismatched pair say so instead of misreading each other.
-    func test_currentProtocolVersionIsThirtyFive() {
-        XCTAssertEqual(ProtocolVersion.current, 35)
-        XCTAssertEqual(Hello(role: .daemon).protocolVersion, 35,
+    func test_currentProtocolVersionIsThirtySix() {
+        XCTAssertEqual(ProtocolVersion.current, 36)
+        XCTAssertEqual(Hello(role: .daemon).protocolVersion, 36,
                        "a hello sent with no version named speaks the current one")
     }
 
@@ -191,6 +191,7 @@ final class MessageJSONTests: XCTestCase {
             .pushFolder(path: "src"),
             .contentRoots(path: "src"),
             .folderChildren(paths: ["src", "src/lib"]),
+            .sourcesRead(folder: "hello"),
             .remove(pattern: "src/*.o"),
             .fetch(fileSystem: .output, path: "bin/app"),
             .errors(product: nil),
@@ -237,6 +238,7 @@ final class MessageJSONTests: XCTestCase {
 
         XCTAssertEqual(try json(root), #"{"contentRoot":"9f86d0","hiddenFiles":[".env"],"isPinned":true,"path":"src\/lib"}"#)
         XCTAssertEqual(try json(marked), #"{"hiddenFiles":[],"isPinned":true,"path":"src"}"#)
+        XCTAssertEqual(try json(ReadSource(path: "shared", kind: .folder)), #"{"kind":"folder","path":"shared"}"#)
         XCTAssertEqual(try json(file), #"{"contentHash":"abc","isPinned":true,"kind":"file","mode":493,"name":"run.sh"}"#)
         XCTAssertEqual(try json(link), #"{"isPinned":true,"kind":"folder","name":"Current","symbolicLinkTarget":"A"}"#)
 
@@ -328,6 +330,7 @@ final class MessageJSONTests: XCTestCase {
                                   .failed(error: .pathNotFound(path: "src"))]),
             .contentRoots,
             .folderChildren,
+            .sourcesRead,
             .remove(removedFiles: ["a", "b"], removedFolders: ["src"]),
             .fetch(mode: 0o644),
             .symbolicLink(target: "Versions/Current/Tiny"),

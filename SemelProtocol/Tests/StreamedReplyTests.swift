@@ -121,6 +121,7 @@ final class StreamedReplyTests: XCTestCase {
         let streaming: [DaemonResponse] = [.list(entries: []), .remove(removedFiles: [], removedFolders: []),
                                            .errors(records: [], products: ProductTally(products: 0, upToDate: 0))]
         let single: [DaemonResponse] = [.ok, .pushFile(didChange: true), .pushFiles(outcomes: []), .contentRoots, .folderChildren,
+                                        .sourcesRead,
                                         .fetch(mode: 0o644), .symbolicLink(target: "a"), .check(scheduledNodes: 0),
                                         .collected(removed: 0, removedBytes: 0, kept: 0), .tools(namespaces: []),
                                         .reset(archivedGraphPath: nil), .explain(explanation: nil), .debug]

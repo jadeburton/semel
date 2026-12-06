@@ -165,6 +165,8 @@ public final class RequestHandler {
                 return (.daemon(.contentRoots), try contentRoots(path: path))
             case .folderChildren(let paths):
                 return (.daemon(.folderChildren), try folderChildren(paths: paths))
+            case .sourcesRead(let folder):
+                return (.daemon(.sourcesRead), try sourcesRead(outside: folder))
             case .remove(let pattern):
                 return (.daemon(try remove(pattern: pattern, replyStream: replyStream, session: session)), nil)
             case .fetch(let fileSystem, let path):

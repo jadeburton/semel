@@ -23,7 +23,7 @@ What a user sees at the prompt. Found by using `semel` on IceCubesApp and the C 
 (2026-09-23); the engine-side report these lean on is the settle-time artifact diff, which
 the `artifacts` event carries.
 
-**B-110** `open` `For Fable Only` — **Clone and build: `semel build` is one command — residuals.**
+**B-110** `open` — **Clone and build: `semel build` is one command — residuals.**
 Done 2026-09-26 (design and "As built":
 `docs/superpowers/specs/2026-09-26-semel-clone-and-build-design.md`): `semel` starts the
 engine it finds missing and `semel stop` ends it; `build` follows the formula's inputs
@@ -38,13 +38,18 @@ a C-family target; `help`, and a typo names its nearest verb. Done 2026-09-28 ("
 round — a stalled converter demands the folder of each package it waits for, which the
 settle reports as an unpushed source like any other, and a source under an unpushed folder
 something needs is reported as that folder's detail, so `build` prints `Packages/semel.fmla
-needs ../Helper` and pushes the package whole. What remains:
+needs ../Helper` and pushes the package whole. Done 2026-12-06
+(`docs/superpowers/specs/2026-12-06-semel-build-rereads-outside-sources-design.md`): `build`
+keeps current the pushed sources outside the folder that its formulas read — the server
+answers which (`sourcesRead`), the client compares them with the disk and pushes what
+differs, printing `hello/hello.fmla reads ../semel.machine.config, which has changed`.
+What remains:
 
-1. **A changed source outside the built folder is not re-pushed.** `build` follows what is
-   reported missing; a `semel.machine.config` beside the folder that is rewritten after a
-   toolchain change is the user's to `push`. Following the inputs the graph already holds
-   outside the folder would close it. Design rather than mechanics: it needs a decision on
-   how far `build` reaches unasked into sources outside the folder.
+1. **`semel-watch` does not keep them current.** The watcher watches a source outside its
+   folders from the moment it follows it in. Started over a graph that already holds the
+   source, it follows nothing, so it neither watches the file nor pushes it when it
+   changes. Mechanical now: ask `sourcesRead` for each watched folder at launch and watch
+   what it answers.
 
 **B-161** `done` — **A refused push of a large locked folder said only that a reply was too
 large, and `ls` then showed `(empty)`.** Reported 2026-10-12: about 20,000 files pushed, `ls`
