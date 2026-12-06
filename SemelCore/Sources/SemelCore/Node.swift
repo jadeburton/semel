@@ -301,19 +301,30 @@ extension Node {
     /// would otherwise fold a second time.
     @discardableResult
     func writeToOutputs(output: ProcessOutput) throws -> AppliedOutput {
+        var rewiring = Rewiring()
+        return try writeToOutputs(output: output, rewiring: &rewiring)
+    }
+
+    /// The same write, adding to `rewiring` the wires it connected and let go of (B-133).
+    func writeToOutputs(output: ProcessOutput, rewiring: inout Rewiring) throws -> AppliedOutput {
         try writeOutputValues(output.outputValues)
         return try failingOutputsOnThrow {
             let applied = try AppliedOutput(folding: output)
-            try applySpecTable(applied.specTable)
+            try applySpecTable(applied.specTable, rewiring: &rewiring)
             return applied
         }
     }
 
     /// Writes an output whose demands are a table already — a cache hit's.
     func writeToOutputs(output: AppliedOutput) throws {
+        var rewiring = Rewiring()
+        try writeToOutputs(output: output, rewiring: &rewiring)
+    }
+
+    func writeToOutputs(output: AppliedOutput, rewiring: inout Rewiring) throws {
         try writeOutputValues(output.outputValues)
         try failingOutputsOnThrow {
-            try applySpecTable(output.specTable)
+            try applySpecTable(output.specTable, rewiring: &rewiring)
         }
     }
 
@@ -355,16 +366,17 @@ extension Node {
 
     /// Every port a table's demands name, in port order, through one applier: a node the
     /// demands of two ports share is found or made once.
-    private func applySpecTable(_ specTable: GraphSpecTable) throws {
+    private func applySpecTable(_ specTable: GraphSpecTable, rewiring: inout Rewiring) throws {
         var applier = GraphSpecTableApplier(table: specTable, database: database)
         for (inputPort, references) in specTable.inputWireSpecs.sorted(by: { $0.key < $1.key }) {
-            try applySpecs(inputPort: inputPort, references: references, applier: &applier)
+            try applySpecs(inputPort: inputPort, references: references, applier: &applier, rewiring: &rewiring)
         }
     }
 
     private func applySpecs(inputPort: String,
                             references: [String: GraphSpecTable.Reference],
-                            applier: inout GraphSpecTableApplier) throws {
+                            applier: inout GraphSpecTableApplier,
+                            rewiring: inout Rewiring) throws {
         // 1. remove any wires that exist but are not in the new configuration (by name)
         // 2. add any wires that are in the new configuration but do not exist yet (by name)
         // 3. keep a wire that exists in both when it already comes from the node and port
@@ -382,6 +394,7 @@ extension Node {
         for (wireName, existingWire) in existingWiresByName.sorted(by: { $0.key < $1.key }) {
             if references[wireName] == nil {
                 _ = try existingWire.deleteWire(database: database)
+                rewiring.disconnected.append(wireName)
             }
         }
 
@@ -402,6 +415,7 @@ extension Node {
                     needsReconnection = false
                 } else {
                     _ = try existingWire.deleteWire(database: database)
+                    rewiring.disconnected.append(wireName)
                 }
             }
 
@@ -411,6 +425,7 @@ extension Node {
             // connectWire fails the newly-created upstream node is rolled back, preventing
             // it from being left as an orphaned zombie in the database.
             let wireNameSymbolID = wireName.asSymbolID()
+            var connected = false
             try database.withTransaction {
                 let fromNode = try applier.node(identity: reference.identity)
                 // nil when the demand names no output port, which is invalid for wiring — a
@@ -426,6 +441,10 @@ extension Node {
                                      toNodeID: (try requireID()),
                                      toSymbolID: toSymbolID,
                                      name: wireNameSymbolID)
+                connected = true
+            }
+            if connected {
+                rewiring.connected.append(wireName)
             }
         }
     }

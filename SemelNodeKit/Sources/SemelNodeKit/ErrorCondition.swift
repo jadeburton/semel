@@ -163,6 +163,11 @@ public enum ErrorCondition: Codable, Hashable, Sendable, Error, ErrorConditionCo
     case circularWiring(fromNodeID: Int64, toNodeID: Int64)
     /// A static port wired after its node was made (B-115).
     case staticPortWiredAfterCreation(type: String, port: String)
+    /// A node whose demands change what it reads and whose reading changes its demands
+    /// back, stopped by the engine (B-133): its type, the wires it connected or let go of
+    /// over inputs it had already answered that way, by name, sorted, and how many times
+    /// it had by then.
+    case demandsDoNotConverge(type: String, wires: [String], times: Int)
     /// A source with no identity, so nothing wired from it can compute its own.
     case sourceWithoutIdentity(nodeID: Int64)
     /// A node that has not been saved, asked for its id.

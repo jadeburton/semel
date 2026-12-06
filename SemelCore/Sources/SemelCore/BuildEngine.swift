@@ -145,7 +145,9 @@ public final class BuildEngine {
             try _ = outputFileSystem
 
             do {
-                try await engine.processLoop()
+                try await Self.$isOnLoopTask.withValue(true) {
+                    try await engine.processLoop()
+                }
             } catch {
                 // processLoop is not expected to throw; log and surface if it does.
                 Debug.warn("processLoop terminated with error: \(error)")
@@ -912,8 +914,12 @@ public final class BuildEngine {
     }
 
     func signalWorkAvailable() {
+        let fromOutside = !Self.isOnLoopTask
         let inBatch = batchLock.withLock { () -> Bool in
             wakeUpsRequestedCount += 1
+            if fromOutside {
+                outsideChangesCount += 1
+            }
             guard batchDepth > 0 else {
                 return false
             }
@@ -924,6 +930,68 @@ public final class BuildEngine {
             return
         }
         sendLoopSignal()
+    }
+
+    // MARK: - Convergence
+
+    /// True on the loop's task and the tasks it starts. Every write the loop makes to the
+    /// graph is made there, so a request for a pass made anywhere else is a change from
+    /// outside: a push, a removal, a batch ending.
+    @TaskLocal private static var isOnLoopTask = false
+
+    /// How many requests for a pass came from outside the loop. Under `batchLock`.
+    private var outsideChangesCount = 0
+
+    /// The rewirings written since the graph was last changed from outside, and the nodes
+    /// stopped for repeating one (B-133). The loop's task only.
+    private var convergence = ConvergenceWatch()
+
+    /// Starts the watch afresh when the graph has been changed from outside, and
+    /// schedules the stopped nodes that were refused a run: a stopped node's error stands
+    /// for as long as nothing outside has changed, and no longer.
+    private func refreshConvergenceWatch() throws {
+        guard !convergence.isWatchingNothing else {
+            return
+        }
+        let outsideChanges = batchLock.withLock { outsideChangesCount }
+        for nodeID in convergence.forget(unlessGatheredUnder: outsideChanges) {
+            try database.node.find(nodeID: nodeID)?.setScheduled(true)
+        }
+    }
+
+    /// Stops a node whose write has rewired it over inputs it was rewired from
+    /// `ConvergenceWatch.repeatLimit` times, and says whether it did: the error naming its
+    /// type and the wires on every port, in place of what the write put there, and the
+    /// node off the schedule until the graph is changed from outside.
+    ///
+    /// The wires stay as the write left them. Which half of its alternation a node is
+    /// stopped in is the one it reached the limit in, and undoing it would be one more
+    /// rewiring for the graph round it to answer.
+    private func stopIfNotConverging(_ node: any Node, nodeID: ObjectID, read: ProcessInput,
+                                     rewiring: Rewiring) throws -> Bool {
+        try refreshConvergenceWatch()
+        let times = convergence.noteRewiring(nodeID: nodeID, from: read)
+        guard times >= ConvergenceWatch.repeatLimit else {
+            return false
+        }
+        let condition = ErrorCondition.demandsDoNotConverge(type:  String(describing: type(of: node)),
+                                                            wires: rewiring.wireNames,
+                                                            times: times)
+        let failure = try ErrorDocument.engine(condition, subject: node.errorSubject(input: read)).published()
+        try publish(failure, onStoppedNode: node.thisNode)
+        node.recordCacheKey(nil)
+        try database.node.updateScheduled(nodeID: nodeID, scheduled: false)
+        convergence.stop(nodeID: nodeID, publishing: failure)
+        return true
+    }
+
+    /// A stopped node's error on every port but the one its state is carried on, which a
+    /// cascade leaves alone too (B-172).
+    private func publish(_ failure: NodeValue, onStoppedNode nodeRecord: NodeRecord) throws {
+        let carried = nodeRecord.linkedNodeType?.descriptor.carriedStatePort
+        for outputPort in try nodeRecord.outputPortNames() where outputPort != carried {
+            try nodeRecord.writeToOutputPort(outputPort, value: failure)
+        }
     }
 
     // MARK: - Processing
@@ -979,6 +1047,9 @@ public final class BuildEngine {
                 // consumers (B-25), and a write may have added output files to folders.
                 try Folder.flushDirtyManifests()
 
+                // Before selecting: a change from outside schedules the nodes it frees.
+                try refreshConvergenceWatch()
+
                 let free = jobs - running.count
                 let started = free > 0 ? try database.node.selectScheduled(limit: free, excluding: running) : []
                 settleTally.noteScheduled(started.compactMap(\.id))
@@ -987,6 +1058,13 @@ public final class BuildEngine {
                         continue
                     }
                     try nodeRecord.setScheduled(false)
+                    // A node stopped for not converging is not run again until the graph
+                    // is changed from outside. A cascade may have put its ports back to
+                    // pending, so its error is written again (B-133).
+                    if let failure = convergence.failureRefusingARun(nodeID: nodeID) {
+                        try publish(failure, onStoppedNode: nodeRecord)
+                        continue
+                    }
                     // Nothing can run a kind this server does not link. Its error is its
                     // result, written here with the other results (B-130).
                     guard nodeRecord.linkedNodeType != nil else {
@@ -1187,16 +1265,17 @@ public final class BuildEngine {
                 return
             }
 
+            var rewiring = Rewiring()
             do {
                 switch result.output {
                 case .stopped(let stopped):
-                    try node.writeToOutputs(output: stopped)
+                    _ = try node.writeToOutputs(output: stopped, rewiring: &rewiring)
                     node.recordCacheKey(nil)
                 case .cached(let cached):
-                    try node.writeToOutputs(output: cached)
+                    try node.writeToOutputs(output: cached, rewiring: &rewiring)
                     node.recordCacheKey(result.keyMaterial)
                 case .processed(let processed):
-                    let applied = try node.writeToOutputs(output: processed)
+                    let applied = try node.writeToOutputs(output: processed, rewiring: &rewiring)
                     // A run that read its carried state is no build of its key, and is not
                     // stored under it (B-172).
                     let keyMaterial = processed.reproducible ? result.keyMaterial : nil
@@ -1224,6 +1303,12 @@ public final class BuildEngine {
                 } else {
                     throw error
                 }
+            }
+            // Only a write that rewired the node is looked at: a loop passes through one,
+            // and a write that leaves the wires alone costs the watch nothing.
+            if !rewiring.isEmpty,
+               try stopIfNotConverging(node, nodeID: nodeID, read: result.input, rewiring: rewiring) {
+                return
             }
             try unscheduleIfAnswered(node, nodeID: nodeID, read: result.input)
         } catch {

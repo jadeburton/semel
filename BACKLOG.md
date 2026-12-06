@@ -1061,35 +1061,6 @@ wake-up land in it more often. Not reproduced on demand: the interleaving needs 
 waiter's task descheduled between its two reads, and the test's 200 rounds are the
 regression check.
 
-**B-133** `open` `For Fable Only` — **A subgraph that rewires itself without converging looks,
-from the prompt, like one still working; and a path a vendored package lacks reads as a
-lock mismatch.**
-Found 2026-09-28 building NetNewsWire for the Mac (B-77 item 2): `Dependencies/Sparkle`
-declares one `.binaryTarget(url:checksum:)`, its `SwiftFormulaConverter` was processed
-6,497 times in ten minutes with a node collected every round, and `semel build` never
-printed a result. The loop itself is fixed (2026-09-28): the converter asked for a
-target's folder only once the package's lock had passed, the remote binary target has no
-folder, the demand made a ghost the package's content root folds, the lock failed, the
-failed pass withdrew the demand, the collector took the ghost and the lock passed again.
-The converter now demands the target folders before it compares the lock and on every
-pass whatever the lock says, and a binary target is not compiled but named — `binary
-target Sparkle of package Sparkle is not built (B-133)` — for the feature in B-77 item 2
-(`SwiftFormulaConverterTests`, `VendoredPackageSettleTests`; converter v9). Since
-2026-09-29 an `.xcframework` is built (B-77 item 2, map item 1), found through a walk that
-asks for nothing a vendored package does not list; only an artifact that is not one — an
-`.artifactbundle` — is still named as not built. What remains:
-
-1. **Non-convergence is silent.** Any node whose demands alternate with what they cause
-   loops the same way, and `build` waits for ever. Whether the engine notices a node
-   reprocessed over inputs it has seen before within one settle, and reports it as the
-   build's error naming the node and what it keeps demanding, wants a decision on what
-   "seen before" costs to keep.
-2. ~~**A folder a vendored package's manifest names and the package lacks** ends the build
-   on the lock, naming two roots and not the path.~~ Done in B-143: the lock compares the
-   folder's pushed root, which leaves a ghost out, so the build ends on the folder itself,
-   `…/Sources/Sparkle/ has not been pushed`; a target that names no path is no longer
-   guessed into a ghost, and a failed lock names what it did not compare.
-
 **B-47** `done` — **The SDK is declared but not a graph input.**
 Done 2026-09-12: the declared identity is version *and* build, `26.5 (25F70)`, checked
 against the machine; and the Swift compiler and linker put a fingerprint of the SDK tree —
