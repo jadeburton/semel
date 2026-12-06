@@ -88,10 +88,10 @@ public final class Watcher {
     // MARK: - The loop
 
     /// Connects, says what is watched, mirrors the tree once — removing what the graph
-    /// holds and the disk lacks, then pushing every watched folder, in one batch — and then
-    /// issues one batch per burst of changes until the stream ends. Throws only when the
-    /// first connection fails: a watcher that never reached an engine has nothing to watch
-    /// for.
+    /// holds and the disk lacks, then pushing every watched folder and what their formulas
+    /// read beside them that the disk holds otherwise, in one batch — and then issues one
+    /// batch per burst of changes until the stream ends. Throws only when the first
+    /// connection fails: a watcher that never reached an engine has nothing to watch for.
     public func run() throws {
         let opened = try connector.connect()
         adopt(opened)
@@ -102,6 +102,7 @@ public final class Watcher {
             issue(nil, announcing: true)
         } else {
             refreshLocksIfStale(in: opened)
+            watch(sourcesReadOutside(in: opened))
             output(launchLine(mirrored: nil))
         }
         while true {
@@ -198,10 +199,16 @@ public final class Watcher {
                 return
             }
             refreshLocksIfStale(in: session)
+            // Watched after the plan: at launch it would otherwise mirror them as watched
+            // roots, pushed whether or not they changed and removed when the disk lacks
+            // them. They are compared as `build` compares them, and a push only adds. Before
+            // the launch line, which names them with the folders.
+            let outside = pushesEverything ? sourcesReadOutside(in: session) : []
             let commands: [WatchCommand]
             do {
                 let planned = try plan(batch ?? ChangeBatch(), mirroringEverything: pushesEverything, session: session)
                 commands = planned.commands
+                watch(outside)
                 if announcing {
                     output(launchLine(mirrored: planned))
                     announcing = false
@@ -216,7 +223,7 @@ public final class Watcher {
             guard !commands.isEmpty else {
                 return
             }
-            run(commands, in: session)
+            run(commands, comparing: outside, in: session)
             guard !session.isOpen() else {
                 return
             }
@@ -243,6 +250,42 @@ public final class Watcher {
         }
     }
 
+    /// Asks which sources outside the watched folders their formulas read (B-110), as
+    /// `build` asks: one the graph held before this watcher started was never followed in,
+    /// so nothing else would have it watched. What lies in a watched folder is the
+    /// mirror's. What lies in a locked folder is left alone, as a locked folder below the
+    /// watched ones is: pushed without its lock, it would have the whole batch refused. A
+    /// graph that cannot be asked gives none, and says so.
+    private func sourcesReadOutside(in session: WatchSession) -> [SourcesReadOutside] {
+        let holdings = InterpreterHoldings(interpreter: session.interpreter)
+        var read: [SourcesReadOutside] = []
+        do {
+            for folder in configuration.folders {
+                let name = folder.isEmpty ? "." : folder.string
+                let outside = try session.interpreter.sourcesRead(outside: name).filter { source in
+                    let path = Path(source.path)
+                    return !configuration.folders.contains { path.hasPrefix($0) }
+                }
+                let unlocked = try outside.filter { try !holdings.liesInLockedFolder($0) }
+                if !unlocked.isEmpty {
+                    read.append(SourcesReadOutside(folder: name, sources: unlocked))
+                }
+            }
+        } catch {
+            if session.isOpen() {
+                outputError("semel-watch: could not ask the engine what the formulas read outside the watched folders: \(error)")
+            }
+        }
+        return read
+    }
+
+    /// Watches each source in `read` from now on, as one the follow pushed is watched.
+    private func watch(_ read: [SourcesReadOutside]) {
+        for source in read.flatMap(\.sources) {
+            filter.watch(Path(source.path))
+        }
+    }
+
     private func plan(_ batch: ChangeBatch, mirroringEverything: Bool, session: WatchSession) throws -> MirrorPlan {
         let planner  = BatchPlanner(filter: filter)
         let holdings = InterpreterHoldings(interpreter: session.interpreter)
@@ -253,9 +296,10 @@ public final class Watcher {
         return try planner.planMirroring(batch, folders: configuration.folders, disk: disk, holdings: holdings)
     }
 
-    /// One `begin` … `commit` around the batch's removals and pushes, the formula's inputs
-    /// followed as `build` follows them, then the report and, with `--into`, the export.
-    private func run(_ commands: [WatchCommand], in session: WatchSession) {
+    /// One `begin` … `commit` around the batch's removals and pushes, and the sources in
+    /// `outside` the disk holds otherwise; the formula's inputs followed as `build` follows
+    /// them, then the report and, with `--into`, the export.
+    private func run(_ commands: [WatchCommand], comparing outside: [SourcesReadOutside], in session: WatchSession) {
         let interpreter = session.interpreter
         var removals: [String] = []
         var pushes:   [String] = []
@@ -283,6 +327,11 @@ public final class Watcher {
             }
             if !pushes.isEmpty {
                 interpreter.handleCommand(verb: "push", arguments: pushes)
+            }
+            // In the batch, as `build` pushes them before its first wait: a settle over a
+            // stale machine file would be built once more after it.
+            for read in outside {
+                interpreter.pushSourcesChangedOnDisk(read.sources, readBy: read.folder)
             }
             let refusedBefore = interpreter.batchesRefused
             interpreter.handleCommand(verb: "commit", arguments: [])
@@ -419,4 +468,28 @@ struct InterpreterHoldings: InputHoldings {
     func lockedFolders(below folder: Path) throws -> [Path] {
         try interpreter.inputLocks(below: folder.string).compactMap { LockedFolder.folder(lockedBy: Path($0)) }
     }
+
+    /// Whether `source` is, or lies in, a folder with a lock held beside it: one question
+    /// per folder on the way, where a listing of the locks below their common folder could
+    /// be a listing of the whole graph. None for a file at the base, a machine file beside
+    /// the project.
+    func liesInLockedFolder(_ source: ReadSource) throws -> Bool {
+        let path = Path(source.path)
+        var folder = source.kind == .folder ? path : Path(segments: Array(path.segments.dropLast()))
+        while !folder.isEmpty {
+            if try holds(LockedFolder.lockPath(of: folder)) {
+                return true
+            }
+            folder = Path(segments: Array(folder.segments.dropLast()))
+        }
+        return false
+    }
+}
+
+/// What a watched folder's formulas read outside the watched folders: what a mirror
+/// compares with the disk, beside the folders' own pushes (B-110).
+struct SourcesReadOutside {
+    /// The watched folder, as `build` names it: `.` for the base.
+    let folder: String
+    let sources: [ReadSource]
 }

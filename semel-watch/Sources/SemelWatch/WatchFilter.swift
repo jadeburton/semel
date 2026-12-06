@@ -22,7 +22,7 @@ public struct WatchFilter: Equatable {
     public static let defaultExportFolder = Path("semel-out")
 
     /// The watched paths, relative to the base: the folders named at launch — the empty
-    /// path is the base itself — and any file a formula's follow pushed from outside them.
+    /// path is the base itself — and any source outside them that their formulas read.
     public private(set) var roots: [Path]
 
     /// The `--only` patterns, as segments; `everything` when none was given.
@@ -54,9 +54,10 @@ public struct WatchFilter: Equatable {
         self.alwaysExcepted = alwaysExcepted
     }
 
-    /// Adds a path to what is watched: a source the follow of a formula's inputs pushed
-    /// from outside the watched folders, which a later change to must reach the graph as
-    /// the rest of the tree does — or the watcher and the push would disagree about it.
+    /// Adds a path to what is watched: a source outside the watched folders that a formula
+    /// in them reads — pushed by the follow of its inputs, or held by the graph at launch —
+    /// which a later change to must reach the graph as the rest of the tree does, or the
+    /// watcher and the push would disagree about it.
     public mutating func watch(_ path: Path) {
         guard !isWatched(path) else {
             return

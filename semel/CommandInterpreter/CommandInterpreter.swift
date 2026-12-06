@@ -450,6 +450,30 @@ public final class CommandInterpreter: CommandContext {
         return pushed.sorted()
     }
 
+    /// The pushed sources outside `folder` that its formulas read, as `build` asks for
+    /// them before its first wait: each one a wire leads from to a formula in the folder,
+    /// relative to `base`. None for the base itself, which has nothing outside it.
+    public func sourcesRead(outside folder: String) throws -> [ReadSource] {
+        guard folder != "." else {
+            return []
+        }
+        let (response, body) = try request(.sourcesRead(folder: folder))
+        guard case .sourcesRead = response, let body else {
+            return []
+        }
+        return try MessageCoder.decode([ReadSource].self, from: body)
+    }
+
+    /// `build`'s push of what changed beside the folder, on its own: of `sources`, those
+    /// the disk holds otherwise than the engine are pushed, each named first with the
+    /// formula in `folder` that reads it. A failure is reported and counted, as a
+    /// command's is.
+    public func pushSourcesChangedOnDisk(_ sources: [ReadSource], readBy folder: String) {
+        _ = handle {
+            try push(try FilePlugin.sourcesChangedOnDisk(sources, context: self), readBy: folder)
+        }
+    }
+
     /// Keeps `path`, relative to `base`, out of every later push, as `build` keeps its
     /// export folder out: a program that exports into the tree it pushes would otherwise
     /// push its own products back in.
@@ -923,15 +947,10 @@ public final class CommandInterpreter: CommandContext {
     /// under `base`, only what exists. A folder beside the project that nothing in this
     /// build reads is not looked at, whatever has changed in it.
     private func changedSources(readBy folder: String, compared: inout Set<String>?) throws -> [ReadSource] {
-        // The base itself has nothing outside it that `build` may push.
-        guard var alreadyCompared = compared, folder != "." else {
+        guard var alreadyCompared = compared else {
             return []
         }
-        let (response, body) = try request(.sourcesRead(folder: folder))
-        guard case .sourcesRead = response, let body else {
-            return []
-        }
-        let sources = try MessageCoder.decode([ReadSource].self, from: body).filter { alreadyCompared.insert($0.path).inserted }
+        let sources = try sourcesRead(outside: folder).filter { alreadyCompared.insert($0.path).inserted }
         compared = alreadyCompared
         return try FilePlugin.sourcesChangedOnDisk(sources, context: self)
     }
