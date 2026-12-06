@@ -20,6 +20,29 @@ require approval for every outside collaborator's workflow run before it starts,
 workflows pin the actions they use by commit SHA, which the repository requires, with
 Dependabot keeping the pins current.
 
+## The jobs in `swift.yml`
+
+| Job | What it runs |
+|---|---|
+| `packages (release build and small packages)` | The release build, then SemelNodeKit, SemelProtocol, SemelCache, SemelClang, SemelRust and SemelExamples |
+| `packages (Swift, Apple and Core)` | SemelSwift, SemelApple and SemelCore |
+| `root (fixtures and locked folders)` | `SemelEndToEndTests`' `FixtureTests` and `LockedFolderEndToEndTests` |
+| `root (the rest)` | Every other root package test |
+| `lint` | SwiftLint, strict |
+| `build-and-test` | Nothing of its own: it passes when the four test jobs passed |
+
+The test jobs run side by side, each on its own machine and from its own clean checkout.
+The slowest of them sets the time a run takes, so the halves are cut to take about as
+long as each other.
+
+- **Packages:** each package's step names the half it runs in. A step added without
+  one runs in both halves.
+- **Root:** the two halves split on one pattern, filtered in one and skipped in the
+  other, so a new test runs in exactly one of them.
+
+The `main` ruleset requires `build-and-test` and `lint`. `build-and-test` is a gate
+over the test jobs, so the ruleset need not change when the tests are divided again.
+
 ## What the runner needs
 
 - Xcode selected (`xcode-select -p`), with the iOS simulator runtime for that Xcode's SDK
