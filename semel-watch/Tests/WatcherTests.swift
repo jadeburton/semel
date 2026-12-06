@@ -225,10 +225,11 @@ final class WatcherTests: XCTestCase {
         try pushBeforeLaunch("app")
     }
 
-    private func writeLock() throws {
-        let root = try FolderContentRoot.root(ofFolderAt: try XCTUnwrap(base).appendingPathComponent("app/Dependencies/Pkg"))
+    /// The lock `prepare` writes beside `folder`, recording the folder as the disk holds it.
+    private func writeLock(of folder: String = "app/Dependencies/Pkg") throws {
+        let root = try FolderContentRoot.root(ofFolderAt: try XCTUnwrap(base).appendingPathComponent(folder))
         try write(DependencyLock(contentRoot: root, fold: FolderContentRoot.formatTag).text,
-                  at: "app/Dependencies/Pkg.semel-lock")
+                  at: DependencyLock.lockPath(forDependencyAt: folder))
     }
 
     private func heldText(_ path: String) throws -> String {
@@ -304,6 +305,118 @@ final class WatcherTests: XCTestCase {
         XCTAssertTrue(lines.contains("❌ semel-watch: the batch was not committed; nothing was built or exported from it."))
         XCTAssertEqual(try heldText("app/Dependencies/Pkg/Pkg.swift"), "public struct Pkg {}\n")
         XCTAssertEqual(try heldText("app/src/main.swift"), "print(2)\n")
+    }
+
+    // MARK: - Sources outside the watched folders (B-110)
+
+    /// A formula in `hello/` whose one product is the `a.` settings of a config beside the
+    /// folder, built once before the watcher starts: the build follows the config in, so
+    /// the graph holds it and nothing about it is missing.
+    private func buildAFormulaReadingAConfigBesideItsFolder() throws {
+        try write("a.one=1\n", at: "shared.config")
+        try write("""
+            product 'out.txt' = ConfigFilter(prefix: 'a', input: ['config': StaticFile(path: <../shared.config>).output]).output
+            """, at: "hello/hello.fmla")
+        let interpreter = CommandInterpreter(connection: InProcessConnection(handler: try XCTUnwrap(handler)),
+                                             baseDirectory: try XCTUnwrap(base).path)
+        var buildLines: [String] = []
+        interpreter.output = { buildLines.append($0) }
+        _ = try interpreter.connect()
+        interpreter.handleCommand(verb: "build", arguments: ["hello"])
+        XCTAssertEqual(try heldText("shared.config"), "a.one=1\n",
+                       "precondition: the build follows the config in\n\(buildLines.joined(separator: "\n"))")
+    }
+
+    /// A source beside the watched folder that its formula reads, changed while no watcher
+    /// ran, is pushed again in the initial batch — named with the formula that reads it, as
+    /// `build` names it — so the one settle at launch builds against what the disk holds.
+    func test_aSourceOutsideTheFoldersChangedBeforeLaunchIsPushedInTheInitialBatch() throws {
+        try buildAFormulaReadingAConfigBesideItsFolder()
+        try write("a.one=2\n", at: "shared.config")
+        let watcher = try makeWatcher(folders: ["hello"], events: [])
+
+        try watcher.run()
+
+        let transcript = lines.joined(separator: "\n")
+        XCTAssertEqual(try heldText("shared.config"), "a.one=2\n", transcript)
+        let reason = try XCTUnwrap(lines.firstIndex(of: "hello/hello.fmla reads ../shared.config, which has changed"),
+                                   transcript)
+        XCTAssertEqual(lines[reason + 1], "Push file: shared.config", transcript)
+        XCTAssertEqual(watcher.batchesIssued, 1)
+        XCTAssertEqual(lines.filter { $0 == "Settled." }.count, 1, transcript)
+        XCTAssertTrue(lines.contains { $0.hasPrefix("Watching hello, shared.config under ") }, transcript)
+    }
+
+    /// An unchanged source beside the folder is neither pushed nor named at launch.
+    func test_anUnchangedSourceOutsideTheFoldersIsNotPushedAtLaunch() throws {
+        try buildAFormulaReadingAConfigBesideItsFolder()
+        let watcher = try makeWatcher(folders: ["hello"], events: [])
+
+        try watcher.run()
+
+        let transcript = lines.joined(separator: "\n")
+        XCTAssertFalse(lines.contains { $0.hasPrefix("Push file: shared.config") || $0.contains("which has changed") },
+                       transcript)
+    }
+
+    /// A source beside the watched folder that the graph held before the watcher started is
+    /// watched from launch: a save of it is pushed as a save in the folder is.
+    func test_aSourceOutsideTheFoldersIsWatchedFromLaunch() throws {
+        try buildAFormulaReadingAConfigBesideItsFolder()
+        writeOnFirstWait = [("shared.config", "a.one=3\n")]
+        let watcher = try makeWatcher(folders: ["hello"], events: [ManualEvents.reporting("shared.config")])
+
+        try watcher.run()
+
+        let transcript = lines.joined(separator: "\n")
+        XCTAssertEqual(try heldText("shared.config"), "a.one=3\n", transcript)
+        XCTAssertEqual(watcher.batchesIssued, 2, transcript)
+        XCTAssertTrue(lines.contains("Push file: shared.config"), transcript)
+    }
+
+    /// `--no-initial` pushes nothing at launch, a source outside the folders among it, but
+    /// watches that source as it watches the folders.
+    func test_noInitialWatchesASourceOutsideTheFoldersWithoutPushingIt() throws {
+        try buildAFormulaReadingAConfigBesideItsFolder()
+        try write("a.one=2\n", at: "shared.config")
+        let watcher = try makeWatcher(folders: ["hello"], pushesInitially: false, events: [])
+
+        try watcher.run()
+
+        let transcript = lines.joined(separator: "\n")
+        XCTAssertEqual(try heldText("shared.config"), "a.one=1\n", transcript)
+        XCTAssertEqual(watcher.batchesIssued, 0, transcript)
+        XCTAssertTrue(lines.contains { $0.hasPrefix("Watching hello, shared.config under ") }, transcript)
+    }
+
+    /// A locked folder beside the watched one that its formula reads, edited by hand while
+    /// no watcher ran, is left alone as a locked folder in it would be: pushed without its
+    /// lock it would have the whole launch batch refused.
+    func test_aSourceOutsideTheFoldersInALockedFolderIsLeftAlone() throws {
+        try write("one\n", at: "shared/one.txt")
+        try write("""
+            product 'copy/' = FolderTreeBuilder(folder: ['shared': Folder(path: <../shared>).manifest]).files
+            """, at: "hello/hello.fmla")
+        let interpreter = CommandInterpreter(connection: InProcessConnection(handler: try XCTUnwrap(handler)),
+                                             baseDirectory: try XCTUnwrap(base).path)
+        interpreter.output = { _ in }
+        _ = try interpreter.connect()
+        interpreter.handleCommand(verb: "build", arguments: ["hello"])
+        try writeLock(of: "shared")
+        try pushBeforeLaunch("shared.semel-lock")
+        XCTAssertEqual(try heldText("shared/one.txt"), "one\n", "precondition: the build follows the folder in")
+        try write("one, edited\n", at: "shared/one.txt")
+        try write("product 'copy/' = FolderTreeBuilder(folder: ['shared': Folder(path: <../shared>).manifest]).files\n",
+                  at: "hello/hello.fmla")
+        let watcher = try makeWatcher(folders: ["hello"], events: [])
+
+        try watcher.run()
+
+        let transcript = lines.joined(separator: "\n")
+        XCTAssertEqual(watcher.batchesRefused, 0, transcript)
+        XCTAssertEqual(try heldText("shared/one.txt"), "one\n", transcript)
+        XCTAssertTrue(try heldText("hello/hello.fmla").hasSuffix("\n"), "the launch batch landed\n\(transcript)")
+        XCTAssertTrue(lines.contains { $0.hasPrefix("Watching hello under ") }, transcript)
     }
 
     // MARK: - Helpers

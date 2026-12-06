@@ -124,14 +124,46 @@ nothing else.
 - `CommandInterpreter.build`: after the push of the folder and before the first `wait`,
   and again in each round of the follow, for the sources not yet compared in this build.
   Each changed source gets its line and its own `push`.
-- `semel-watch` calls the follow without this: it mirrors its folders itself. What that
-  leaves is in the backlog under B-110.
+- `semel-watch` calls the follow without this: it mirrors its folders itself, and a
+  comparison in each round would compare what it has just mirrored.
 - `BuildRereadsOutsideSourcesTests`, nine builds over a live loop: a changed file and a
   changed or grown folder are pushed again and the product follows; an unchanged file is
   neither pushed nor named; a file nothing reads, a file another project reads and a
   folder containing the built one are left alone; `--no-follow` and a file gone from the
   disk change nothing. With the comparison switched off in `build`, the three tests that
   expect a push fail on the stale product and the other six pass.
+
+## `semel-watch` (2026-12-06)
+
+The watcher followed a source outside its folders in only when a settle reported it
+missing, and watched it from then. Started over a graph that already held one, it followed
+nothing, so it neither watched the source nor pushed it when it changed.
+
+Now, whenever it mirrors everything — at launch, and after a reconnection — it asks
+`sourcesRead` for each watched folder before it plans, one request a folder. In the
+mirror's batch, after the folders' pushes and before `commit`, it pushes the sources the
+disk holds otherwise, with `build`'s line, and it watches every source answered from then
+on. One batch, so one settle: a stale machine file is not built against first. The launch
+line names the sources beside the folders, since they are watched as the folders are.
+`--no-initial` asks and watches, and pushes nothing.
+
+- **Compared as `build` compares, not mirrored.** A source is added to the filter after
+  the plan: as a watched root in it, the mirror would push it changed or not, printing a
+  `[no change]` line for each, and remove it when the disk lacks it. At launch the watcher
+  removes nothing outside its folders, and a push only adds. After launch it is watched,
+  and a save or a removal of it is a batch like any other.
+- **Not what lies in a watched folder.** The mirror has just pushed it.
+- **Not what lies in a locked folder.** The watcher leaves a locked folder alone, as it
+  does one below its folders: a push of one changed without its lock would have the barrier
+  refuse the whole launch batch. Asked with one `inputHolds` per folder on the way to each
+  source, which is none for a machine file at the base.
+- Built on two entry points of `CommandInterpreter`, the ones `build` uses:
+  `sourcesRead(outside:)` and `pushSourcesChangedOnDisk(_:readBy:)`.
+- `WatcherTests`: a source changed before launch is pushed in the one launch batch and
+  named; an unchanged one is neither; a save of one after launch is pushed; `--no-initial`
+  watches without pushing; a changed source in a locked folder leaves the launch batch
+  committed. Without the change in the watcher, the first, third and fourth fail; without
+  the lock check, the fifth fails on the refused batch.
 
 ## What it leaves
 

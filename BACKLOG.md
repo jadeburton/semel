@@ -23,7 +23,7 @@ What a user sees at the prompt. Found by using `semel` on IceCubesApp and the C 
 (2026-09-23); the engine-side report these lean on is the settle-time artifact diff, which
 the `artifacts` event carries.
 
-**B-110** `open` — **Clone and build: `semel build` is one command — residuals.**
+**B-110** `done` — **Clone and build: `semel build` is one command — residuals.**
 Done 2026-09-26 (design and "As built":
 `docs/superpowers/specs/2026-09-26-semel-clone-and-build-design.md`): `semel` starts the
 engine it finds missing and `semel stop` ends it; `build` follows the formula's inputs
@@ -43,13 +43,12 @@ needs ../Helper` and pushes the package whole. Done 2026-12-06
 keeps current the pushed sources outside the folder that its formulas read — the server
 answers which (`sourcesRead`), the client compares them with the disk and pushes what
 differs, printing `hello/hello.fmla reads ../semel.machine.config, which has changed`.
-What remains:
-
-1. **`semel-watch` does not keep them current.** The watcher watches a source outside its
-   folders from the moment it follows it in. Started over a graph that already holds the
-   source, it follows nothing, so it neither watches the file nor pushes it when it
-   changes. Mechanical now: ask `sourcesRead` for each watched folder at launch and watch
-   what it answers.
+Done 2026-12-06 (same document, "`semel-watch`"): `semel-watch` keeps them current too —
+whenever it mirrors everything, at launch and after a reconnection, it asks `sourcesRead`
+for each watched folder, pushes in the mirror's batch what the disk holds otherwise with
+`build`'s line, and watches every source answered from then on; the launch line names
+them, `--no-initial` watches them and pushes nothing, and a source in a locked folder is
+left alone.
 
 **B-161** `done` — **A refused push of a large locked folder said only that a reply was too
 large, and `ls` then showed `(empty)`.** Reported 2026-10-12: about 20,000 files pushed, `ls`
