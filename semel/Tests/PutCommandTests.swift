@@ -186,4 +186,93 @@ final class PutCommandTests: XCTestCase {
         XCTAssertFalse(try holds("tree/Old"), "\(lines)")
         XCTAssertTrue(try holds("tree/App/main.swift"))
     }
+
+    // MARK: - The base
+
+    /// `put .` mirrors the whole base: a file gone from its top level is taken out too,
+    /// which a wildcard over what the disk holds could never name.
+    func test_aPutOfTheBaseTakesOutWhatItsTopLevelNoLongerHas() throws {
+        try write("README", "read me\n")
+        run("push README")
+        XCTAssertTrue(try holds("README"), "\(lines)")
+        try delete("README")
+        try delete("tree/Old")
+
+        run("put .")
+
+        XCTAssertTrue(lines.contains("Taking out 1 file and 1 folder the disk no longer has: README, tree/Old/"), "\(lines)")
+        XCTAssertFalse(try holds("README"))
+        XCTAssertFalse(try holds("tree/Old"))
+        XCTAssertTrue(try holds("tree/App/main.swift"))
+    }
+
+    // MARK: - What a push cannot send
+
+    /// A folder holding a build's export folder is not mirrored: the push leaves the export
+    /// folder out, so the put could not say what is there. Nothing is sent or taken out.
+    func test_aPutOfTheBaseHoldingTheExportFolderIsRefused() throws {
+        try write("\(CommandInterpreter.defaultExportFolder)/tree/App", "built\n")
+        try delete("tree/Old")
+        try write("tree/App/new.swift", "let new = 5\n")
+
+        run("put .")
+
+        XCTAssertTrue(lines.contains { $0.hasSuffix("put: . holds what a push cannot send: \(CommandInterpreter.defaultExportFolder)/ "
+                                                    + "(a build's export folder); nothing was put") }, "\(lines)")
+        XCTAssertTrue(try holds("tree/Old/gone.swift"))
+        XCTAssertFalse(try holds("tree/App/new.swift"))
+    }
+
+    /// An export folder a build was told to put inside the tree counts as the default one.
+    func test_aPutOfAFolderHoldingAnExportFolderInsideItIsRefused() throws {
+        interpreter.excludeFromPush("tree/Products")
+        try write("tree/Products/App", "built\n")
+        try delete("tree/Old")
+
+        run("put tree")
+
+        XCTAssertTrue(lines.contains { $0.hasSuffix("put: tree holds what a push cannot send: tree/Products/ (a build's export folder); "
+                                                    + "nothing was put") }, "\(lines)")
+        XCTAssertTrue(try holds("tree/Old/gone.swift"))
+    }
+
+    /// A named pipe and a link to nothing are left out of every push; a put names them all
+    /// and refuses.
+    func test_aPutOfAFolderHoldingAPipeAndABrokenLinkIsRefused() throws {
+        XCTAssertEqual(mkfifo(externalRoot.appendingPathComponent("tree/App/pipe").path, 0o644), 0)
+        try FileManager.default.createSymbolicLink(atPath: externalRoot.appendingPathComponent("tree/App/broken").path,
+                                                   withDestinationPath: "nowhere.swift")
+        try delete("tree/Old")
+
+        run("put tree")
+
+        XCTAssertTrue(lines.contains { $0.hasSuffix("put: tree holds what a push cannot send: tree/App/broken (a link to nothing), "
+                                                    + "tree/App/pipe (neither a file nor a folder); nothing was put") }, "\(lines)")
+        XCTAssertTrue(try holds("tree/Old/gone.swift"))
+    }
+
+    /// A folder the disk will not list would read as empty, and everything held below it
+    /// would be taken out.
+    func test_aPutOfAFolderHoldingOneThatCannotBeListedIsRefused() throws {
+        let unlisted = externalRoot.appendingPathComponent("tree/Old/Deeper").path
+        chmod(unlisted, 0o000)
+        defer { chmod(unlisted, 0o755) }
+
+        run("put tree")
+
+        XCTAssertTrue(lines.contains { $0.hasSuffix("put: tree holds what a push cannot send: tree/Old/Deeper/ (a folder that cannot be "
+                                                    + "listed); nothing was put") }, "\(lines)")
+        XCTAssertTrue(try holds("tree/Old/Deeper/also.swift"))
+    }
+
+    /// A push of the same folder goes on as it always has, leaving them out without comment.
+    func test_aPushOfAFolderHoldingWhatItCannotSendStillPushes() throws {
+        XCTAssertEqual(mkfifo(externalRoot.appendingPathComponent("tree/App/pipe").path, 0o644), 0)
+        try write("tree/App/new.swift", "let new = 5\n")
+
+        run("push tree")
+
+        XCTAssertTrue(try holds("tree/App/new.swift"), "\(lines)")
+        XCTAssertFalse(lines.contains { $0.contains("cannot send") }, "\(lines)")
+    }
 }

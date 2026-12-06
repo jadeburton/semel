@@ -87,7 +87,7 @@ final class FolderOnDiskTests: XCTestCase {
         let before = FolderOnDisk.read(Path("tree"), under: root.path).contentRoot
 
         try write("tree/semel-out/product", "built")
-        let excluding = FolderOnDisk.read(Path("tree"), under: root.path) { $0.string.hasPrefix("tree/semel-out") }
+        let excluding = FolderOnDisk.read(Path("tree"), under: root.path, excluding: { $0.string.hasPrefix("tree/semel-out") })
 
         XCTAssertEqual(excluding.contentRoot, before)
         XCTAssertFalse(excluding.entriesToPush.contains { $0.path.string.hasPrefix("tree/semel-out") })
@@ -148,9 +148,9 @@ final class FolderOnDiskTests: XCTestCase {
         }
         var reports: [[Int]] = []
 
-        let onDisk = FolderOnDisk.read(Path("tree"), under: root.path) { read, listed in
+        let onDisk = FolderOnDisk.read(Path("tree"), under: root.path, onFilesRead: { read, listed in
             reports.append([read, listed])
-        }
+        })
 
         XCTAssertEqual(onDisk.fileCount, total)
         XCTAssertEqual(reports, [[0, total],

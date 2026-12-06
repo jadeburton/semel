@@ -156,10 +156,15 @@ extension FolderOnDisk {
     /// once when the listing is done, every `filesReadBetweenReports` files after, and once
     /// at the end. It is called under a lock, one call at a time, from whichever thread read
     /// the file — what a client draws a count from while it waits.
+    ///
+    /// `onPassedOver` is told, once the listing is done and in path order, of each thing the
+    /// walk leaves out that is not dot-named (`PassedOverByPush`): what `put` refuses to
+    /// mirror.
     public static func read(_ relativePath: Path, under baseDirectory: String, symbolicLinkTarget: String? = nil,
                             hiddenFiles: [String: [String]] = [:],
                             excluding isExcluded: (Path) -> Bool = { _ in false },
-                            onFilesRead: ((_ read: Int, _ total: Int) -> Void)? = nil) -> FolderOnDisk {
+                            onFilesRead: ((_ read: Int, _ total: Int) -> Void)? = nil,
+                            onPassedOver: ((_ path: Path, _ reason: PassedOverByPush) -> Void)? = nil) -> FolderOnDisk {
         let lister = ExternalFileSystemLister(rootDirectoryPath: baseDirectory)
         let absolutePath = relativePath.isEmpty ? baseDirectory
                                                 : (baseDirectory as NSString).appendingPathComponent(relativePath.string)
@@ -175,8 +180,13 @@ extension FolderOnDisk {
         // is most of what a push of an unchanged tree costs the client, and the files are
         // independent of one another.
         var pending: [(entry: FileWildcardEntry, absolutePath: String)] = []
+        var passedOver: [(path: Path, reason: PassedOverByPush)] = []
         let listed = list(absolutePath: absolutePath, relativePath: relativePath, symbolicLinkTarget: symbolicLinkTarget,
-                          lister: lister, hiddenFiles: hiddenFiles, isExcluded: isExcluded, pending: &pending)
+                          lister: lister, hiddenFiles: hiddenFiles, isExcluded: isExcluded, pending: &pending,
+                          passedOver: &passedOver)
+        if let onPassedOver {
+            passedOver.sorted { $0.path.string < $1.path.string }.forEach { onPassedOver($0.path, $0.reason) }
+        }
         return fold(listed, files: FileOnDisk.readConcurrently(pending, onFilesRead: onFilesRead))
     }
 
@@ -219,9 +229,15 @@ extension FolderOnDisk {
 
     private static func list(absolutePath: String, relativePath: Path, symbolicLinkTarget: String?,
                              lister: ExternalFileSystemLister, hiddenFiles: [String: [String]], isExcluded: (Path) -> Bool,
-                             pending: inout [(entry: FileWildcardEntry, absolutePath: String)]) -> ListedFolder {
+                             pending: inout [(entry: FileWildcardEntry, absolutePath: String)],
+                             passedOver: inout [(path: Path, reason: PassedOverByPush)]) -> ListedFolder {
         var folder = ListedFolder(path: relativePath, symbolicLinkTarget: symbolicLinkTarget, children: [])
-        var entries = lister.allFiles(inDirectoryPath: absolutePath)
+        guard let listing = lister.listing(ofDirectoryAt: absolutePath) else {
+            passedOver.append((relativePath, .unlisted))
+            return folder
+        }
+        passedOver.append(contentsOf: listing.passedOver.map { (relativePath / $0.name, $0.reason) })
+        var entries = listing.entries
         var hiddenFiles = hiddenFiles
         let names = Set(entries.map(\.path.string))
         for entry in entries where entry.kind == .folder
@@ -239,6 +255,7 @@ extension FolderOnDisk {
             let name          = listed.path.string
             let childRelative = relativePath / name
             guard !isExcluded(childRelative) else {
+                passedOver.append((childRelative, .exportFolder))
                 continue
             }
             let childAbsolute = (absolutePath as NSString).appendingPathComponent(name)
@@ -251,7 +268,8 @@ extension FolderOnDisk {
             case .folder:
                 let subfolder = list(absolutePath: childAbsolute, relativePath: childRelative,
                                      symbolicLinkTarget: listed.symbolicLinkTarget, lister: lister,
-                                     hiddenFiles: hiddenFiles, isExcluded: isExcluded, pending: &pending)
+                                     hiddenFiles: hiddenFiles, isExcluded: isExcluded, pending: &pending,
+                                     passedOver: &passedOver)
                 folder.children.append(.folder(subfolder))
             }
         }
