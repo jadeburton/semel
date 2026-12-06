@@ -14,7 +14,17 @@ semel-watch /path/to/repo Packages --into ./out --except 'Packages/**/Tests/**'
 it.
 
 **At launch** it mirrors the folders once, in one batch: it removes with `rm` what `input:`
-holds below them and the disk no longer has, and pushes them.
+holds below them and the disk no longer has, and pushes them. It asks which sources outside
+the folders their formulas read, as `build` asks, and pushes in the same batch those the disk
+holds otherwise, with the line `build` prints:
+
+```
+hello/hello.fmla reads ../semel.machine.config, which has changed
+```
+
+It watches each of those sources from then on, and the launch line names them beside the
+folders. `--no-initial` watches them and pushes nothing. A source in a
+[locked folder](dependencies.md#locked-folders) is neither pushed nor watched.
 
 **From then on** it waits for two quiet seconds after each burst of saves — an editor's
 save, a `git checkout`, a generator's output. Then it runs one `begin`, a `push` of what
