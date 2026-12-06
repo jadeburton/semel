@@ -74,6 +74,7 @@ cd -i sources/
 | Command | Description |
 |---------|-------------|
 | `push <path> ...` | Push files or directories from disk into the input file system |
+| `put <path> ...` | Push, and in the same batch remove what the input file system holds there and the disk no longer has |
 | `rm <path> ...` (`remove`) | Remove files or directories from the input file system |
 | `cp [-i\|-o] <src> [dest]` (`copy`) | Copy a file out of the internal file system to disk |
 | `export <folder> --into <dir>` | Copy every product under `<folder>` of the output file system into `<dir>`, keeping the tree below it |
@@ -86,8 +87,25 @@ rm build/**
 ```
 
 **`push`.** Several paths are one push and one report. A push only adds: a file gone from
-disk stays in `input:` until `rm` removes it. Wrap the two in `begin` … `commit` to settle
-once.
+disk stays in `input:` until `rm` removes it, and the push names it (`Not on disk, kept`).
+
+**`put`** is that push and that `rm` in one batch, so the engine settles once. Below each
+folder it pushes, it removes what `input:` holds and the disk no longer has; a path it names
+outright that is gone from the disk is removed too. It says what it takes out before the
+push's own lines:
+
+```
+> put App
+Taking out 1 file and 1 folder the disk no longer has: App/Retired/, App/old.swift
+Push folder: App
+Push file: App/file1.swift
+Push file: App/file10.swift [no change]
+…
+```
+
+What it reaches is what `push` reaches: a pattern matching a folder puts that folder whole.
+A path still on the disk is never removed, a dot-named one the walk skips included. The name
+is HTTP's: a PUT replaces what is at a path, where a push adds to it.
 
 A push is a batch of its own, so one that changes a locked folder without its lock is
 refused whole. A path or pattern reaching into a locked folder, or naming its lock, pushes
