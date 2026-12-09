@@ -12,7 +12,7 @@ import XCTest
 final class PopulationQueueTests: XCTestCase {
 
     private func item(_ name: String, bytes: Int = 10) -> PopulationItem {
-        PopulationItem(key: CacheKey(hash: name), cost: 1, objects: [], content: Data(repeating: 0x2E, count: bytes))
+        PopulationItem(key: CacheKey(hash: name), nodeType: "SampleNode", cost: 1, objects: [], content: Data(repeating: 0x2E, count: bytes))
     }
 
     func test_itemsComeOutOldestFirst() {

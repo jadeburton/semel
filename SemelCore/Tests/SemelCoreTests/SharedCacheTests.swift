@@ -176,7 +176,7 @@ final class InProcessRemoteCache: RemoteCache {
         try objects.store(hash: hash, content: [UInt8](bytes))
     }
 
-    func putEntry(key: CacheKey, cost: Int, objects named: [DataObjectHash], content: Data) throws {
+    func putEntry(key: CacheKey, nodeType: String, cost: Int, objects named: [DataObjectHash], content: Data) throws {
         try enter(.putEntry)
         let held = named.map { CachedObject(hash: $0, bytes: objects.size(hash: $0) ?? 0) }
         try rows.save(hash: key.hash, nodeType: "", cost: cost, content: content, objects: held)

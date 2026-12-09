@@ -91,7 +91,7 @@ final class SemelCacheExecutableTests: CacheServerTestCase {
             let item = object(seed)
             let body = entryBytes(seed)
             XCTAssertEqual(try client.send(.cache(.putObject(hash: item.hash)), body: item.bytes).0, .cache(.stored))
-            XCTAssertEqual(try client.send(.cache(.putEntry(key: key(seed), cost: 5, objects: [item.hash], length: body.count)),
+            XCTAssertEqual(try client.send(.cache(.putEntry(key: key(seed), nodeType: "SampleNode", cost: 5, objects: [item.hash], length: body.count)),
                                            body: body).0, .cache(.stored))
         }
         _ = try client.send(.cache(.getEntry(key: key("kept"))), body: nil)

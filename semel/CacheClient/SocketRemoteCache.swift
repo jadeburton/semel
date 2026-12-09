@@ -145,8 +145,8 @@ public final class SocketRemoteCache: RemoteCache {
         }
     }
 
-    public func putEntry(key: CacheKey, cost: Int, objects: [DataObjectHash], content: Data) throws {
-        let (reply, _) = try request(.putEntry(key: key, cost: cost, objects: objects, length: content.count),
+    public func putEntry(key: CacheKey, nodeType: String, cost: Int, objects: [DataObjectHash], content: Data) throws {
+        let (reply, _) = try request(.putEntry(key: key, nodeType: nodeType, cost: cost, objects: objects, length: content.count),
                                      body: content, bytes: content.count)
         guard case .stored = reply else {
             throw Self.unexpected(reply, to: "putEntry")

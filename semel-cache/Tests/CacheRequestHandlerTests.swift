@@ -122,7 +122,7 @@ final class CacheRequestHandlerTests: CacheServerTestCase {
         let client = HandlerClient(store: store, writers: .all)
         client.hello(wantsWrite: true)
 
-        let (reply, _) = client.send(.putEntry(key: key("a"), cost: 1, objects: [], length: 99), body: entryBytes("a"))
+        let (reply, _) = client.send(.putEntry(key: key("a"), nodeType: "SampleNode", cost: 1, objects: [], length: 99), body: entryBytes("a"))
 
         XCTAssertEqual(reply, .cache(.refused(reason: .lengthMismatch(declared: 99, received: entryBytes("a").count))))
     }
@@ -171,6 +171,34 @@ final class CacheRequestHandlerTests: CacheServerTestCase {
         XCTAssertEqual(reply, .cache(.entry(cost: 40, objects: held(kept))))
         XCTAssertEqual(body, entryBytes("a"))
         XCTAssertEqual(client.send(.hasObjects(hashes: [kept.hash])).0, .cache(.missingObjects(hashes: [])))
+    }
+
+    /// The kind of node a client names for an entry is what the store's sizes, and so its
+    /// trims, say the entry is — before the store closes and after it opens again. A store
+    /// that dropped it could not tell a linker's output from a compile's.
+    func test_theNodeTypeAClientNamesIsKeptWithTheEntryAndSurvivesTheStoreClosing() throws {
+        let linked   = object("linked")
+        let compiled = object("compiled")
+        let expected = [key("compile").hash: "SwiftCompiler", key("link").hash: "SwiftLinker"]
+        do {
+            let store = try openStore()
+            let client = HandlerClient(store: store, writers: .all)
+            client.hello(wantsWrite: true)
+            _ = client.putObject(linked)
+            _ = client.putObject(compiled)
+            _ = client.putEntry(key("link"), nodeType: "SwiftLinker", cost: 900, objects: [linked.hash],
+                                bytes: entryBytes("link"))
+            _ = client.putEntry(key("compile"), nodeType: "SwiftCompiler", cost: 4_000, objects: [compiled.hash],
+                                bytes: entryBytes("compile"))
+            let kinds = Dictionary(uniqueKeysWithValues: try store.sizes().map { ($0.hash, $0.nodeType) })
+            XCTAssertEqual(kinds, expected)
+            store.close()
+        }
+
+        let reopened = try openStore()
+        defer { reopened.close() }
+        let kinds = Dictionary(uniqueKeysWithValues: try reopened.sizes().map { ($0.hash, $0.nodeType) })
+        XCTAssertEqual(kinds, expected)
     }
 
     /// An object put for an entry that never came holds nothing and nobody can reach it:

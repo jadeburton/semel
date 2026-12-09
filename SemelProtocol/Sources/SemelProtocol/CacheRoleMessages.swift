@@ -25,13 +25,15 @@ public enum CacheRequest: Codable, Equatable, Sendable {
     /// when an object it references is no longer here, since a hit the client cannot
     /// complete is no hit.
     case getEntry(key: CacheKey)
-    /// Files the entry in the body under `key`. `cost` is what the build took, in
+    /// Files the entry in the body under `key`. `nodeType` is the kind of node that built
+    /// it, which the server keeps beside the entry so its status and its trims can say what
+    /// the bytes are, without reading the body. `cost` is what the build took, in
     /// milliseconds (`CacheCost`), which eviction weighs; `objects` are every object the
     /// entry references, reached through the documents among them too, which must all be
     /// here already — the client puts them first. `length` is the body's length as the
     /// client meant it, the one check made on bytes the server does not read. Answered
     /// `stored` once the entry is in the server's index and its write-ahead log.
-    case putEntry(key: CacheKey, cost: Int, objects: [DataObjectHash], length: Int)
+    case putEntry(key: CacheKey, nodeType: String, cost: Int, objects: [DataObjectHash], length: Int)
     /// Which of `hashes` the server does not hold, in the order asked: what a client must
     /// fetch after a hit, or put before an entry.
     case hasObjects(hashes: [DataObjectHash])
