@@ -3,8 +3,10 @@ import PackageDescription
 
 // What a build cache is, independent of the engine that fills it: the entry, the material a
 // key is taken of and its hashing, the typed key, the entry's cost, the size accounting and
-// the order a trim evicts in, the `CacheStore` protocol a store implements, and the one
-// SQLite implementation of it over the cache's tables.
+// the order a trim evicts in, the `CacheStore` protocol a store implements, the one
+// SQLite implementation of it over the cache's tables, and the compressed form an entry's
+// content and a server's object files are kept in (`CompressedBytes`, over Apple's
+// `Compression`, which needs no package).
 //
 // It deliberately depends on no engine. The engine links it for its local cache and a cache
 // server links it for the shared one, so one definition of an entry serves both, a key an

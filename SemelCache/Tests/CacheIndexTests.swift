@@ -45,7 +45,8 @@ final class CacheIndexTests: XCTestCase {
         ])
 
         let rows = try store.indexRows()
-        XCTAssertEqual(rows.entries, [CacheIndexRows.Entry(hash: hex("b"), nodeType: "SwiftLinker", cost: 20, lastUse: 2, length: 14,
+        // 14 bytes too few to shrink, behind the 17 of the header: the length on disk.
+        XCTAssertEqual(rows.entries, [CacheIndexRows.Entry(hash: hex("b"), nodeType: "SwiftLinker", cost: 20, lastUse: 2, length: 31,
                                                                objects: ["0b"])])
         XCTAssertEqual(rows.account, CacheAccount(bytes: 50, settle: 2, lastUsingSettle: 1))
         XCTAssertEqual(try store.content(hash: hex("b")), Data("second, longer".utf8))

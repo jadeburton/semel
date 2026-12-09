@@ -31,7 +31,9 @@ public struct CacheIndexRows: Equatable {
         public let nodeType: String
         public let cost: Int
         public let lastUse: Int
-        /// The length of the stored content, which is not read.
+        /// What the entry's content takes in the index, compressed and with its header — not
+        /// the length a client is sent. Read off the column without reading the content,
+        /// and in the same terms as the limit's: what is on disk.
         public let length: Int
         public let objects: [DataObjectHash]
 
