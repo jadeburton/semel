@@ -9,8 +9,26 @@
 import Foundation
 import SemelNodeKit
 
+/// Why a trim ran: the bytes the entries hold passed the limit, or the disk under a cache
+/// server fell below the free space it was asked to keep.
+public enum CacheTrimReason: Equatable, Sendable, CustomStringConvertible {
+    case limit
+    /// The volume had `free` left, less than the `floor` the server keeps free.
+    case diskBelowFloor(free: ByteCount, floor: ByteCount)
+
+    public var description: String {
+        switch self {
+        case .limit:
+            return "the entries held more than the limit"
+        case .diskBelowFloor(let free, let floor):
+            return "the disk had \(free) free, below the \(floor) to keep free"
+        }
+    }
+}
+
 /// What one trim did: the entries it evicted, each with the bytes its eviction gave back,
-/// and the total before and after against the limit.
+/// and the total before and after against the limit — the level the trim was held to, which
+/// for a disk trim is lower than the limit the store was configured with.
 public struct CacheTrim: Equatable {
     public struct Eviction: Equatable {
         public let entry: CacheEntrySize
@@ -29,12 +47,15 @@ public struct CacheTrim: Equatable {
     public let bytesBefore: ByteCount
     public let bytesAfter: ByteCount
     public let limit: ByteCount
+    public let reason: CacheTrimReason
 
-    public init(evictions: [Eviction], bytesBefore: ByteCount, bytesAfter: ByteCount, limit: ByteCount) {
+    public init(evictions: [Eviction], bytesBefore: ByteCount, bytesAfter: ByteCount, limit: ByteCount,
+                reason: CacheTrimReason) {
         self.evictions   = evictions
         self.bytesBefore = bytesBefore
         self.bytesAfter  = bytesAfter
         self.limit       = limit
+        self.reason      = reason
     }
 
     public var freed: ByteCount {
@@ -118,6 +139,12 @@ extension CacheStore {
     /// weighs nothing; the next pass weighs what is left again, since an eviction that gave
     /// back nothing left another entry the last holder of what the two shared.
     public func trim(toLimit limit: ByteCount) throws -> CacheTrim {
+        try trim(toLimit: limit, reason: .limit)
+    }
+
+    /// As `trim(toLimit:)`, saying why: the level is the same however it was reached. An
+    /// overload and not a default argument, so the reason is read where it is declared.
+    public func trim(toLimit limit: ByteCount, reason: CacheTrimReason) throws -> CacheTrim {
         let before = try account().bytes
         var current = before
         var evictions: [CacheTrim.Eviction] = []
@@ -139,6 +166,6 @@ extension CacheStore {
             }
         }
         return CacheTrim(evictions: evictions, bytesBefore: ByteCount(bytes: before),
-                         bytesAfter: ByteCount(bytes: current), limit: limit)
+                         bytesAfter: ByteCount(bytes: current), limit: limit, reason: reason)
     }
 }

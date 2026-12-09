@@ -59,6 +59,14 @@ public final class CacheServerStore {
     /// The bytes the entries may hold, each object once.
     public let limit: ByteCount
 
+    /// The free space the volume must keep, and how the store reads it.
+    public let floor: FreeSpaceFloor
+
+    /// The last trim, and why it ran. Kept for tests and the log.
+    public var lastTrim: CacheTrim? {
+        indexLock.withLock { latestTrim }
+    }
+
     /// How many entry requests — `getEntry` and `putEntry` — make one use of the cache, the
     /// unit eviction counts in. B-148's order keeps what the last use touched over what it
     /// did not; an engine closes a use per settle, and a server, which has no settles, closes
@@ -90,6 +98,11 @@ public final class CacheServerStore {
     private var holders: [DataObjectHash: Int] = [:]
     /// The bytes of the objects any entry holds, each once: what the limit is held to.
     private var heldBytes = 0
+    /// The volume's free space as last read, and when: used until the floor's interval has
+    /// passed, so a put does not ask the file system. Nil bytes is a volume that could not
+    /// be read, which is not a floor to trim to.
+    private var freeReading: (at: TimeInterval, bytes: Int?)?
+    private var latestTrim: CacheTrim?
     private var settle = 1
     private var lastUsingSettle = 0
     private var entryRequestsThisUse = 0
@@ -122,12 +135,14 @@ public final class CacheServerStore {
     /// entry whose objects are not all in the store is dropped, and an object no entry holds
     /// — one put for an entry that never came — is removed. Done here, before any client
     /// can be in the middle of putting one.
-    public init(database: CacheIndexDatabase, objectStore: DataObjectStore, limit: ByteCount, requestsPerUse: Int) throws {
+    public init(database: CacheIndexDatabase, objectStore: DataObjectStore, limit: ByteCount, floor: FreeSpaceFloor,
+                requestsPerUse: Int) throws {
         let rows = SQLiteCacheStore(database: database)
         self.database       = database
         self.rows           = rows
         self.objectStore    = objectStore
         self.limit          = limit
+        self.floor          = floor
         self.requestsPerUse = max(1, requestsPerUse)
         self.writer         = IndexWriter(rows: rows, database: database)
 
@@ -261,11 +276,68 @@ public final class CacheServerStore {
             }
             let held = named.compactMap { hash in objectBytes[hash].map { CachedObject(hash: hash, bytes: $0) } }
             let write = try record(hash: key.hash, nodeType: nodeType, cost: cost, content: body, objects: held)
-            if heldBytes > limit.bytes {
-                _ = try trim(toLimit: ByteCount(bytes: limit.bytes - limit.bytes / 10))
-            }
+            try trimIfOverTarget(rereadingDisk: false)
             return CacheAnswer(.stored, awaitedWrite: write)
         }
+    }
+
+    // MARK: - Trimming
+
+    /// Trims the store to its limit and its floor, as a put does, but reading the disk afresh:
+    /// what a server does once when it starts, so a disk that filled while it was stopped
+    /// is answered before the first client is.
+    public func enforceLimits() throws {
+        try indexLock.withLock {
+            try trimIfOverTarget(rereadingDisk: true)
+        }
+    }
+
+    /// The most the entries may hold, and why that and not more: the limit, or what the disk
+    /// leaves. Holding `heldBytes` while `free` is free, the volume would have `keepFree`
+    /// free with `heldBytes + free - keepFree` held, since the server's object files are its
+    /// own copies and giving them back gives the disk the same bytes.
+    private func target(rereadingDisk: Bool) -> (bytes: Int, reason: CacheTrimReason) {
+        guard let free = freeBytes(rereadingDisk: rereadingDisk) else {
+            return (limit.bytes, .limit)
+        }
+        let diskBytes = max(0, heldBytes + free - floor.keepFree.bytes)
+        guard diskBytes < limit.bytes else {
+            return (limit.bytes, .limit)
+        }
+        return (diskBytes, .diskBelowFloor(free: ByteCount(bytes: free), floor: floor.keepFree))
+    }
+
+    /// The volume's free space: the reading in hand while it is younger than the floor's
+    /// interval, a new one after.
+    private func freeBytes(rereadingDisk: Bool) -> Int? {
+        let current = floor.now()
+        if !rereadingDisk, let reading = freeReading, current - reading.at < floor.readingInterval {
+            return reading.bytes
+        }
+        let bytes = floor.volume.freeBytes()
+        freeReading = (current, bytes)
+        return bytes
+    }
+
+    /// Trims when the entries hold more than the target, down to nine tenths of it so the
+    /// next put does not trim again. Under `indexLock`.
+    private func trimIfOverTarget(rereadingDisk: Bool) throws {
+        let current = target(rereadingDisk: rereadingDisk)
+        guard heldBytes > current.bytes else {
+            return
+        }
+        let performed = try trim(toLimit: ByteCount(bytes: current.bytes - current.bytes / 10), reason: current.reason)
+        latestTrim = performed
+        // The files of what was evicted are removed behind the trim, so the volume has not
+        // yet been seen to gain what it will: the reading is moved by the bytes given back
+        // and the next one, an interval on, replaces it.
+        if let reading = freeReading, let bytes = reading.bytes {
+            freeReading = (reading.at, bytes + performed.freed.bytes)
+        }
+        let count = performed.evictions.count
+        let line = "semel-cache: trimmed \(count) entr\(count == 1 ? "y" : "ies") (\(performed.freed)): \(performed.reason); "
+                 + "the entries hold \(performed.bytesAfter)\n"
+        FileHandle.standardError.write(Data(line.utf8))
     }
 
     // MARK: - Objects

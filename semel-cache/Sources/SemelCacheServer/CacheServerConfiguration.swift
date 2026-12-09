@@ -2,7 +2,8 @@
 // SemelCacheServer
 //
 // A cache server's settings, kept across launches in `semel.cache.config` in its home:
-// where it listens, how large its store may grow, and who may write. `semel-cache serve`
+// where it listens, how large its store may grow, how much of its disk it leaves free, and
+// who may write. `semel-cache serve`
 // writes the arguments it was given into the file and then reads the file, so a server
 // started again with `--home` alone starts as it last did.
 //
@@ -28,17 +29,24 @@ public struct CacheServerConfiguration: Equatable {
 
     public var listen: CacheAddress?
     public var limit: ByteCount?
+    public var keepFree: ByteCount?
     public var writers: CacheWriters?
 
-    public init(listen: CacheAddress? = nil, limit: ByteCount? = nil, writers: CacheWriters? = nil) {
-        self.listen  = listen
-        self.limit   = limit
-        self.writers = writers
+    public init(listen: CacheAddress? = nil, limit: ByteCount? = nil, keepFree: ByteCount? = nil, writers: CacheWriters? = nil) {
+        self.listen   = listen
+        self.limit    = limit
+        self.keepFree = keepFree
+        self.writers  = writers
     }
 
     /// The limit of a store whose file sets none: the engine's default, so a cache server
     /// started without one holds what one developer's home would.
     public static let defaultLimit = ByteCount.gibibytes(10)
+
+    /// The free space a server keeps on its home's volume when its file sets none: enough
+    /// that a disk filling with other things does not stop the machine before the cache
+    /// has given back what it can.
+    public static let defaultKeepFree = ByteCount.gibibytes(10)
 
     /// Read-only unless said otherwise: anyone who can write to a shared cache can poison
     /// every reader of it.
@@ -49,6 +57,7 @@ public struct CacheServerConfiguration: Equatable {
     public func overridden(by other: CacheServerConfiguration) -> CacheServerConfiguration {
         CacheServerConfiguration(listen: other.listen ?? listen,
                                  limit: other.limit ?? limit,
+                                 keepFree: other.keepFree ?? keepFree,
                                  writers: other.writers ?? writers)
     }
 
@@ -57,6 +66,7 @@ public struct CacheServerConfiguration: Equatable {
     enum Key: String, CaseIterable {
         case listen
         case limit
+        case keepFree = "keep-free"
         case writers
     }
 
@@ -74,6 +84,9 @@ public struct CacheServerConfiguration: Equatable {
         }
         if let limit {
             lines.append("\(Key.limit.rawValue)    \(limit.exactText)")
+        }
+        if let keepFree {
+            lines.append("\(Key.keepFree.rawValue) \(keepFree.exactText)")
         }
         if let writers {
             lines.append("\(Key.writers.rawValue)  \(writers.rawValue)")
@@ -113,9 +126,14 @@ public struct CacheServerConfiguration: Equatable {
                 configuration.listen = address
             case .limit:
                 guard let limit = ByteCount(parsing: value) else {
-                    throw CacheServerConfigurationError.notASize(value, line: line)
+                    throw CacheServerConfigurationError.notASize(value, setting: keyText, line: line)
                 }
                 configuration.limit = limit
+            case .keepFree:
+                guard let keepFree = ByteCount(parsing: value) else {
+                    throw CacheServerConfigurationError.notASize(value, setting: keyText, line: line)
+                }
+                configuration.keepFree = keepFree
             case .writers:
                 guard let writers = CacheWriters(rawValue: value) else {
                     throw CacheServerConfigurationError.notWriters(value, line: line)
@@ -163,7 +181,7 @@ public enum CacheServerConfigurationError: Error, Equatable, CustomStringConvert
     case repeatedKey(String, line: Int)
     case emptyValue(String, line: Int)
     case notAnAddress(String, line: Int)
-    case notASize(String, line: Int)
+    case notASize(String, setting: String, line: Int)
     case notWriters(String, line: Int)
     case unreadable(String, reason: String)
     case unwritable(String, reason: String)
@@ -181,8 +199,8 @@ public enum CacheServerConfigurationError: Error, Equatable, CustomStringConvert
             return "line \(line): '\(key)' has no value"
         case .notAnAddress(let value, let line):
             return "line \(line): '\(value)' is not a host and port for 'listen'; give one as 127.0.0.1:7070"
-        case .notASize(let value, let line):
-            return "line \(line): '\(value)' is not a size for 'limit'; give bytes, or a number with K, M or G after it"
+        case .notASize(let value, let setting, let line):
+            return "line \(line): '\(value)' is not a size for '\(setting)'; give bytes, or a number with K, M or G after it"
         case .notWriters(let value, let line):
             return "line \(line): '\(value)' is not who may write; 'writers' is all or none"
         case .unreadable(let path, let reason):
