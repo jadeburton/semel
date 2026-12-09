@@ -103,8 +103,8 @@ final class CacheRoleMessageTests: XCTestCase {
     }
 
     func test_roundTripsEveryCacheResponse() throws {
-        let status = CacheServerStatus(entries: 3, bytes: ByteCount(bytes: 4_096), limit: ByteCount.gibibytes(10),
-                                       hits: 7, misses: 2)
+        let status = CacheServerStatus(entries: 3, bytes: ByteCount(bytes: 4_096), objectBytes: ByteCount(bytes: 16_384),
+                                       limit: ByteCount.gibibytes(10), hits: 7, misses: 2)
         let responses: [CacheResponse] = [
             .entry(cost: 900, objects: [CachedObject(hash: "0a", bytes: 1)]),
             .miss,

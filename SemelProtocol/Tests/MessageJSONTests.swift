@@ -49,9 +49,9 @@ final class MessageJSONTests: XCTestCase {
 
     /// Pinned so that a change to the message set is a change to this number too: the
     /// version is what lets a mismatched pair say so instead of misreading each other.
-    func test_currentProtocolVersionIsThirtySeven() {
-        XCTAssertEqual(ProtocolVersion.current, 37)
-        XCTAssertEqual(Hello(role: .daemon).protocolVersion, 37,
+    func test_currentProtocolVersionIsThirtyEight() {
+        XCTAssertEqual(ProtocolVersion.current, 38)
+        XCTAssertEqual(Hello(role: .daemon).protocolVersion, 38,
                        "a hello sent with no version named speaks the current one")
     }
 

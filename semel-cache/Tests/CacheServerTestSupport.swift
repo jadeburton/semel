@@ -45,7 +45,7 @@ class CacheServerTestCase: XCTestCase {
     func makeStore(limit: ByteCount = ByteCount.gibibytes(1), floor: FreeSpaceFloor? = nil,
                    requestsPerUse: Int = 1_000) throws -> CacheServerStore {
         try CacheServerStore(database: CacheIndexDatabase(),
-                             objectStore: DataObjectStore(storeRoot: home.objectsFolder),
+                             objectStore: CacheObjectStore(storeRoot: home.objectsFolder),
                              limit: limit,
                              floor: floor ?? roomyFloor(),
                              requestsPerUse: requestsPerUse)
@@ -54,7 +54,7 @@ class CacheServerTestCase: XCTestCase {
     /// A store over an index on disk in the test's home: one that survives being closed.
     func openStore(limit: ByteCount = ByteCount.gibibytes(1), requestsPerUse: Int = 1_000) throws -> CacheServerStore {
         try CacheServerStore(database: CacheIndexDatabase(filePath: home.indexFile.path),
-                             objectStore: DataObjectStore(storeRoot: home.objectsFolder),
+                             objectStore: CacheObjectStore(storeRoot: home.objectsFolder),
                              limit: limit,
                              floor: roomyFloor(),
                              requestsPerUse: requestsPerUse)
@@ -68,6 +68,15 @@ class CacheServerTestCase: XCTestCase {
         }
         let trimmed = Data(bytes.prefix(count))
         return (Sha256.hash(trimmed), trimmed)
+    }
+
+    /// `count` random bytes and their hash: an object no codec makes smaller, which the
+    /// server keeps as it came. `object(_:count:)` is mostly dots, and compresses to a few
+    /// bytes.
+    func incompressibleObject(count: Int) -> (hash: DataObjectHash, bytes: Data) {
+        var generator = SystemRandomNumberGenerator()
+        let bytes = Data((0..<count).map { _ in UInt8.random(in: 0...255, using: &generator) })
+        return (Sha256.hash(bytes), bytes)
     }
 
     /// The objects an entry holds as the server answers them: by hash, each once, with its
@@ -109,10 +118,12 @@ final class FakeVolumeSpace: VolumeSpace {
 /// One connection's worth of a handler, sending as a client would.
 final class HandlerClient {
     let handler: CacheRequestHandler
+    let store:   CacheServerStore
     let session = CacheSession()
 
     init(store: CacheServerStore, writers: CacheWriters) {
-        handler = CacheRequestHandler(store: store, writers: writers)
+        handler    = CacheRequestHandler(store: store, writers: writers)
+        self.store = store
     }
 
     @discardableResult

@@ -99,7 +99,9 @@ public enum ProtocolVersion {
     /// that its formulas read, which a build of the folder compares with the disk (B-110).
     /// Version 37 gives `putEntry` the `nodeType` of the node that built the entry, which a
     /// cache server keeps beside the entry so its sizes and trims can say what it holds.
-    public static let current = 37
+    /// Version 38 gives a cache server's `status` its `objectBytes`: the objects' own bytes
+    /// beside what the server, which now compresses them, keeps on disk.
+    public static let current = 38
 }
 
 public struct Hello: Codable, Equatable, Sendable {

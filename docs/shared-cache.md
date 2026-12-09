@@ -22,8 +22,13 @@ every start, so `serve --home <folder>` alone starts the server as it last ran.
 
 - **Who writes.** Every client reads. A client that asks to write may only under
   `--writers all`; the default is `none`.
+- **Objects on disk.** The server keeps each object compressed with LZFSE, and as it came
+  when that does not make it smaller. Linked executables and compiler outputs take a
+  quarter of their size or less. A client sends and receives the objects' own bytes;
+  answering a fetch of a 100 MB executable takes about a fifth of a second more.
 - **The limit.** Past `--limit` the server evicts as the engine's own cache does: what the
-  last requests used is kept, then the cheapest build per byte goes first.
+  last requests used is kept, then the cheapest build per byte goes first. The limit counts
+  what the objects take on disk.
 - **The free-space floor.** `--keep-free <size>` (default 10G) is the free space the server
   keeps on the volume holding its home. When the volume has less, the server evicts in the
   same order until the entries hold what the disk allows: what they hold now, plus the free
@@ -32,8 +37,9 @@ every start, so `serve --home <folder>` alone starts the server as it last ran.
   blocks with build folders through APFS clones and trimming it frees little. The disk is
   read at most every few seconds, on a put, and once at start. Each trim is logged with its
   reason, the limit or the disk.
-- **`status`** prints the entries and bytes against the limit, the volume's free space
-  against the floor, and the hits and misses since the server started.
+- **`status`** prints the entries, the bytes on disk against the limit and the same objects'
+  bytes before compression, the volume's free space against the floor, and the hits and
+  misses since the server started.
 - **`purge`** removes a poisoned entry by its key, or everything, through the running server
   when there is one.
 

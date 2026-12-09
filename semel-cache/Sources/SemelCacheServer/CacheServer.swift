@@ -57,7 +57,7 @@ public final class CacheServer {
 
         let database = try CacheIndexDatabase(filePath: home.indexFile.path)
         let store = try CacheServerStore(database: database,
-                                         objectStore: DataObjectStore(storeRoot: home.objectsFolder),
+                                         objectStore: CacheObjectStore(storeRoot: home.objectsFolder),
                                          limit: configuration.limit ?? CacheServerConfiguration.defaultLimit,
                                          floor: FreeSpaceFloor(keepFree: configuration.keepFree ?? CacheServerConfiguration.defaultKeepFree,
                                                                home: home.folder),

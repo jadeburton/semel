@@ -99,7 +99,7 @@ final class CacheRequestHandlerTests: CacheServerTestCase {
         XCTAssertEqual(body, entryBytes("a"), "the bytes come back as they were put, unread")
         XCTAssertEqual(store.status().hits, 1)
         XCTAssertEqual(store.status().entries, 1)
-        XCTAssertEqual(store.status().bytes, ByteCount(bytes: first.bytes.count + second.bytes.count))
+        XCTAssertEqual(store.status().objectBytes, ByteCount(bytes: first.bytes.count + second.bytes.count))
     }
 
     func test_anEntryReferencingObjectsTheServerLacksIsRefusedNamingThem() throws {
@@ -305,16 +305,18 @@ final class CacheRequestHandlerTests: CacheServerTestCase {
     /// B-148's order, with uses counted in requests: an entry used in the last use is kept
     /// over every one that was not, and among the rest the cheapest build per byte goes
     /// first. The store trims to nine tenths of its limit, so one put over it does not leave
-    /// the next one over it too.
+    /// the next one over it too. The objects are random bytes, which the store cannot
+    /// compress, so each weighs its length until its file is written and its length and a
+    /// header after; at 280 bytes, evicting one takes four under nine tenths either way.
     func test_atTheLimitTheCheapestBuildPerByteGoesFirstAndARecentUseIsKept() throws {
         let store = try makeStore(limit: ByteCount(bytes: 1_000), requestsPerUse: 3)
         defer { store.close() }
         let client = HandlerClient(store: store, writers: .all)
         client.hello(wantsWrite: true)
-        let cheap     = object("cheap", count: 300)
-        let costly    = object("costly", count: 300)
-        let recent    = object("recent", count: 300)
-        let newcomer  = object("newcomer", count: 300)
+        let cheap     = incompressibleObject(count: 280)
+        let costly    = incompressibleObject(count: 280)
+        let recent    = incompressibleObject(count: 280)
+        let newcomer  = incompressibleObject(count: 280)
         for item in [cheap, costly, recent, newcomer] {
             _ = client.putObject(item)
         }
@@ -339,8 +341,11 @@ final class CacheRequestHandlerTests: CacheServerTestCase {
         XCTAssertLessThanOrEqual(store.status().bytes.bytes, 1_000)
     }
 
-    /// The index in memory and the rows behind it keep one account: the sizes and the total
-    /// eviction reads from memory are the ones the rows give once written.
+    /// The index in memory and the rows behind it keep one account: the entries, their uses
+    /// and the objects' own lengths eviction reads from memory are the ones the rows give
+    /// once written. The bytes eviction weighs differ by design — memory counts what each
+    /// file takes on disk, the rows each object's own length — so the rows' total is the
+    /// status's `objectBytes`.
     func test_theIndexInMemoryAccountsAsTheRowsDo() throws {
         let store = try openStore()
         let client = HandlerClient(store: store, writers: .all)
@@ -357,16 +362,24 @@ final class CacheRequestHandlerTests: CacheServerTestCase {
         _ = client.putEntry(key("c"), cost: 31, objects: [shared.hash], bytes: entryBytes("c2"))
         _ = client.send(.getEntry(key: key("b")))
         _ = client.send(.purge(key: key("a")))
-        let inMemory = (sizes: try store.sizes(), account: try store.account())
+        let inMemory = (sizes: try store.sizes(), account: try store.account(), objectBytes: store.status().objectBytes)
         store.close()
 
         let database = try CacheIndexDatabase(filePath: home.indexFile.path)
         let rows = SQLiteCacheStore(database: database)
         try withExtendedLifetime(database) {
-            XCTAssertEqual(try rows.sizes(), inMemory.sizes)
-            XCTAssertEqual(try rows.account(), inMemory.account)
-            XCTAssertEqual(try rows.bytesByObjectRows(), inMemory.account.bytes)
+            XCTAssertEqual(try rows.sizes().map(withoutBytes), inMemory.sizes.map(withoutBytes))
+            let account = try rows.account()
+            XCTAssertEqual(account.settle, inMemory.account.settle)
+            XCTAssertEqual(account.lastUsingSettle, inMemory.account.lastUsingSettle)
+            XCTAssertEqual(account.bytes, inMemory.objectBytes.bytes)
+            XCTAssertEqual(try rows.bytesByObjectRows(), inMemory.objectBytes.bytes)
         }
+    }
+
+    private func withoutBytes(_ size: CacheEntrySize) -> CacheEntrySize {
+        CacheEntrySize(hash: size.hash, nodeType: size.nodeType, cost: size.cost, lastUse: size.lastUse,
+                       bytes: 0, sharedBytes: 0, heldByNode: size.heldByNode)
     }
 
     // MARK: - Purge
