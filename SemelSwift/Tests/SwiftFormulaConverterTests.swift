@@ -2389,6 +2389,30 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
         XCTAssertTrue(product.contains("'App': compilerApp().objects"), "the Swift objects still link, got:\n\(product)")
     }
 
+    /// An executable naming another, written in C — `semelserv` and `semel-confine` — as
+    /// SwiftPM builds it: the dependency is built as its own executable and linked into
+    /// nothing else, since its `main` would be the dependent's second.
+    func test_anExecutableDependencyIsBuiltAsItsOwnProductAndLinkedIntoNoOther() throws {
+        let json = """
+            {
+              "name": "App",
+              "dependencies": [],
+              "products": [{"name": "App", "targets": ["App"], "type": {"executable": null}}],
+              "targets": [
+                {"name": "App",     "type": "executable", "path": "Sources/App", "dependencies": [{"byName": ["Confine", null]}]},
+                {"name": "Confine", "type": "executable", "path": "confine",     "dependencies": []}
+              ]
+            }
+            """
+        let result = try formula(json: json, folderContents: ["input:/pkg/confine": [file("main.c")]])
+
+        let app = try productBlock("App", in: result)
+        XCTAssertTrue(app.contains("'App': compilerApp().objects"), "got:\n\(app)")
+        XCTAssertFalse(app.contains("input:/pkg/confine"), "the dependency's main is not linked, got:\n\(app)")
+        let confine = try productBlock("Confine", in: result)
+        XCTAssertTrue(confine.contains("{f: 'input:/pkg/confine/**/*.c'} \"%%f%%.o\": ClangCompiler("), "got:\n\(confine)")
+    }
+
     /// `prepare` writes a config block for each namespace the converter declares and no
     /// other, so the declaration has to cover every prefix the formula selects — for a
     /// package with C targets, and for this repository's own root. The package reader's

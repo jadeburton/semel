@@ -197,7 +197,9 @@ struct SwiftFormulaConverter: Node {
     /// 39: with `tests: 'true'` in a debug build, the package's targets the tests reach are
     /// compiled once, testing enabled and their call graphs asked for, for the products and
     /// the tests alike; a release build still compiles them again for the tests.
-    public static let implementationVersion = 39
+    /// 40: an executable target a dependency names is linked into a test bundle only, never
+    /// into another product.
+    public static let implementationVersion = 40
 
     /// The config namespaces a formula this converter emits selects from. `prepare`
     /// writes a block for each of these and no other, because a block nothing reads is
@@ -1617,6 +1619,10 @@ struct SwiftFormulaConverter: Node {
         /// the compiler of every target that reaches it rather than linked into any (B-80).
         var isMacro: Bool { type == "macro" }
 
+        /// An `.executableTarget`: its own `main`, linked into its product and, as a
+        /// dependency, into a test bundle only (`dependencyTargets(named:from:lookupAll:)`).
+        var isExecutable: Bool { type == "executable" }
+
         /// A `.binaryTarget`: an artifact built elsewhere, with nothing here to compile and
         /// no source folder to ask for — a remote one has no folder in the package at all.
         var isBinary: Bool { type == "binary" }
@@ -2746,6 +2752,25 @@ struct SwiftFormulaConverter: Node {
         return result
     }
 
+    /// The targets a dependency of a walk from `root` reaches, as every walk below follows
+    /// them: what `lookupAll` resolves `name` to, less any executable target. A target
+    /// names an executable product to have it built beside its own — `semelserv` names
+    /// `semel-confine` — and SwiftPM links it into none: linked, its `main` would be the
+    /// dependent's second. A test bundle has no `main` of its own, and SwiftPM links the
+    /// executables its tests import into it, so a walk from a test target keeps them.
+    ///
+    /// TODO: an executable named this way is not built beside its dependent either; a
+    /// build that needs it there, as `semelserv` does `semel-confine`, builds it as a
+    /// product of its own.
+    private func dependencyTargets(named name: String, from root: SPMTarget,
+                                   lookupAll: (String) -> [SPMTarget]) -> [SPMTarget] {
+        let targets = lookupAll(name)
+        guard !root.isTest else {
+            return targets
+        }
+        return targets.filter { !$0.isExecutable }
+    }
+
     // Returns all targets reachable from `root` in dependency-first topological
     // order (leaves first, root last). `lookupAll` resolves a dependency name to
     // every target it covers (one for a named target, several for a product).
@@ -2778,7 +2803,7 @@ struct SwiftFormulaConverter: Node {
 
             for dep in target.dependencies {
                 if let depName = dep.targetName {
-                    for depTarget in lookupAll(depName) {
+                    for depTarget in dependencyTargets(named: depName, from: root, lookupAll: lookupAll) {
                         visit(depTarget)
                     }
                 }
@@ -2811,7 +2836,7 @@ struct SwiftFormulaConverter: Node {
                     continue
                 }
 
-                for depTarget in lookupAll(depName) where !depTarget.isMacro {
+                for depTarget in dependencyTargets(named: depName, from: root, lookupAll: lookupAll) where !depTarget.isMacro {
                     guard depTarget.isSystemLibrary else {
                         visit(depTarget)
                         continue
@@ -2841,7 +2866,7 @@ struct SwiftFormulaConverter: Node {
                 ordered.append(target)
             }
             for dependency in target.dependencies {
-                for dependencyTarget in dependency.targetName.map(lookupAll) ?? [] where !dependencyTarget.isMacro {
+                for dependencyTarget in dependency.targetName.map({ dependencyTargets(named: $0, from: root, lookupAll: lookupAll) }) ?? [] where !dependencyTarget.isMacro {
                     visit(dependencyTarget)
                 }
             }
@@ -2866,7 +2891,7 @@ struct SwiftFormulaConverter: Node {
                 guard let depName = dep.targetName else {
                     continue
                 }
-                for depTarget in lookupAll(depName) where !depTarget.isSystemLibrary && !depTarget.isMacro {
+                for depTarget in dependencyTargets(named: depName, from: root, lookupAll: lookupAll) where !depTarget.isSystemLibrary && !depTarget.isMacro {
                     if depTarget.isClangTarget, !ordered.contains(where: { $0.name == depTarget.name }) {
                         ordered.append(depTarget)
                     }
@@ -2896,7 +2921,7 @@ struct SwiftFormulaConverter: Node {
 
         func visit(_ target: SPMTarget) {
             for dependency in target.dependencies {
-                for dependencyTarget in dependency.targetName.map(lookupAll) ?? []
+                for dependencyTarget in dependency.targetName.map({ dependencyTargets(named: $0, from: root, lookupAll: lookupAll) }) ?? []
                 where visited.insert(dependencyTarget.name).inserted {
                     if dependencyTarget.isMacro {
                         ordered.append(dependencyTarget)
@@ -3149,7 +3174,7 @@ struct SwiftFormulaConverter: Node {
                 guard let name = dependency.targetName else {
                     continue
                 }
-                for reached in lookupAll(name) where !reached.isSystemLibrary && !reached.isMacro && !reached.isBinary
+                for reached in dependencyTargets(named: name, from: root, lookupAll: lookupAll) where !reached.isSystemLibrary && !reached.isMacro && !reached.isBinary
                 && visited.insert(reached.name).inserted {
                     if !reached.isClangTarget {
                         found.append(reached)
