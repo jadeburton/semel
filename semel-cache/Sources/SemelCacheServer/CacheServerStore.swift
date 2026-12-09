@@ -8,12 +8,13 @@
 // Every key, every object hash and every size is held in memory and kept in step with the
 // disk, so a miss and a `hasObjects` never touch the disk, and an entry's accounting —
 // B-148's sizes and order — is worked out without a query. The disk is the index's SQLite
-// database (`CacheIndexDatabase`) and the node kit's object store. Writes to the database
-// are queued and committed in batches by one writer thread, each batch one transaction in
-// the write-ahead log; a `putEntry` is answered once its batch is in the log, and the log is
-// moved into the database file when the writer finds nothing waiting. A `putObject` is
-// answered once its bytes are hashed and in memory, and its file is written behind the
-// answer by writers of its own. A crash can lose the last batches and the last objects, and
+// database (`CacheIndexDatabase`) and the object files (`CacheObjectStore`), each object
+// compressed where that makes it smaller. Writes to the database are queued and committed
+// in batches by one writer thread, each batch one transaction in the write-ahead log; a
+// `putEntry` is answered once its batch is in the log, and the log is moved into the
+// database file when the writer finds nothing waiting. A `putObject` is answered once its
+// bytes are hashed and in memory, and its file is compressed and written behind the answer
+// by writers of its own. A crash can lose the last batches and the last objects, and
 // leaves the database consistent; an entry whose objects did not survive with it is dropped
 // when the store opens again, and an object no entry holds is removed then.
 //
@@ -56,7 +57,7 @@ public struct CacheAnswer {
 
 public final class CacheServerStore {
 
-    /// The bytes the entries may hold, each object once.
+    /// The bytes the entries may hold on disk, each object once.
     public let limit: ByteCount
 
     /// The free space the volume must keep, and how the store reads it.
@@ -76,7 +77,7 @@ public final class CacheServerStore {
 
     private let database: CacheIndexDatabase
     private let rows: SQLiteCacheStore
-    private let objectStore: DataObjectStore
+    private let objectStore: CacheObjectStore
 
     // MARK: The index, under `indexLock`
 
@@ -89,20 +90,33 @@ public final class CacheServerStore {
         var objects: [DataObjectHash]
     }
 
+    /// An object's two sizes. What its file takes on disk is what the limit and eviction
+    /// count, since disk is what the limit protects; its own length is what a client is
+    /// sent and is told it will be, and what the index's rows record.
+    private struct ObjectSize {
+        /// The object's own length until its file is written: a put is answered before the
+        /// object is compressed. The total then over-counts by at most what is waiting for
+        /// its file (`pendingObjectLimit`), never under-counts.
+        var stored: Int
+        let object: Int
+    }
+
     /// Recursive, because a trim runs inside a `putEntry` and asks the store's own methods.
     private let indexLock = NSRecursiveLock()
     private var entries: [String: IndexedEntry] = [:]
-    /// Every object the store holds, with its size: held by an entry or not yet.
-    private var objectBytes: [DataObjectHash: Int] = [:]
+    /// Every object the store holds, with its sizes: held by an entry or not yet.
+    private var objectSizes: [DataObjectHash: ObjectSize] = [:]
     /// How many entries hold each object that any entry holds.
     private var holders: [DataObjectHash: Int] = [:]
-    /// The bytes of the objects any entry holds, each once: what the limit is held to.
+    /// What the objects any entry holds take on disk, each once: what the limit is held to.
     private var heldBytes = 0
     /// The volume's free space as last read, and when: used until the floor's interval has
     /// passed, so a put does not ask the file system. Nil bytes is a volume that could not
     /// be read, which is not a floor to trim to.
     private var freeReading: (at: TimeInterval, bytes: Int?)?
     private var latestTrim: CacheTrim?
+    /// The same objects' own lengths, each once.
+    private var heldObjectBytes = 0
     private var settle = 1
     private var lastUsingSettle = 0
     private var entryRequestsThisUse = 0
@@ -134,8 +148,10 @@ public final class CacheServerStore {
     /// Opens the store over `database` and `objectStore`, and brings the two into step: an
     /// entry whose objects are not all in the store is dropped, and an object no entry holds
     /// — one put for an entry that never came — is removed. Done here, before any client
-    /// can be in the middle of putting one.
-    public init(database: CacheIndexDatabase, objectStore: DataObjectStore, limit: ByteCount, floor: FreeSpaceFloor,
+    /// can be in the middle of putting one. So is a file the object store did not write,
+    /// such as an older home's uncompressed object: it cannot be read back, and an entry
+    /// that holds it goes with it.
+    public init(database: CacheIndexDatabase, objectStore: CacheObjectStore, limit: ByteCount, floor: FreeSpaceFloor,
                 requestsPerUse: Int) throws {
         let rows = SQLiteCacheStore(database: database)
         self.database       = database
@@ -146,13 +162,17 @@ public final class CacheServerStore {
         self.requestsPerUse = max(1, requestsPerUse)
         self.writer         = IndexWriter(rows: rows, database: database)
 
-        for object in objectStore.objects() {
-            objectBytes[object.hash] = object.size
+        for file in objectStore.objects() {
+            guard let objectBytes = file.objectBytes else {
+                try objectStore.remove(hash: file.hash)
+                continue
+            }
+            objectSizes[file.hash] = ObjectSize(stored: file.storedBytes, object: objectBytes)
         }
         let stored = try rows.indexRows()
         var incomplete: [CacheIndexOperation] = []
         for row in stored.entries {
-            guard row.objects.allSatisfy({ objectBytes[$0] != nil }) else {
+            guard row.objects.allSatisfy({ objectSizes[$0] != nil }) else {
                 incomplete.append(.delete(hash: row.hash))
                 continue
             }
@@ -164,13 +184,20 @@ public final class CacheServerStore {
         try rows.apply(incomplete)
         settle          = stored.account.settle
         lastUsingSettle = stored.account.lastUsingSettle
-        for hash in objectBytes.keys.sorted() where holders[hash] == nil {
+        for hash in objectSizes.keys.sorted() where holders[hash] == nil {
             try objectStore.remove(hash: hash)
-            objectBytes[hash] = nil
+            objectSizes[hash] = nil
         }
 
         writer.store = self
         writer.start()
+    }
+
+    /// Waits until every object put so far has its file. A put is answered before its object
+    /// is written, and until then the totals count the object at its own length, not at what
+    /// its file takes: a total read straight after a put can differ from one read later.
+    public func waitForObjectFiles() {
+        objectWriters.waitUntilAllOperationsAreFinished()
     }
 
     /// Writes what is queued — the objects' files, then the index — checkpoints, and stops
@@ -233,13 +260,14 @@ public final class CacheServerStore {
                 misses += 1
                 return nil
             }
+            // Each object at its own length: what the client will be sent.
             var objects: [CachedObject] = []
             for hash in entry.objects {
-                guard let bytes = objectBytes[hash] else {
+                guard let size = objectSizes[hash] else {
                     misses += 1
                     return nil
                 }
-                objects.append(CachedObject(hash: hash, bytes: bytes))
+                objects.append(CachedObject(hash: hash, bytes: size.object))
             }
             stampUse(key.hash)
             hits += 1
@@ -270,11 +298,13 @@ public final class CacheServerStore {
         return try indexLock.withLock {
             defer { countEntryRequest() }
             let named   = Set(objects.filter { !$0.isEmpty }).sorted()
-            let missing = named.filter { objectBytes[$0] == nil }
+            let missing = named.filter { objectSizes[$0] == nil }
             guard missing.isEmpty else {
                 return CacheAnswer(.refused(reason: .objectsMissing(hashes: missing)))
             }
-            let held = named.compactMap { hash in objectBytes[hash].map { CachedObject(hash: hash, bytes: $0) } }
+            // The rows record each object at its own length, which is known when it is put;
+            // what its file takes is known only once it is written, and lives in memory.
+            let held = named.compactMap { hash in objectSizes[hash].map { CachedObject(hash: hash, bytes: $0.object) } }
             let write = try record(hash: key.hash, nodeType: nodeType, cost: cost, content: body, objects: held)
             try trimIfOverTarget(rereadingDisk: false)
             return CacheAnswer(.stored, awaitedWrite: write)
@@ -347,13 +377,14 @@ public final class CacheServerStore {
             return CacheAnswer(.refused(reason: .notAnObjectHash(hash: malformed)))
         }
         let missing = indexLock.withLock {
-            hashes.filter { !$0.isEmpty && objectBytes[$0] == nil }
+            hashes.filter { !$0.isEmpty && objectSizes[$0] == nil }
         }
         return CacheAnswer(.missingObjects(hashes: missing))
     }
 
-    /// The file, mapped, as the reply's body: no copy of it is made here, and it is not hashed
-    /// again on the way out — the client hashes what it receives.
+    /// The object's own bytes as the reply's body, decompressed from its file and checked
+    /// against its hash. A file that is gone or does not give the object back is a miss, and
+    /// the client builds; never wrong bytes.
     private func getObject(_ hash: DataObjectHash) -> CacheAnswer {
         guard Self.isObjectHash(hash) else {
             return CacheAnswer(.refused(reason: .notAnObjectHash(hash: hash)))
@@ -362,7 +393,7 @@ public final class CacheServerStore {
             return CacheAnswer(.object, body: Data())
         }
         let held: (present: Bool, pending: Data?) = indexLock.withLock {
-            (objectBytes[hash] != nil, pendingObjects[hash])
+            (objectSizes[hash] != nil, pendingObjects[hash])
         }
         guard held.present else {
             return CacheAnswer(.miss)
@@ -370,10 +401,17 @@ public final class CacheServerStore {
         if let pending = held.pending {
             return CacheAnswer(.object, body: pending)
         }
-        guard let bytes = try? Data(contentsOf: objectStore.objectURL(hash: hash), options: .alwaysMapped) else {
+        let object: Data?
+        do {
+            object = try objectStore.read(hash: hash)
+        } catch {
+            FileHandle.standardError.write(Data("semel-cache: an object could not be read: \(error)\n".utf8))
             return CacheAnswer(.miss)
         }
-        return CacheAnswer(.object, body: bytes)
+        guard let object else {
+            return CacheAnswer(.miss)
+        }
+        return CacheAnswer(.object, body: object)
     }
 
     private func putObject(_ hash: DataObjectHash, body: Data) -> CacheAnswer {
@@ -390,10 +428,10 @@ public final class CacheServerStore {
             return CacheAnswer(.stored)
         }
         let (alreadyHeld, waiting) = indexLock.withLock { () -> (Bool, Int) in
-            guard objectBytes[hash] == nil else {
+            guard objectSizes[hash] == nil else {
                 return (true, pendingObjectBytes)
             }
-            objectBytes[hash] = body.count
+            objectSizes[hash] = ObjectSize(stored: body.count, object: body.count)
             if pendingObjects.updateValue(body, forKey: hash) == nil {
                 pendingObjectBytes += body.count
             }
@@ -411,16 +449,18 @@ public final class CacheServerStore {
         return CacheAnswer(.stored)
     }
 
-    /// An object's file, written from the bytes the put left in memory. An object freed
-    /// while its file was being written — evicted, purged — has the file removed again,
-    /// since nothing removes a file that was not there yet.
+    /// An object's file, compressed and written from the bytes the put left in memory, and
+    /// what it takes on disk put in the index in place of the object's length. An object
+    /// freed while its file was being written — evicted, purged — has the file removed
+    /// again, since nothing removes a file that was not there yet.
     private func writeFile(of hash: DataObjectHash) {
         guard let bytes = indexLock.withLock({ pendingObjects[hash] }) else {
             return
         }
+        var storedBytes: Int?
         var failure: Error?
         do {
-            try objectStore.store(hash: hash, content: [UInt8](bytes))
+            storedBytes = try objectStore.store(hash: hash, object: bytes)
         } catch {
             failure = error
         }
@@ -428,9 +468,17 @@ public final class CacheServerStore {
             if pendingObjects.removeValue(forKey: hash) != nil {
                 pendingObjectBytes -= bytes.count
             }
-            if objectBytes[hash] == nil {
+            guard let size = objectSizes[hash] else {
                 try? objectStore.remove(hash: hash)
+                return
             }
+            guard let storedBytes else {
+                return
+            }
+            if holders[hash] != nil {
+                heldBytes += storedBytes - size.stored
+            }
+            objectSizes[hash]?.stored = storedBytes
         }
         if let failure {
             // The index still names the object, so a fetch of it misses and the client
@@ -452,8 +500,8 @@ public final class CacheServerStore {
 
     public func status() -> CacheServerStatus {
         indexLock.withLock {
-            CacheServerStatus(entries: entries.count, bytes: ByteCount(bytes: heldBytes), limit: limit,
-                              hits: hits, misses: misses)
+            CacheServerStatus(entries: entries.count, bytes: ByteCount(bytes: heldBytes),
+                              objectBytes: ByteCount(bytes: heldObjectBytes), limit: limit, hits: hits, misses: misses)
         }
     }
 
@@ -473,9 +521,10 @@ public final class CacheServerStore {
             let removed = entries.count
             entries.removeAll()
             holders.removeAll()
-            objectBytes.removeAll()
+            objectSizes.removeAll()
             pendingContent.removeAll()
-            heldBytes = 0
+            heldBytes       = 0
+            heldObjectBytes = 0
             let write = writer.enqueue(.deleteAll)
             writer.requestSweep()
             return (removed, write)
@@ -487,7 +536,8 @@ public final class CacheServerStore {
     private func hold(_ object: DataObjectHash) {
         let count = holders[object, default: 0]
         if count == 0 {
-            heldBytes += objectBytes[object] ?? 0
+            heldBytes       += objectSizes[object]?.stored ?? 0
+            heldObjectBytes += objectSizes[object]?.object ?? 0
         }
         holders[object] = count + 1
     }
@@ -497,8 +547,9 @@ public final class CacheServerStore {
         let count = holders[object, default: 0]
         guard count > 1 else {
             holders[object] = nil
-            heldBytes -= objectBytes[object] ?? 0
-            objectBytes[object] = nil
+            heldBytes       -= objectSizes[object]?.stored ?? 0
+            heldObjectBytes -= objectSizes[object]?.object ?? 0
+            objectSizes[object] = nil
             writer.remove(object)
             return
         }
@@ -552,7 +603,7 @@ public final class CacheServerStore {
     /// object was put again since, which a put while the removal waited makes it.
     fileprivate func mayRemove(_ object: DataObjectHash, removing: () throws -> Void) rethrows {
         try indexLock.withLock {
-            guard objectBytes[object] == nil, pendingObjects[object] == nil else {
+            guard objectSizes[object] == nil, pendingObjects[object] == nil else {
                 return
             }
             try removing()
@@ -562,8 +613,8 @@ public final class CacheServerStore {
     /// Called by the writer for a sweep: removes every file the index does not know.
     fileprivate func sweep() throws {
         try indexLock.withLock {
-            for object in objectStore.objects() where objectBytes[object.hash] == nil && pendingObjects[object.hash] == nil {
-                try objectStore.remove(hash: object.hash)
+            for file in objectStore.objects() where objectSizes[file.hash] == nil && pendingObjects[file.hash] == nil {
+                try objectStore.remove(hash: file.hash)
             }
         }
     }
@@ -591,8 +642,8 @@ extension CacheServerStore: CacheStore {
 
     public func save(hash: String, nodeType: String, cost: Int, content: Data, objects: [CachedObject]) throws {
         try indexLock.withLock {
-            for object in objects where objectBytes[object.hash] == nil {
-                objectBytes[object.hash] = object.bytes
+            for object in objects where objectSizes[object.hash] == nil {
+                objectSizes[object.hash] = ObjectSize(stored: object.bytes, object: object.bytes)
             }
             _ = try record(hash: hash, nodeType: nodeType, cost: cost, content: content, objects: objects)
         }
@@ -629,7 +680,9 @@ extension CacheServerStore: CacheStore {
 
     /// As `SQLiteCacheStore.sizes()` works them out from its rows: what each entry alone
     /// holds, and its share, rounded up, of what it holds with others. No node stands on an
-    /// entry here; its node type is the one the client named when it put the entry.
+    /// entry here; its node type is the one the client named when it put the entry. Measured
+    /// by what the objects take on disk, as the total is, where the rows measure their own
+    /// lengths: an eviction gives back disk.
     public func sizes() throws -> [CacheEntrySize] {
         indexLock.withLock {
             entries.keys.sorted().compactMap { hash in
@@ -639,7 +692,7 @@ extension CacheServerStore: CacheStore {
                 var bytes  = 0
                 var shared = 0
                 for object in entry.objects {
-                    let size  = objectBytes[object] ?? 0
+                    let size  = objectSizes[object]?.stored ?? 0
                     let count = holders[object, default: 1]
                     if count == 1 {
                         bytes += size

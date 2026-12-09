@@ -26,10 +26,25 @@ final class CacheServerFreeSpaceTests: CacheServerTestCase {
         return try makeStore(limit: ByteCount(bytes: 1_000_000), floor: floor)
     }
 
-    /// Puts an object of 300 bytes and an entry holding it, of the given cost.
+    /// What each entry's object takes on disk, which is what the limit and the floor count.
+    /// An incompressible object is kept as it came behind the store's 17-byte header, so one
+    /// of 283 bytes is 300 on disk and the sums below stay round.
+    private let objectLength = 283
+
+    /// `objectLength` bytes of noise drawn from `seed`: the same bytes every run, since an
+    /// object a codec happens to shorten by a few bytes would move every sum below.
+    private func noise(_ seed: String) -> (hash: DataObjectHash, bytes: Data) {
+        var generator = SeededGenerator(seed: seed)
+        let bytes = Data((0..<objectLength).map { _ in UInt8.random(in: 0...255, using: &generator) })
+        return (Sha256.hash(bytes), bytes)
+    }
+
+    /// Puts an object that takes 300 bytes on disk and an entry holding it, of the given cost.
+    /// The entry waits for the object's file, so the totals it moves are what the disk holds.
     private func putEntry(_ client: HandlerClient, _ seed: String, cost: Int) {
-        let item = object(seed, count: 300)
+        let item = noise(seed)
         _ = client.putObject(item)
+        client.store.waitForObjectFiles()
         XCTAssertEqual(client.putEntry(key(seed), cost: cost, objects: [item.hash], bytes: entryBytes(seed)), .cache(.stored))
     }
 
@@ -81,7 +96,7 @@ final class CacheServerFreeSpaceTests: CacheServerTestCase {
         XCTAssertEqual(trim.limit.bytes, 1_080, "nine tenths of what the disk allows")
         XCTAssertGreaterThanOrEqual(trim.bytesAfter.bytes + 700, keepFree, "the held bytes and the free space reach the floor")
         XCTAssertEqual(client.send(.getEntry(key: key("a"))).0, .cache(.miss))
-        XCTAssertEqual(client.send(.getEntry(key: key("e"))).0, .cache(.entry(cost: 50, objects: held(object("e", count: 300)))))
+        XCTAssertEqual(client.send(.getEntry(key: key("e"))).0, .cache(.entry(cost: 50, objects: held(noise("e")))))
     }
 
     /// The reading is moved by what the trim gave back, so the puts that follow before the
@@ -171,6 +186,23 @@ final class CacheServerFreeSpaceTests: CacheServerTestCase {
         putFiveEntries(client)
 
         XCTAssertEqual(store.lastTrim?.reason, .limit)
+    }
+}
+
+/// SplitMix64 started from a string: noise a test can make again.
+struct SeededGenerator: RandomNumberGenerator {
+    private var state: UInt64
+
+    init(seed: String) {
+        state = seed.utf8.reduce(0x9E37_79B9_7F4A_7C15) { ($0 ^ UInt64($1)) &* 0x100_0000_01B3 }
+    }
+
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var mixed = state
+        mixed = (mixed ^ (mixed >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        mixed = (mixed ^ (mixed >> 27)) &* 0x94D0_49BB_1331_11EB
+        return mixed ^ (mixed >> 31)
     }
 }
 

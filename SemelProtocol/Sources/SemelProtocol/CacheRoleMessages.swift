@@ -93,21 +93,24 @@ public enum CacheRefusal: Codable, Equatable, Sendable {
 /// What `semel-cache status` prints, as the running server answers it.
 public struct CacheServerStatus: Codable, Equatable, Sendable {
     public let entries: Int
-    /// The bytes of the objects the entries hold, each object once: what the limit is
-    /// held to.
+    /// What the objects the entries hold take on the server's disk, each object once and
+    /// compressed where that made it smaller: what the limit is held to.
     public let bytes: ByteCount
+    /// The same objects' own bytes, as a client sends and receives them.
+    public let objectBytes: ByteCount
     public let limit: ByteCount
     /// `getEntry` requests answered with an entry, and with a miss, since the server
     /// started.
     public let hits: Int
     public let misses: Int
 
-    public init(entries: Int, bytes: ByteCount, limit: ByteCount, hits: Int, misses: Int) {
-        self.entries = entries
-        self.bytes   = bytes
-        self.limit   = limit
-        self.hits    = hits
-        self.misses  = misses
+    public init(entries: Int, bytes: ByteCount, objectBytes: ByteCount, limit: ByteCount, hits: Int, misses: Int) {
+        self.entries     = entries
+        self.bytes       = bytes
+        self.objectBytes = objectBytes
+        self.limit       = limit
+        self.hits        = hits
+        self.misses      = misses
     }
 }
 

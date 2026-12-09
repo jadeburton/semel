@@ -48,29 +48,46 @@ public enum CacheAdministration {
             }
             return ["semel-cache in \(home.folder.path), answering at \(address)",
                     "entries  \(status.entries)",
-                    "bytes    \(status.bytes) of a \(status.limit) limit",
+                    bytesLine(stored: status.bytes, limit: status.limit),
+                    objectsLine(objectBytes: status.objectBytes),
                     diskLine(home: home, configuration: configuration),
                     "hits     \(status.hits) since the server started",
                     "misses   \(status.misses) since the server started"]
         }
         defer { lock.release() }
-        var entries = 0
-        var bytes   = 0
+        var entries     = 0
+        var storedBytes = 0
+        var objectBytes = 0
         if FileManager.default.fileExists(atPath: home.indexFile.path) {
             // The store holds its database weakly, so the database is kept alive here for as
             // long as the store is asked.
             let database = try CacheIndexDatabase(filePath: home.indexFile.path)
             let rows = SQLiteCacheStore(database: database)
             try withExtendedLifetime(database) {
-                entries = try rows.count()
-                bytes   = try rows.account().bytes
+                entries     = try rows.count()
+                objectBytes = try rows.account().bytes
+                // The rows record each object at its own length; what it takes on disk is
+                // its file's, counted over the objects the entries hold as a server does.
+                let held = Set(try rows.indexRows().entries.flatMap(\.objects))
+                storedBytes = CacheObjectStore(storeRoot: home.objectsFolder).objects()
+                    .filter { held.contains($0.hash) }
+                    .reduce(0) { $0 + $1.storedBytes }
             }
         }
         return ["semel-cache in \(home.folder.path), not running",
                 "entries  \(entries)",
-                "bytes    \(ByteCount(bytes: bytes)) of a \(limit) limit",
+                bytesLine(stored: ByteCount(bytes: storedBytes), limit: limit),
+                objectsLine(objectBytes: ByteCount(bytes: objectBytes)),
                 diskLine(home: home, configuration: configuration),
                 "hits and misses are counted by a running server"]
+    }
+
+    private static func bytesLine(stored: ByteCount, limit: ByteCount) -> String {
+        "bytes    \(stored) on disk of a \(limit) limit"
+    }
+
+    private static func objectsLine(objectBytes: ByteCount) -> String {
+        "         \(objectBytes) before compression"
     }
 
     /// The volume's free space against the floor the server keeps: read here, since `status`
@@ -102,7 +119,7 @@ public enum CacheAdministration {
         }
         defer { lock.release() }
         let store = try CacheServerStore(database: CacheIndexDatabase(filePath: home.indexFile.path),
-                                         objectStore: DataObjectStore(storeRoot: home.objectsFolder),
+                                         objectStore: CacheObjectStore(storeRoot: home.objectsFolder),
                                          limit: configuration.limit ?? CacheServerConfiguration.defaultLimit,
                                          floor: FreeSpaceFloor(keepFree: configuration.keepFree ?? CacheServerConfiguration.defaultKeepFree,
                                                                home: home.folder),

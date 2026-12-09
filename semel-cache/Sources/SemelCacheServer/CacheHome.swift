@@ -25,7 +25,7 @@ public struct CacheHome: Equatable {
         folder.appendingPathComponent("index.sqlite", isDirectory: false)
     }
 
-    /// The objects, in the node kit's content-addressed store.
+    /// The objects, compressed, in the node kit's content-addressed layout (`CacheObjectStore`).
     public var objectsFolder: URL {
         folder.appendingPathComponent("objects", isDirectory: true)
     }

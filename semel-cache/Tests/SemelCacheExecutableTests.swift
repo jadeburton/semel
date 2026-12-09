@@ -102,6 +102,8 @@ final class SemelCacheExecutableTests: CacheServerTestCase {
         XCTAssertTrue(running.output.contains("answering at 127.0.0.1:\(port)"), running.output)
         XCTAssertTrue(running.output.contains("entries  2"), running.output)
         XCTAssertTrue(running.output.contains("to keep free"), "the floor is shown beside the limit: \(running.output)")
+        XCTAssertTrue(running.output.contains("200 B before compression"), running.output)
+        XCTAssertTrue(running.output.contains("on disk of a 1.0 GB limit"), running.output)
         XCTAssertTrue(running.output.contains("hits     1 since the server started"), running.output)
         XCTAssertTrue(running.output.contains("misses   1 since the server started"), running.output)
 
@@ -120,6 +122,8 @@ final class SemelCacheExecutableTests: CacheServerTestCase {
         XCTAssertEqual(stopped.status, 0, stopped.output)
         XCTAssertTrue(stopped.output.contains("not running"), stopped.output)
         XCTAssertTrue(stopped.output.contains("entries  1"), stopped.output)
+        XCTAssertTrue(stopped.output.contains("100 B before compression"), stopped.output)
+        XCTAssertTrue(stopped.output.contains("on disk of a 1.0 GB limit"), stopped.output)
 
         let purgedAll = try run(["purge", "--home", homePath, "--all"])
         XCTAssertEqual(purgedAll.status, 0, purgedAll.output)
