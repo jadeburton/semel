@@ -73,6 +73,8 @@ public final class CacheServerStore {
     // MARK: The index, under `indexLock`
 
     private struct IndexedEntry {
+        /// The kind of node that built the entry, as the client named it.
+        var nodeType: String
         var cost: Int
         var lastUse: Int
         /// Sorted, each once.
@@ -139,7 +141,7 @@ public final class CacheServerStore {
                 incomplete.append(.delete(hash: row.hash))
                 continue
             }
-            entries[row.hash] = IndexedEntry(cost: row.cost, lastUse: row.lastUse, objects: row.objects)
+            entries[row.hash] = IndexedEntry(nodeType: row.nodeType, cost: row.cost, lastUse: row.lastUse, objects: row.objects)
             for object in row.objects {
                 hold(object)
             }
@@ -173,8 +175,8 @@ public final class CacheServerStore {
             switch request {
             case .getEntry(let key):
                 return try getEntry(key)
-            case .putEntry(let key, let cost, let objects, let length):
-                return try putEntry(key, cost: cost, objects: objects, length: length, body: body ?? Data())
+            case .putEntry(let key, let nodeType, let cost, let objects, let length):
+                return try putEntry(key, nodeType: nodeType, cost: cost, objects: objects, length: length, body: body ?? Data())
             case .hasObjects(let hashes):
                 return hasObjects(hashes)
             case .getObject(let hash):
@@ -242,7 +244,8 @@ public final class CacheServerStore {
         return CacheAnswer(.entry(cost: found.cost, objects: found.objects), body: content)
     }
 
-    private func putEntry(_ key: CacheKey, cost: Int, objects: [DataObjectHash], length: Int, body: Data) throws -> CacheAnswer {
+    private func putEntry(_ key: CacheKey, nodeType: String, cost: Int, objects: [DataObjectHash], length: Int,
+                          body: Data) throws -> CacheAnswer {
         guard body.count == length else {
             return CacheAnswer(.refused(reason: .lengthMismatch(declared: length, received: body.count)))
         }
@@ -257,7 +260,7 @@ public final class CacheServerStore {
                 return CacheAnswer(.refused(reason: .objectsMissing(hashes: missing)))
             }
             let held = named.compactMap { hash in objectBytes[hash].map { CachedObject(hash: hash, bytes: $0) } }
-            let write = try record(hash: key.hash, cost: cost, content: body, objects: held)
+            let write = try record(hash: key.hash, nodeType: nodeType, cost: cost, content: body, objects: held)
             if heldBytes > limit.bytes {
                 _ = try trim(toLimit: ByteCount(bytes: limit.bytes - limit.bytes / 10))
             }
@@ -452,7 +455,7 @@ public final class CacheServerStore {
 
     /// Files an entry in the index and queues it for the log. Its new objects are held
     /// before its old ones are released, so an object both hold never leaves the store.
-    private func record(hash: String, cost: Int, content: Data, objects: [CachedObject]) throws -> UInt64 {
+    private func record(hash: String, nodeType: String, cost: Int, content: Data, objects: [CachedObject]) throws -> UInt64 {
         let previous = entries[hash]
         for object in objects {
             hold(object.hash)
@@ -460,8 +463,8 @@ public final class CacheServerStore {
         for object in previous?.objects ?? [] {
             release(object)
         }
-        entries[hash] = IndexedEntry(cost: cost, lastUse: settle, objects: objects.map(\.hash))
-        let write = writer.enqueue(.save(hash: hash, nodeType: "", cost: cost, content: content, objects: objects))
+        entries[hash] = IndexedEntry(nodeType: nodeType, cost: cost, lastUse: settle, objects: objects.map(\.hash))
+        let write = writer.enqueue(.save(hash: hash, nodeType: nodeType, cost: cost, content: content, objects: objects))
         pendingContent[hash] = (write, content)
         return write
     }
@@ -519,7 +522,7 @@ extension CacheServerStore: CacheStore {
             for object in objects where objectBytes[object.hash] == nil {
                 objectBytes[object.hash] = object.bytes
             }
-            _ = try record(hash: hash, cost: cost, content: content, objects: objects)
+            _ = try record(hash: hash, nodeType: nodeType, cost: cost, content: content, objects: objects)
         }
     }
 
@@ -554,7 +557,7 @@ extension CacheServerStore: CacheStore {
 
     /// As `SQLiteCacheStore.sizes()` works them out from its rows: what each entry alone
     /// holds, and its share, rounded up, of what it holds with others. No node stands on an
-    /// entry here, and the server knows no entry's node type.
+    /// entry here; its node type is the one the client named when it put the entry.
     public func sizes() throws -> [CacheEntrySize] {
         indexLock.withLock {
             entries.keys.sorted().compactMap { hash in
@@ -572,7 +575,7 @@ extension CacheServerStore: CacheStore {
                         shared += (size + count - 1) / count
                     }
                 }
-                return CacheEntrySize(hash: hash, nodeType: "", cost: entry.cost, lastUse: entry.lastUse,
+                return CacheEntrySize(hash: hash, nodeType: entry.nodeType, cost: entry.cost, lastUse: entry.lastUse,
                                       bytes: bytes, sharedBytes: shared, heldByNode: false)
             }
         }

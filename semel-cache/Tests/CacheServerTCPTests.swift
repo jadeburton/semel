@@ -44,7 +44,7 @@ final class CacheServerTCPTests: CacheServerTestCase {
             for (index, item) in objects.enumerated() {
                 let body = entryBytes("entry \(index)")
                 guard (try? writer.send(.cache(.putObject(hash: item.hash)), body: item.bytes).0) == .cache(.stored),
-                      (try? writer.send(.cache(.putEntry(key: key("entry \(index)"), cost: index, objects: [item.hash],
+                      (try? writer.send(.cache(.putEntry(key: key("entry \(index)"), nodeType: "SampleNode", cost: index, objects: [item.hash],
                                                          length: body.count)), body: body).0) == .cache(.stored) else {
                     XCTFail("put \(index) was not stored")
                     break

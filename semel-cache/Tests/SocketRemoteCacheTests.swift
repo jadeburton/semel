@@ -37,7 +37,7 @@ final class SocketRemoteCacheTests: CacheServerTestCase {
         XCTAssertEqual(try writer.connect(identity: "ci"), .readWrite)
         XCTAssertEqual(try writer.missingObjects(among: [item.hash]), [item.hash])
         try writer.putObject(hash: item.hash, bytes: item.bytes)
-        try writer.putEntry(key: key("a"), cost: 250, objects: [item.hash], content: entryBytes("a"))
+        try writer.putEntry(key: key("a"), nodeType: "SampleNode", cost: 250, objects: [item.hash], content: entryBytes("a"))
 
         XCTAssertEqual(try reader.connect(identity: nil), .readWrite, "a server whose writers are everyone grants every asker")
         let entry = try XCTUnwrap(try reader.entry(forKey: key("a")))

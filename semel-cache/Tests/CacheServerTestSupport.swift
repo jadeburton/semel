@@ -104,7 +104,7 @@ final class HandlerClient {
         send(.putObject(hash: object.hash), body: object.bytes).0
     }
 
-    func putEntry(_ key: CacheKey, cost: Int, objects: [DataObjectHash], bytes: Data) -> Response {
-        send(.putEntry(key: key, cost: cost, objects: objects, length: bytes.count), body: bytes).0
+    func putEntry(_ key: CacheKey, nodeType: String = "SampleNode", cost: Int, objects: [DataObjectHash], bytes: Data) -> Response {
+        send(.putEntry(key: key, nodeType: nodeType, cost: cost, objects: objects, length: bytes.count), body: bytes).0
     }
 }

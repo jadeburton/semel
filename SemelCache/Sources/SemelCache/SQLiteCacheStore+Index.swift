@@ -28,18 +28,20 @@ public struct CacheIndexRows: Equatable {
 
     public struct Entry: Equatable {
         public let hash: String
+        public let nodeType: String
         public let cost: Int
         public let lastUse: Int
         /// The length of the stored content, which is not read.
         public let length: Int
         public let objects: [DataObjectHash]
 
-        public init(hash: String, cost: Int, lastUse: Int, length: Int, objects: [DataObjectHash]) {
-            self.hash    = hash
-            self.cost    = cost
-            self.lastUse = lastUse
-            self.length  = length
-            self.objects = objects
+        public init(hash: String, nodeType: String, cost: Int, lastUse: Int, length: Int, objects: [DataObjectHash]) {
+            self.hash     = hash
+            self.nodeType = nodeType
+            self.cost     = cost
+            self.lastUse  = lastUse
+            self.length   = length
+            self.objects  = objects
         }
     }
 
@@ -87,11 +89,11 @@ extension SQLiteCacheStore {
             for link in links {
                 objectsByEntry[link["entryHash"], default: []].append(link["objectHash"])
             }
-            let rows = try Row.fetchAll(connection, sql: "SELECT hash, cost, lastUse, length(content) AS length FROM CacheEntry ORDER BY hash")
+            let rows = try Row.fetchAll(connection, sql: "SELECT hash, nodeType, cost, lastUse, length(content) AS length FROM CacheEntry ORDER BY hash")
             let entries = rows.map { row -> CacheIndexRows.Entry in
                 let hash: String = row["hash"]
-                return CacheIndexRows.Entry(hash: hash, cost: row["cost"], lastUse: row["lastUse"], length: row["length"],
-                                            objects: objectsByEntry[hash] ?? [])
+                return CacheIndexRows.Entry(hash: hash, nodeType: row["nodeType"], cost: row["cost"], lastUse: row["lastUse"],
+                                            length: row["length"], objects: objectsByEntry[hash] ?? [])
             }
             return CacheIndexRows(entries: entries, account: try account(in: connection))
         }

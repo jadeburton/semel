@@ -445,7 +445,7 @@ public final class SharedCache {
                 try remote.putObject(hash: hash, bytes: Data(bytes))
                 sent += bytes.count
             }
-            try remote.putEntry(key: item.key, cost: item.cost, objects: named, content: item.content)
+            try remote.putEntry(key: item.key, nodeType: item.nodeType, cost: item.cost, objects: named, content: item.content)
             sent += item.content.count
             condition.withLock {
                 counted.entriesSent += 1

@@ -35,9 +35,9 @@ final class CacheIndexTests: XCTestCase {
         let store = SQLiteCacheStore(database: database)
 
         try store.apply([
-            .save(hash: hex("a"), nodeType: "", cost: 10, content: Data("first".utf8),
+            .save(hash: hex("a"), nodeType: "SwiftCompiler", cost: 10, content: Data("first".utf8),
                   objects: [CachedObject(hash: "0a", bytes: 100), CachedObject(hash: "0b", bytes: 50)]),
-            .save(hash: hex("b"), nodeType: "", cost: 20, content: Data("second, longer".utf8),
+            .save(hash: hex("b"), nodeType: "SwiftLinker", cost: 20, content: Data("second, longer".utf8),
                   objects: [CachedObject(hash: "0b", bytes: 50)]),
             .closeSettle,
             .noteUse(hash: hex("b")),
@@ -45,7 +45,8 @@ final class CacheIndexTests: XCTestCase {
         ])
 
         let rows = try store.indexRows()
-        XCTAssertEqual(rows.entries, [CacheIndexRows.Entry(hash: hex("b"), cost: 20, lastUse: 2, length: 14, objects: ["0b"])])
+        XCTAssertEqual(rows.entries, [CacheIndexRows.Entry(hash: hex("b"), nodeType: "SwiftLinker", cost: 20, lastUse: 2, length: 14,
+                                                               objects: ["0b"])])
         XCTAssertEqual(rows.account, CacheAccount(bytes: 50, settle: 2, lastUsingSettle: 1))
         XCTAssertEqual(try store.content(hash: hex("b")), Data("second, longer".utf8))
         withExtendedLifetime(database) {}

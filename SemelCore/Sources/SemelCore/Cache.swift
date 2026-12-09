@@ -245,7 +245,8 @@ extension Node {
         // Handed to the shared cache's queue, which writes it on a thread of its own: this
         // returns at once whatever the server is doing, and a server that never takes it
         // costs the entry, never the settle (B-153).
-        BuildEngine.shared?.sharedCache?.populate(PopulationItem(key: key, cost: cost, objects: objects, content: content))
+        BuildEngine.shared?.sharedCache?.populate(PopulationItem(key: key, nodeType: keyMaterial.nodeType, cost: cost,
+                                                                         objects: objects, content: content))
     }
 }
 

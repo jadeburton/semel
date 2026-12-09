@@ -59,16 +59,16 @@ final class CacheRoleMessageTests: XCTestCase {
     /// What the server files an entry by travels as fields; the entry itself does not
     /// appear in the JSON at all.
     func test_encodesAPutEntryAsItsFieldsWithoutTheEntry() throws {
-        let request = Request.cache(.putEntry(key: key, cost: 900, objects: ["0a0b", "ff"], length: 512))
+        let request = Request.cache(.putEntry(key: key, nodeType: "SampleNode", cost: 900, objects: ["0a0b", "ff"], length: 512))
 
         XCTAssertEqual(try json(request),
-                       #"{"cache":{"putEntry":{"cost":900,"key":"\#(key.hash)","length":512,"objects":["0a0b","ff"]}}}"#)
+                       #"{"cache":{"putEntry":{"cost":900,"key":"\#(key.hash)","length":512,"nodeType":"SampleNode","objects":["0a0b","ff"]}}}"#)
     }
 
     func test_roundTripsEveryCacheRequest() throws {
         let requests: [CacheRequest] = [
             .getEntry(key: key),
-            .putEntry(key: key, cost: 12, objects: ["0a"], length: 3),
+            .putEntry(key: key, nodeType: "SampleNode", cost: 12, objects: ["0a"], length: 3),
             .hasObjects(hashes: ["0a", "0b"]),
             .getObject(hash: "0a"),
             .putObject(hash: "0a"),
@@ -82,7 +82,7 @@ final class CacheRoleMessageTests: XCTestCase {
     }
 
     func test_whatWritesIsSaidPerCase() {
-        XCTAssertEqual([CacheRequest.putEntry(key: key, cost: 1, objects: [], length: 0), .putObject(hash: "0a"),
+        XCTAssertEqual([CacheRequest.putEntry(key: key, nodeType: "SampleNode", cost: 1, objects: [], length: 0), .putObject(hash: "0a"),
                         .purge(key: key), .purgeAll].filter(\.writes).count, 4)
         XCTAssertEqual([CacheRequest.getEntry(key: key), .hasObjects(hashes: []), .getObject(hash: "0a"), .status]
                         .filter(\.writes).count, 0)

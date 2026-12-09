@@ -122,6 +122,7 @@ public protocol RemoteCache: AnyObject {
     /// Files `bytes` under `hash`; the server hashes them again.
     func putObject(hash: DataObjectHash, bytes: Data) throws
 
-    /// Files an entry under `key`. Every object it names must be on the server already.
-    func putEntry(key: CacheKey, cost: Int, objects: [DataObjectHash], content: Data) throws
+    /// Files an entry under `key`, built by a node of `nodeType`. Every object it names must
+    /// be on the server already.
+    func putEntry(key: CacheKey, nodeType: String, cost: Int, objects: [DataObjectHash], content: Data) throws
 }

@@ -113,7 +113,7 @@ final class CacheServerLatencyTests: CacheServerTestCase {
         for index in 0..<1_000 {
             let body = entryBytes("throughput entry \(index)")
             let held = objects[(index * 10)..<(index * 10 + 10)].map(\.hash)
-            pending.append(try client.sendWithoutWaiting(.cache(.putEntry(key: key("throughput \(index)"), cost: 100,
+            pending.append(try client.sendWithoutWaiting(.cache(.putEntry(key: key("throughput \(index)"), nodeType: "SampleNode", cost: 100,
                                                                           objects: held, length: body.count)),
                                                          body: body))
         }

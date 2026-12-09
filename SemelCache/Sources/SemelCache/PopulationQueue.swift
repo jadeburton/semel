@@ -14,16 +14,19 @@ import SemelNodeKit
 /// when the item is written — so an item is the entry's own bytes and a list of hashes.
 public struct PopulationItem: Equatable, Sendable {
     public let key: CacheKey
+    /// The kind of node that built the entry.
+    public let nodeType: String
     /// Milliseconds (`CacheCost`).
     public let cost: Int
     public let objects: [CachedObject]
     public let content: Data
 
-    public init(key: CacheKey, cost: Int, objects: [CachedObject], content: Data) {
-        self.key     = key
-        self.cost    = cost
-        self.objects = objects
-        self.content = content
+    public init(key: CacheKey, nodeType: String, cost: Int, objects: [CachedObject], content: Data) {
+        self.key      = key
+        self.nodeType = nodeType
+        self.cost     = cost
+        self.objects  = objects
+        self.content  = content
     }
 }
 

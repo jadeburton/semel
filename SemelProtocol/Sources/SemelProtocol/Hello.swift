@@ -97,7 +97,9 @@ public enum ProtocolVersion {
     /// carry: a node the engine stopped for rewiring itself without settling (B-133).
     /// Version 36 adds `sourcesRead` and its reply: the pushed sources outside a folder
     /// that its formulas read, which a build of the folder compares with the disk (B-110).
-    public static let current = 36
+    /// Version 37 gives `putEntry` the `nodeType` of the node that built the entry, which a
+    /// cache server keeps beside the entry so its sizes and trims can say what it holds.
+    public static let current = 37
 }
 
 public struct Hello: Codable, Equatable, Sendable {
