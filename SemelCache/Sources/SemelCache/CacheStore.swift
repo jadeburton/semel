@@ -91,8 +91,9 @@ public struct CacheEntrySize: Equatable {
 /// entry's values into the documents they name.
 public protocol CacheStore {
 
-    /// The stored bytes of the entry under `hash`, or nil when there is none. Bytes, not
-    /// an entry: a row this Semel cannot decode is a miss to its reader, and something a
+    /// The bytes saved under `hash`, exactly as `save` was handed them, or nil when there
+    /// are none — or none the store can give back, which is a miss too. Bytes, not an
+    /// entry: a row this Semel cannot decode is a miss to its reader, and something a
     /// listing or a debug print still wants to show.
     func content(hash: String) throws -> Data?
 

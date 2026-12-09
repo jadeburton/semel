@@ -113,15 +113,19 @@ public struct SQLiteCacheStore: CacheStore {
         try write { connection in try deleteAll(in: connection) }
     }
 
+    /// Every row, each with its content as it was saved; a row whose content cannot be read
+    /// back (`savedContent(ofStored:)`) is listed with none.
     public func selectAll() throws -> [CacheEntry] {
         Debug.warn("expensive selectAllCacheEntries call")
-        return try read { connection in try CacheEntry.fetchAll(connection) }
+        return try read { connection in try CacheEntry.fetchAll(connection) }.map(Self.withSavedContent)
     }
 
-    /// Every entry's content, without the rest of the row: what the collector decodes for
-    /// the objects a cached build refers to (B-14). Each is a small JSON document.
+    /// Every entry's content as it was saved, without the rest of the row: what the
+    /// collector decodes for the objects a cached build refers to (B-14). A row whose
+    /// content cannot be read back refers to nothing, and is left out.
     public func selectAllContent() throws -> [Data] {
         try read { connection in try Data.fetchAll(connection, sql: "SELECT content FROM CacheEntry ORDER BY hash") }
+            .compactMap(Self.savedContent(ofStored:))
     }
 
     /// Every entry's key, without its content. A caller inspecting the keys would
@@ -130,10 +134,12 @@ public struct SQLiteCacheStore: CacheStore {
         try read { connection in try String.fetchAll(connection, sql: "SELECT hash FROM CacheEntry ORDER BY hash") }
     }
 
+    /// The row under `hash` with its content as it was saved, or with none when that cannot
+    /// be read back: a debug print still describes the row, and says it is a miss.
     public func select(hash: String) throws -> CacheEntry? {
         try read { connection in
             try CacheEntry.filter(Column("hash") == hash).fetchOne(connection)
-        }
+        }.map(Self.withSavedContent)
     }
 
     public func count() throws -> Int {
@@ -148,10 +154,34 @@ public struct SQLiteCacheStore: CacheStore {
         }
     }
 
+    // MARK: - The content as a row keeps it
+
+    /// What a row's `content` column holds, read back into the bytes `save` was handed: the
+    /// column keeps them in `CompressedBytes.entryContent`, LZFSE-compressed where that is
+    /// smaller. An entry's JSON repeats itself — the same spec rows in entry after entry,
+    /// the same keys in every row — and compressed it takes a fraction of the index.
+    ///
+    /// Nil when the column is not in that form: a row an index wrote before its content was
+    /// compressed, or a damaged one. Such a row is no entry, as one this Semel cannot decode
+    /// is no entry: a miss to the engine and to a cache server's clients, replaced by the
+    /// next save under its key, and evicted like any entry nothing uses in the meantime.
+    /// Read as it is instead, it would make the old form a second one this store keeps
+    /// reading, for an index nothing has to migrate.
+    static func savedContent(ofStored stored: Data) -> Data? {
+        try? CompressedBytes.entryContent.unpacked(stored)
+    }
+
+    private static func withSavedContent(_ row: CacheEntry) -> CacheEntry {
+        var row = row
+        row.content = savedContent(ofStored: row.content) ?? Data()
+        return row
+    }
+
     // MARK: - The queries, on a connection
 
     public func content(hash: String, in connection: Database) throws -> Data? {
-        try connection.cachedValue("SELECT content FROM CacheEntry WHERE hash = ?", arguments: [hash])
+        let stored: Data? = try connection.cachedValue("SELECT content FROM CacheEntry WHERE hash = ?", arguments: [hash])
+        return stored.flatMap(Self.savedContent(ofStored:))
     }
 
     /// Stores the entry whether or not its key is already taken, with the objects it holds,
@@ -162,13 +192,15 @@ public struct SQLiteCacheStore: CacheStore {
     /// the caller cannot act on.
     ///
     /// The running total moves by the objects no other entry held before: an object a
-    /// second entry holds is counted once, when the first one stored it.
+    /// second entry holds is counted once, when the first one stored it. The content is not
+    /// in it: the total is what the limit holds the objects to, and an entry's content,
+    /// kept compressed (`savedContent(ofStored:)`), is the index's own size.
     public func save(hash: String, nodeType: String, cost: Int, content: Data, objects: [CachedObject], in connection: Database) throws {
         try unlink(entryHash: hash, connection: connection)
         try connection.cachedExecute("""
             INSERT OR REPLACE INTO CacheEntry (hash, nodeType, cost, lastUse, content)
             VALUES (?, ?, ?, (SELECT settle FROM CacheAccount WHERE id = 1), ?)
-            """, arguments: [hash, nodeType, cost, content])
+            """, arguments: [hash, nodeType, cost, CompressedBytes.entryContent.packed(content)])
         var added = 0
         for object in Set(objects).sorted(by: { $0.hash < $1.hash }) {
             try connection.cachedExecute("INSERT INTO CacheEntryObject (entryHash, objectHash) VALUES (?, ?)",

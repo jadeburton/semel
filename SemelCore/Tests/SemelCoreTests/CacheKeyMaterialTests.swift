@@ -417,7 +417,8 @@ final class CacheKeyMaterialTests: SemelCoreTestCase {
 
     // MARK: - How an entry is stored
 
-    /// B-107. The entry's JSON is stored as its own bytes in a blob column. GRDB encodes a
+    /// B-107. The entry's JSON is stored as bytes in a blob column — compressed where that
+    /// is smaller, behind a header — and read back as the JSON itself. GRDB encodes a
     /// `[UInt8]` field as JSON text of one decimal integer per byte, about 3.5 bytes on
     /// disk for each byte of entry; a `Data` field is a blob.
     func test_anEntryIsStoredAsABlobOfItsOwnBytes() throws {
@@ -430,7 +431,8 @@ final class CacheKeyMaterialTests: SemelCoreTestCase {
             return (stored["type"] as String, stored["length"] as Int)
         }
         XCTAssertEqual(type, "blob")
-        XCTAssertEqual(length, row.content.count, "one byte on disk for each byte of entry")
+        let headerLength = CompressedBytes.entryContent.headerLength
+        XCTAssertLessThanOrEqual(length, row.content.count + headerLength, "at most a byte on disk for each byte of entry")
         XCTAssertEqual(row.content.first, UInt8(ascii: "{"), "the content is the entry's JSON itself")
     }
 }
