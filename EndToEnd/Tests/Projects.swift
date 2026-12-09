@@ -157,10 +157,14 @@ enum Projects {
             }
         })
 
+    /// Pinned at upstream's "resolve remaining iOS 27 diagnostics": before it the sources do
+    /// not compile against the iOS 27 SDK, whose SwiftUI `Document` makes SwiftSoup's
+    /// ambiguous in `Models`, under Xcode's own build as under Semel's. From it the packages
+    /// declare `.defaultIsolation(MainActor.self)`.
     static let icecubes = Project(
         name: "icecubes",
         source: .git(url: "https://github.com/Dimillian/IceCubesApp.git",
-                     commit: "3dc60a80a66db2c3a92c517b38398246ef4ea1b9",
+                     commit: "7030e03f619e270b3ff8701c3ec0a51887ad77e7",
                      subfolder: "Packages"),
         buildFolder: "Packages",
         platform: "ios-simulator",
@@ -181,7 +185,7 @@ enum Projects {
     static let icecubesApp = Project(
         name: "icecubes-app",
         source: .git(url: "https://github.com/Dimillian/IceCubesApp.git",
-                     commit: "3dc60a80a66db2c3a92c517b38398246ef4ea1b9",
+                     commit: "7030e03f619e270b3ff8701c3ec0a51887ad77e7",
                      subfolder: "."),
         buildFolder: "icecubes-app",
         platform: "ios-simulator",
