@@ -35,11 +35,19 @@ class CacheServerTestCase: XCTestCase {
         CacheHome(folder: homeFolder)
     }
 
+    /// A floor over a volume with room to spare, for a test that is not about the disk.
+    func roomyFloor() -> FreeSpaceFloor {
+        FreeSpaceFloor(keepFree: ByteCount(bytes: 0), volume: FakeVolumeSpace(free: Int.max / 4),
+                       readingInterval: FreeSpaceFloor.defaultReadingInterval, now: { 0 })
+    }
+
     /// A store over an index in memory and an object store in the test's home.
-    func makeStore(limit: ByteCount = ByteCount.gibibytes(1), requestsPerUse: Int = 1_000) throws -> CacheServerStore {
+    func makeStore(limit: ByteCount = ByteCount.gibibytes(1), floor: FreeSpaceFloor? = nil,
+                   requestsPerUse: Int = 1_000) throws -> CacheServerStore {
         try CacheServerStore(database: CacheIndexDatabase(),
                              objectStore: DataObjectStore(storeRoot: home.objectsFolder),
                              limit: limit,
+                             floor: floor ?? roomyFloor(),
                              requestsPerUse: requestsPerUse)
     }
 
@@ -48,6 +56,7 @@ class CacheServerTestCase: XCTestCase {
         try CacheServerStore(database: CacheIndexDatabase(filePath: home.indexFile.path),
                              objectStore: DataObjectStore(storeRoot: home.objectsFolder),
                              limit: limit,
+                             floor: roomyFloor(),
                              requestsPerUse: requestsPerUse)
     }
 
@@ -79,6 +88,21 @@ class CacheServerTestCase: XCTestCase {
     /// The bytes of an entry, opaque to the server.
     func entryBytes(_ seed: String) -> Data {
         Data("{\"entry\":\"\(seed)\"}".utf8)
+    }
+}
+
+/// A volume whose free space a test sets, and whose readings it counts.
+final class FakeVolumeSpace: VolumeSpace {
+    var free: Int?
+    private(set) var readings = 0
+
+    init(free: Int?) {
+        self.free = free
+    }
+
+    func freeBytes() -> Int? {
+        readings += 1
+        return free
     }
 }
 

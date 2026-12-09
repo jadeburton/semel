@@ -59,7 +59,10 @@ public final class CacheServer {
         let store = try CacheServerStore(database: database,
                                          objectStore: DataObjectStore(storeRoot: home.objectsFolder),
                                          limit: configuration.limit ?? CacheServerConfiguration.defaultLimit,
+                                         floor: FreeSpaceFloor(keepFree: configuration.keepFree ?? CacheServerConfiguration.defaultKeepFree,
+                                                               home: home.folder),
                                          requestsPerUse: Self.requestsPerUse)
+        try store.enforceLimits()
         let handler = CacheRequestHandler(store: store, writers: configuration.writers ?? CacheServerConfiguration.defaultWriters)
 
         self.home          = home
@@ -91,11 +94,13 @@ public final class CacheServer {
     public var banner: [String] {
         let listen  = configuration.listen.map { CacheAddress(host: $0.host, port: port ?? $0.port) }
         let limit   = configuration.limit ?? CacheServerConfiguration.defaultLimit
+        let keepFree = configuration.keepFree ?? CacheServerConfiguration.defaultKeepFree
         let writers = configuration.writers ?? CacheServerConfiguration.defaultWriters
         return ["semel-cache, protocol \(ProtocolVersion.current)",
                 "Home:    \(home.folder.path)",
                 "Listen:  \(listen?.description ?? "-")",
                 "Limit:   \(limit) (\(limit.exactText))",
+                "Keeps:   \(keepFree) free (\(keepFree.exactText))",
                 "Writers: \(writers.rawValue)"]
     }
 }

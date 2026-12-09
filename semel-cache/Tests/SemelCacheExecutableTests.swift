@@ -101,6 +101,7 @@ final class SemelCacheExecutableTests: CacheServerTestCase {
         XCTAssertEqual(running.status, 0, running.output)
         XCTAssertTrue(running.output.contains("answering at 127.0.0.1:\(port)"), running.output)
         XCTAssertTrue(running.output.contains("entries  2"), running.output)
+        XCTAssertTrue(running.output.contains("to keep free"), "the floor is shown beside the limit: \(running.output)")
         XCTAssertTrue(running.output.contains("hits     1 since the server started"), running.output)
         XCTAssertTrue(running.output.contains("misses   1 since the server started"), running.output)
 

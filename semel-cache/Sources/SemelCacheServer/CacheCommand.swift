@@ -23,17 +23,21 @@ public enum CacheCommand: Equatable {
     case help
 
     public static let usage = """
-        usage: semel-cache serve  --home <folder> [--listen <host:port>] [--limit <size>] [--writers all|none]
+        usage: semel-cache serve  --home <folder> [--listen <host:port>] [--limit <size>] [--keep-free <size>]
+                                  [--writers all|none]
                semel-cache status --home <folder>
                semel-cache purge  --home <folder> <key> | --all
 
         serve   runs the shared cache over TCP. The settings given are written to
                 semel.cache.config in the home and read from it at every start, so a later
                 `serve --home <folder>` starts as this one did. --limit is the size of the
-                objects the entries may hold (default 10G); --writers says whether clients
-                that ask to write may (default none: every client reads only).
-        status  prints the entries, the bytes they hold against the limit, and — from a
-                running server — its hits and misses since it started.
+                objects the entries may hold (default 10G); --keep-free is the free space the
+                server keeps on the volume holding its home, trimming below it (default 10G);
+                --writers says whether clients that ask to write may (default none: every
+                client reads only).
+        status  prints the entries, the bytes they hold against the limit, the free space
+                the volume has against the floor, and — from a running server — its hits and
+                misses since it started.
         purge   removes one entry by its key, or every entry and every object. Through the
                 running server when there is one; on the home itself when there is none.
         """
@@ -61,9 +65,14 @@ public enum CacheCommand: Equatable {
                     settings.listen = address
                 case "--limit":
                     guard let limit = ByteCount(parsing: value) else {
-                        throw CacheCommandError.notASize(value)
+                        throw CacheCommandError.notASize(value, flag: flag)
                     }
                     settings.limit = limit
+                case "--keep-free":
+                    guard let keepFree = ByteCount(parsing: value) else {
+                        throw CacheCommandError.notASize(value, flag: flag)
+                    }
+                    settings.keepFree = keepFree
                 case "--writers":
                     guard let writers = CacheWriters(rawValue: value) else {
                         throw CacheCommandError.notWriters(value)
@@ -129,7 +138,7 @@ public enum CacheCommandError: Error, Equatable, CustomStringConvertible, Locali
     case missingValue(String)
     case unknownArgument(String, verb: String)
     case notAnAddress(String)
-    case notASize(String)
+    case notASize(String, flag: String)
     case notWriters(String)
     case notAKey(String)
     case purgeNeedsOneTarget
@@ -148,8 +157,8 @@ public enum CacheCommandError: Error, Equatable, CustomStringConvertible, Locali
             return "'\(argument)' is not an argument of \(verb)"
         case .notAnAddress(let value):
             return "'\(value)' is not a host and port for --listen; give one as 127.0.0.1:7070"
-        case .notASize(let value):
-            return "'\(value)' is not a size for --limit; give bytes, or a number with K, M or G after it — 512M, 20G"
+        case .notASize(let value, let flag):
+            return "'\(value)' is not a size for \(flag); give bytes, or a number with K, M or G after it — 512M, 20G"
         case .notWriters(let value):
             return "'\(value)' is not who may write; --writers is all or none"
         case .notAKey(let value):

@@ -49,6 +49,7 @@ public enum CacheAdministration {
             return ["semel-cache in \(home.folder.path), answering at \(address)",
                     "entries  \(status.entries)",
                     "bytes    \(status.bytes) of a \(status.limit) limit",
+                    diskLine(home: home, configuration: configuration),
                     "hits     \(status.hits) since the server started",
                     "misses   \(status.misses) since the server started"]
         }
@@ -68,7 +69,18 @@ public enum CacheAdministration {
         return ["semel-cache in \(home.folder.path), not running",
                 "entries  \(entries)",
                 "bytes    \(ByteCount(bytes: bytes)) of a \(limit) limit",
+                diskLine(home: home, configuration: configuration),
                 "hits and misses are counted by a running server"]
+    }
+
+    /// The volume's free space against the floor the server keeps: read here, since `status`
+    /// runs on the machine that holds the home.
+    private static func diskLine(home: CacheHome, configuration: CacheServerConfiguration) -> String {
+        let keepFree = configuration.keepFree ?? CacheServerConfiguration.defaultKeepFree
+        guard let free = FolderVolumeSpace(folder: home.folder).freeBytes() else {
+            return "disk     free space unknown, \(keepFree) to keep free"
+        }
+        return "disk     \(ByteCount(bytes: free)) free, \(keepFree) to keep free"
     }
 
     // MARK: - purge
@@ -92,6 +104,8 @@ public enum CacheAdministration {
         let store = try CacheServerStore(database: CacheIndexDatabase(filePath: home.indexFile.path),
                                          objectStore: DataObjectStore(storeRoot: home.objectsFolder),
                                          limit: configuration.limit ?? CacheServerConfiguration.defaultLimit,
+                                         floor: FreeSpaceFloor(keepFree: configuration.keepFree ?? CacheServerConfiguration.defaultKeepFree,
+                                                               home: home.folder),
                                          requestsPerUse: CacheServer.requestsPerUse)
         defer { store.close() }
         let (response, _) = store.complete(store.prepare(request, body: nil))
