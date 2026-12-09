@@ -1703,6 +1703,31 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
                       "got:\n\(forIOS)")
     }
 
+    /// IceCubes' packages: `.defaultIsolation(MainActor.self)` makes every declaration of
+    /// the target main-actor isolated unless it says otherwise, so a call from one to
+    /// another's initializer compiles only with it. `nil`, written `nonisolated`, is carried
+    /// as well: it is what a later setting would override.
+    func test_aTargetsDefaultIsolationReachesItsCompiler() throws {
+        for isolation in ["MainActor", "nonisolated"] {
+            let manifest = """
+                {
+                  "name": "Account",
+                  "dependencies": [],
+                  "products": [{"name": "Account", "targets": ["Account"], "type": {"library": ["automatic"]}}],
+                  "targets": [
+                    {"name": "Account", "type": "regular", "path": "Sources/Account", "dependencies": [],
+                     "settings": [
+                       {"kind": {"swiftLanguageMode": {"_0": "6"}}, "tool": "swift"},
+                       {"kind": {"defaultIsolation": {"_0": "\(isolation)"}}, "tool": "swift"}
+                     ]}
+                  ]
+                }
+                """
+            let compiler = try funcDefinition("compilerAccount", in: try formula(json: manifest))
+            XCTAssertTrue(compiler.contains("defaultIsolation: '\(isolation)', "), "got:\n\(compiler)")
+        }
+    }
+
     /// A dependency conditional on platforms — LanguageClient's `.product(name: "ProcessEnv",
     /// …, condition: .when(platforms: [.macOS]))` — is one where it holds and nowhere else,
     /// and the conversion asks for the platform to know (B-77). It was dropped everywhere:
