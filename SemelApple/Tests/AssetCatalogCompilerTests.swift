@@ -147,11 +147,11 @@ final class AssetCatalogCompilerTests: SemelAppleTestCase {
 
     // MARK: - Asset symbols (B-77 item 10)
 
-    /// Asked for, a second run over the same catalogs writes their Swift symbols — the
-    /// compile's arguments less its icon and plist, and the symbols' — published as actool
-    /// wrote them on a port of their own; not asked for, there is one run and the port is
-    /// empty.
-    func test_aSecondRunWritesTheSymbolsWhenAsked() throws {
+    /// Asked for, a run after the two compiles that agree writes the catalogs' Swift symbols
+    /// — the compile's arguments less its icon and plist, and the symbols' — published as
+    /// actool wrote them on a port of their own; not asked for, there are only the compiles
+    /// and the port is empty.
+    func test_aRunOfItsOwnWritesTheSymbolsWhenAsked() throws {
         let symbols = AssetSymbolSettings(bundleIdentifier: "app.codeedit.CodeEdit", generatesExtensions: true,
                                           frameworks: "SwiftUI UIKit AppKit")
         executor.producedTrees["out"] = ["Assets.car": try AssetCatalogCanonicaliserTests.widgetsCatalog(1)]
@@ -160,7 +160,7 @@ final class AssetCatalogCompilerTests: SemelAppleTestCase {
 
         let output = try processWholeCatalog(appIcon: "AppIcon", symbols: symbols)
 
-        XCTAssertEqual(executor.invocations.count, 2)
+        XCTAssertEqual(executor.invocations.count, 3, "two compiles that agree, then the symbols")
         XCTAssertEqual(executor.invocations.first?.arguments.contains("--bundle-identifier"), false, "the compile is as it was")
         XCTAssertEqual(executor.lastArguments, [
             "Assets.xcassets",
@@ -183,7 +183,7 @@ final class AssetCatalogCompilerTests: SemelAppleTestCase {
         XCTAssertEqual(try treeManifest(from: output.outputValues[AssetCatalogCompiler.output]).entries.map(\.path), ["Assets.car"])
 
         _ = try processWholeCatalog()
-        XCTAssertEqual(executor.invocations.count, 3, "no symbols asked for, one run")
+        XCTAssertEqual(executor.invocations.count, 5, "no symbols asked for, the two compiles alone")
         XCTAssertFalse(executor.lastArguments.contains { $0.contains("symbol") }, "\(executor.lastArguments)")
     }
 
@@ -282,6 +282,56 @@ final class AssetCatalogCompilerTests: SemelAppleTestCase {
 
         XCTAssertEqual(published[0], published[1])
         XCTAssertEqual(published[0], try AssetCatalogCanonicaliser.canonicalise(try AssetCatalogCanonicaliserTests.widgetsCatalog(1)).bytes.intern())
+    }
+
+    /// The widgets catalog with one byte of its first rendition changed: an image actool drew
+    /// differently on one compile, which no canonical form can undo.
+    private func catalogDrawnDifferently(_ variant: UInt8) throws -> [UInt8] {
+        let original = try AssetCatalogCanonicaliserTests.widgetsCatalog(1)
+        let store    = try BOMStore(bytes: original)
+        let entry    = try XCTUnwrap(try BOMTree.leafEntries(store: store, variable: XCTUnwrap(store.variable(named: "RENDITIONS"))).first)
+        let value    = try store.block(entry.valueOrChild, referredToBy: "test")
+        let offset   = try XCTUnwrap(original.firstRange(of: value)).upperBound - 1
+
+        var drawn = original
+        drawn[offset] ^= variant
+        return drawn
+    }
+
+    /// A compile actool drew differently is not what is published: the catalog is compiled
+    /// again until two compiles come out as one canonical tree, and that tree is published.
+    func test_aCompileDrawnDifferentlyIsCompiledAgainUntilTwoAgree() throws {
+        let drawn    = try catalogDrawnDifferently(0x01)
+        let expected = try AssetCatalogCanonicaliserTests.widgetsCatalog(1)
+        executor.producedTreesByRun = [["out": ["Assets.car": drawn]],
+                                       ["out": ["Assets.car": expected]],
+                                       ["out": ["Assets.car": expected]]]
+        executor.producedFiles["partial.plist"] = Array("<plist/>".utf8)
+
+        let output = try processWholeCatalog()
+
+        XCTAssertEqual(executor.invocations.count, 3, "the first compile disagreed with the second, the third agreed")
+        let tree = try treeManifest(from: output.outputValues[AssetCatalogCompiler.output])
+        XCTAssertEqual(tree.entries.map(\.hash), [try AssetCatalogCanonicaliser.canonicalise(expected).bytes.intern()])
+        XCTAssertEqual(try output.outputValues[AssetCatalogCompiler.partialInfoPlist]?.expectValue().resolveAsString(), "<plist/>")
+    }
+
+    /// A catalog no two compiles agree on is published nowhere, naming the file that
+    /// differed.
+    func test_aCatalogNoTwoCompilesAgreeOnIsRefused() throws {
+        executor.producedTreesByRun = try (1...AssetCatalogCompiler.maximumCompiles).map { variant in
+            ["out": ["Assets.car": try catalogDrawnDifferently(UInt8(variant))]]
+        }
+        executor.producedFiles["partial.plist"] = Array("<plist/>".utf8)
+
+        let output = try processWholeCatalog()
+
+        XCTAssertEqual(executor.invocations.count, AssetCatalogCompiler.maximumCompiles)
+        for port in [AssetCatalogCompiler.output, AssetCatalogCompiler.partialInfoPlist] {
+            let document = try XCTUnwrap(output.outputValues[port]?.errorDocument, "\(port) must carry the error")
+            XCTAssertEqual(document.diagnostic, .engine(.toolOutputVaries(tool: "actool", path: "Assets.car")))
+            XCTAssertEqual(document.subject, .resource(path: "input:/app/Assets.xcassets"))
+        }
     }
 
     /// An Assets.car the canonicaliser cannot read is published nowhere: the tree and the
