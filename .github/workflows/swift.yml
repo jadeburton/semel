@@ -143,6 +143,27 @@ jobs:
           swift --version
           xcrun simctl list runtimes | grep -i ios || true
 
+      # semelserv asks the machine for its tools and their versions as it starts (tool
+      # discovery: xcrun, actool, ibtool, the compilers). On a fresh VM the first of those
+      # calls are slow, and the first end-to-end test to start a server waited out its 30 s
+      # for the socket (c-hello, from when the root package ran in halves and that test
+      # became the first in its half). One server is started and stopped here, timed, so the
+      # tests start servers on a machine that has answered once, and the step's log says
+      # what a cold start took.
+      - name: Start a server once
+        run: |
+          scripts/build.sh build --product semelserv
+          home=$(mktemp -d)
+          started=$(date +%s)
+          SEMEL_HOME="$home" SEMEL_SOCKET="$home/semelserv.sock" .build/debug/semelserv > "$home/server.log" 2>&1 &
+          server=$!
+          until [ -S "$home/semelserv.sock" ] || [ $(( $(date +%s) - started )) -ge 300 ]; do sleep 1; done
+          echo "semelserv answered after $(( $(date +%s) - started )) s"
+          kill "$server"
+          wait "$server" || true
+          cat "$home/server.log"
+          grep -q '^Socket:' "$home/server.log"
+
       - name: Test the root package (${{ matrix.part }})
         env:
           SELECTION: ${{ matrix.selection }}
