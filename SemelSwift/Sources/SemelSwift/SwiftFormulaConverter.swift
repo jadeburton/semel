@@ -200,7 +200,10 @@ struct SwiftFormulaConverter: Node {
     /// 40: an executable target a dependency names is linked into a test bundle only, never
     /// into another product.
     /// 41: a target's `.defaultIsolation` reaches its compiler, `defaultIsolation`.
-    public static let implementationVersion = 41
+    /// 42: a package is built with the traits its dependents ask for, `.package(…, traits:)`,
+    /// computed over `workspaceRoots` when given, and each trait a package is built with is
+    /// a compilation condition of its Swift targets (SE-0450).
+    public static let implementationVersion = 42
 
     /// The config namespaces a formula this converter emits selects from. `prepare`
     /// writes a block for each of these and no other, because a block nothing reads is
@@ -296,6 +299,38 @@ struct SwiftFormulaConverter: Node {
 
     /// The property `buildRoot` reads.
     static let rootProperty = "root"
+
+    /// `workspaceRoots: 'input:/App/Packages/Search,input:/App/Packages/Storage'`: every
+    /// package of the workspace this one is built in, comma-separated and sorted, each
+    /// relative to the build root unless in the input file system. Xcode resolves package
+    /// traits once for its whole workspace, while `XcodeFormulaEmitter` includes each
+    /// package as a conversion of its own; a package that is a root in one conversion and
+    /// a dependency in another would otherwise be built with its defaults in the first and
+    /// with what its dependents ask for in the second, two definitions of each of its funcs
+    /// that the merge refuses. Each conversion therefore computes every package's traits
+    /// from all these roots (`TraitWalk`), and builds only what its own package reaches.
+    /// Without the property the converted package is its own workspace.
+    static let workspaceRootsProperty = "workspaceRoots"
+
+    /// The packages traits are computed from: `workspaceRoots` and the converted package,
+    /// which is always a root of its own conversion, sorted.
+    func workspaceRoots(packageFolder: String, root: String) throws -> [String] {
+        guard let text = thisNode.properties[Self.workspaceRootsProperty], !text.isEmpty else {
+            return [packageFolder]
+        }
+        var workspaceFolders: Set<String> = [packageFolder]
+        for entry in text.split(separator: ",") {
+            let written = entry.trimmingCharacters(in: .whitespaces)
+            let folder = written.hasPrefix(FileSystemName.input + "/") ? written : resolveRelativePath(written, from: root)
+            // A folder that climbs out of the file system resolves to nothing.
+            guard !written.isEmpty, !folder.isEmpty else {
+                throw ErrorCondition.settingNotAccepted(key: Self.workspaceRootsProperty, value: text,
+                                                        accepted: ["package folders, comma-separated"])
+            }
+            workspaceFolders.insert(folder)
+        }
+        return workspaceFolders.sorted()
+    }
 
     // MARK: - Tests (B-172)
 
@@ -464,8 +499,10 @@ struct SwiftFormulaConverter: Node {
         }
 
         // ── already-received external manifests ───────────────────────────────
-        // Wire key = resolved input-filesystem path of the external package root.
-        var availableManifests: [String: SPMManifest] = [:]
+        // Wire key = resolved input-filesystem path of the external package root. Every
+        // target as declared: which of its dependencies and settings hold is decided by the
+        // traits the walks below find.
+        var declaredManifests: [String: SPMManifest] = [:]
 
         for (extPath, nodeValue) in input.inputValues[Self.externalPackageJSONs] ?? [:] {
 
@@ -474,8 +511,16 @@ struct SwiftFormulaConverter: Node {
                 continue
             }
 
-            availableManifests[extPath] = manifest
+            declaredManifests[extPath] = manifest
         }
+
+        // ── every package's traits, from the workspace's roots (SE-0450) ──────
+        let traitWalk = walkTraits(roots: try workspaceRoots(packageFolder: rootPackageFolder,
+                                                             root: buildRoot(defaultingTo: rootPackageFolder)),
+                                   rootPackageFolder: rootPackageFolder,
+                                   rootManifest: rootManifest,
+                                   manifests: declaredManifests,
+                                   buildsTests: buildsTests)
 
         // ── BFS: discover all transitively needed external packages ───────────
         // Each run reaches one more nesting level; missing manifests are requested
@@ -485,11 +530,12 @@ struct SwiftFormulaConverter: Node {
         var specs: [String: GraphSpecNode] = [:]
         // Path -> the repository URL or registry package it stands for, nil when the
         // manifest named the path itself. Only ever read to explain a stall.
-        var originOfExpectedPath: [String: PackageOrigin?] = [:]
+        var originOfExpectedPath: [String: PackageOrigin?] = traitWalk.origins
         var bfsIndex = 0
 
         while bfsIndex < bfsQueue.count {
-            let (manifestPath, manifest) = bfsQueue[bfsIndex]; bfsIndex += 1
+            let (manifestPath, declared) = bfsQueue[bfsIndex]; bfsIndex += 1
+            let manifest = declared.holding(enabledTraits: traitWalk.traits(of: manifestPath))
 
             // A package converted for itself builds every target, as SwiftPM builds a root
             // package's; one depended on — reached from it, or vendored under the root's
@@ -526,10 +572,18 @@ struct SwiftFormulaConverter: Node {
                     rootPackageFolder: buildRoot(defaultingTo: rootPackageFolder))
                 originOfExpectedPath[extPath] = dependency.origin
 
-                if let extManifest = availableManifests[extPath] {
+                if let extManifest = declaredManifests[extPath] {
                     bfsQueue.append((extPath, extManifest))
                 }
             }
+        }
+
+        // Of the manifests read, the packages this one reaches, each as its traits have it;
+        // the rest of the workspace is read for the traits it asks for and nothing else.
+        rootManifest = rootManifest.holding(enabledTraits: traitWalk.traits(of: rootPackageFolder))
+        var availableManifests: [String: SPMManifest] = [:]
+        for folder in specs.keys.sorted() {
+            availableManifests[folder] = declaredManifests[folder]?.holding(enabledTraits: traitWalk.traits(of: folder))
         }
 
         // ── the lock beside every vendored package (B-06) ────────────────────
@@ -538,7 +592,7 @@ struct SwiftFormulaConverter: Node {
             packageFolders: [rootPackageFolder] + Array(specs.keys),
             dependenciesFolder: "\(buildRoot(defaultingTo: rootPackageFolder))/\(Self.dependenciesFolderName)")
         let lockValues = input.inputValues[Self.dependencyLocks] ?? [:]
-        var demands = Demands(packageManifests: specs,
+        var demands = Demands(packageManifests: traitWalk.specs.merging(specs) { _, reached in reached },
                               locks: lockCheck.lockSpecs,
                               contentRoots: lockCheck.contentRootSpecs(locks: lockValues),
                               wholeContentRoots: lockCheck.wholeContentRootSpecs(locks: lockValues))
@@ -567,7 +621,7 @@ struct SwiftFormulaConverter: Node {
         demands.targetFolderParents = defaultFolders.specs
 
         // ── wait until every expected manifest has been received ──────────────
-        let missing = specs.keys.filter { availableManifests[$0] == nil }
+        let missing = demands.packageManifests.keys.sorted().filter { declaredManifests[$0] == nil }
 
         guard missing.isEmpty else {
             demands.awaitedPackageFolders = Dictionary(uniqueKeysWithValues: missing.map { ($0, .folderManifest(at: $0)) })
@@ -815,6 +869,106 @@ struct SwiftFormulaConverter: Node {
         return .init(outputValues: [Self.formulaOutput: try document.published(),
                                     Self.infoLog: .value("")],
                      inputWireSpecs: demands.wireSpecs(selfWiring: selfWiringSpecs))
+    }
+
+    // MARK: - Traits (SE-0450)
+
+    /// The traits every package of the workspace is built with, and the readers of the
+    /// manifests the walk read to find them.
+    private struct TraitWalk {
+        /// The reader of every root and every package walked, but the converted one's, by
+        /// folder: the workspace's manifests, which this conversion waits for as it waits
+        /// for its own dependencies'.
+        var specs: [String: GraphSpecNode] = [:]
+        /// What each of those stands for, as the closure walk records it.
+        var origins: [String: PackageOrigin?] = [:]
+        /// By package folder. Only looked up, never iterated.
+        var enabledTraits: [String: Set<String>] = [:]
+
+        /// The traits `folder` is built with; none for a package no walk has reached.
+        func traits(of folder: String) -> Set<String> {
+            enabledTraits[folder] ?? []
+        }
+    }
+
+    /// Every package's traits as SwiftPM resolves them for a workspace whose roots are
+    /// `roots` (SE-0450). A root gets its default traits. A dependency gets every trait its
+    /// dependents ask for — `.defaults` its default traits, a request `.when(traits:)` only
+    /// while the dependent has one of those on, and no `traits:` at all the defaults — and
+    /// each trait the enabled ones enable in turn. A trait turned on can turn on a
+    /// dependency or a request further down, of a package already walked, so the walk is
+    /// repeated until no package gains a trait; traits only ever grow, so it ends, and at
+    /// the one least set whatever order the packages are met in.
+    ///
+    /// The result has to be the same in every conversion given the same roots, or a package
+    /// two conversions build is defined twice, differently. So what is walked is decided by
+    /// the workspace alone: a root's every target, as SwiftPM resolves a root package — but
+    /// a vendored root's products, which is what the project uses of it — and of any other
+    /// package what its products reach. The one exception is the converted package's tests,
+    /// walked when it builds them, as the closure walk does.
+    private func walkTraits(roots: [String], rootPackageFolder: String, rootManifest: SPMManifest,
+                            manifests: [String: SPMManifest], buildsTests: Bool) -> TraitWalk {
+        let buildRootFolder = buildRoot(defaultingTo: rootPackageFolder)
+        let rootFolders = Set(roots)
+        func manifest(at folder: String) -> SPMManifest? {
+            folder == rootPackageFolder ? rootManifest : manifests[folder]
+        }
+        func readerSpec(_ folder: String) -> GraphSpecNode {
+            Self.packageReaderSpec(packageFilePath: "\(folder)/Package.swift", rootPackageFolder: buildRootFolder)
+        }
+
+        var walk = TraitWalk()
+        for folder in roots where folder != rootPackageFolder {
+            walk.specs[folder] = readerSpec(folder)
+        }
+        for folder in roots {
+            walk.enabledTraits[folder] = manifest(at: folder)?.enabledTraits(requested: [SPMTraitRequest.defaultTraitName])
+        }
+
+        var grew = true
+        while grew {
+            grew = false
+            var queue = roots
+            var visited = rootFolders
+            var queueIndex = 0
+            while queueIndex < queue.count {
+                let folder = queue[queueIndex]
+                queueIndex += 1
+                guard let declared = manifest(at: folder) else {
+                    continue
+                }
+                let folderTraits = walk.traits(of: folder)
+                let holding = declared.holding(enabledTraits: folderTraits)
+                let isWorkspaceRoot = rootFolders.contains(folder) && !isVendored(folder, root: buildRootFolder)
+                let builtTargets = isWorkspaceRoot ? nil : productsToBuild(in: holding).flatMap(\.targets)
+                let dependencies = holding.referencedDependencies(reachedFrom: builtTargets,
+                                                                  includingTests: buildsTests && folder == rootPackageFolder)
+                for dependency in dependencies {
+                    let dependencyFolder = dependency.resolvedPath(declaringPackage: folder, root: buildRootFolder,
+                                                                   resolve: resolveRelativePath)
+                    guard dependencyFolder.hasPrefix(FileSystemName.input + "/") else {
+                        continue
+                    }
+                    if dependencyFolder != rootPackageFolder, walk.specs[dependencyFolder] == nil {
+                        walk.specs[dependencyFolder] = readerSpec(dependencyFolder)
+                        walk.origins[dependencyFolder] = dependency.origin
+                    }
+                    guard let dependencyManifest = manifest(at: dependencyFolder) else {
+                        continue
+                    }
+                    let requested = dependencyManifest.enabledTraits(
+                        requested: dependency.requestedTraits(dependentTraits: folderTraits))
+                    if !requested.isSubset(of: walk.traits(of: dependencyFolder)) {
+                        walk.enabledTraits[dependencyFolder, default: []].formUnion(requested)
+                        grew = true
+                    }
+                    if visited.insert(dependencyFolder).inserted {
+                        queue.append(dependencyFolder)
+                    }
+                }
+            }
+        }
+        return walk
     }
 
     // MARK: - Resources a target lacks
@@ -1157,7 +1311,12 @@ struct SwiftFormulaConverter: Node {
 
     private struct SPMManifest: Decodable {
         let name: String
+        /// Every target as declared, each with all its trait-conditional dependencies and
+        /// settings until `holding(enabledTraits:)` keeps the ones a build's traits hold.
         var targets: [SPMTarget]
+        /// The traits each declared trait enables in turn, by name, `default` among them for
+        /// `.default(enabledTraits:)`. Only ever looked up, never iterated.
+        let impliedTraits: [String: [String]]
         let products: [SPMProduct]
         /// Package dependencies as local paths relative to this manifest, each carrying
         /// enough of where it came from to explain itself when nothing is at that path.
@@ -1223,52 +1382,55 @@ struct SwiftFormulaConverter: Node {
         }
 
         init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            name = try c.decode(String.self,      forKey: .name)
-            let enabledTraits = Self.enabledTraits(declared: (try? c.decodeIfPresent([Trait].self, forKey: .traits)) ?? [])
-            targets = try c.decode([SPMTarget].self, forKey: .targets).map { $0.holding(enabledTraits: enabledTraits) }
-            products = try c.decode([SPMProduct].self, forKey: .products)
-            let rawDeps = (try? c.decode([AnySPMDependency].self, forKey: .dependencies)) ?? []
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            name = try container.decode(String.self,      forKey: .name)
+            let declared = (try? container.decodeIfPresent([Trait].self, forKey: .traits)) ?? []
+            impliedTraits = Dictionary(declared.map { ($0.name, $0.enabledTraits ?? []) },
+                                       uniquingKeysWith: { first, _ in first })
+            targets = try container.decode([SPMTarget].self, forKey: .targets)
+            products = try container.decode([SPMProduct].self, forKey: .products)
+            let rawDeps = (try? container.decode([AnySPMDependency].self, forKey: .dependencies)) ?? []
             packageDependencies = rawDeps.flatMap { $0.dependencies }
-            let toolsVersion = try? c.decode(ToolsVersion.self, forKey: .toolsVersion)
-            let declaredModes = (try? c.decodeIfPresent([String].self, forKey: .swiftLanguageVersions)) ?? nil
+            let toolsVersion = try? container.decode(ToolsVersion.self, forKey: .toolsVersion)
+            let declaredModes = (try? container.decodeIfPresent([String].self, forKey: .swiftLanguageVersions)) ?? nil
             languageMode = SwiftFormulaConverter.packageLanguageMode(toolsVersion: toolsVersion?.version,
                                                                      declaredModes: declaredModes)
-            defaultLocalization = (try? c.decodeIfPresent(String.self, forKey: .defaultLocalization)) ?? nil
+            defaultLocalization = (try? container.decodeIfPresent(String.self, forKey: .defaultLocalization)) ?? nil
         }
 
         static func decode(_ json: String) throws -> SPMManifest {
             try JSONDecoder().decode(SPMManifest.self, from: Data(json.utf8))
         }
 
-        /// The traits a build of this package enables: its default traits and the traits
-        /// they enable in turn, and nothing else — what SwiftPM enables for a package nobody
-        /// configures, which is what `prepare` resolved with. A target dependency or a
-        /// setting `.when(traits:)` none of these holds is dropped as the manifest is read
-        /// (`SPMTarget.holding(enabledTraits:)`), so a package only it names is neither
-        /// waited for nor linked: SQLite.swift's CSQLite and SQLCipher.swift, behind traits
-        /// IceCubes never enables, are packages SwiftPM never fetches.
-        ///
-        /// ISSUE: a dependent's `.package(…, traits:)` is not read, so a package built with
-        /// traits other than its defaults builds with its defaults here; and an enabled
-        /// trait is not defined as a compilation condition, as SwiftPM defines it for the
-        /// package's Swift targets.
-        private static func enabledTraits(declared: [Trait]) -> Set<String> {
-            let implied = Dictionary(declared.map { ($0.name, $0.enabledTraits ?? []) },
-                                     uniquingKeysWith: { first, _ in first })
+        /// The traits a request for `requested` enables in this package: each trait named,
+        /// `default` standing for the package's default traits, and every trait those enable
+        /// in turn (SE-0450). `default` itself is not a trait and is never among them.
+        func enabledTraits(requested: [String]) -> Set<String> {
             var enabled = Set<String>()
-            var pending = implied[defaultTraitName] ?? []
+            var pending = requested
             while let trait = pending.popLast() {
+                guard trait != SPMTraitRequest.defaultTraitName else {
+                    pending += impliedTraits[trait] ?? []
+                    continue
+                }
                 guard enabled.insert(trait).inserted else {
                     continue
                 }
-                pending += implied[trait] ?? []
+                pending += impliedTraits[trait] ?? []
             }
             return enabled
         }
 
-        /// The name `dump-package` gives a manifest's `.default(enabledTraits:)`.
-        private static let defaultTraitName = "default"
+        /// The manifest as a build with `enabledTraits` reads it: each target with only the
+        /// dependencies and settings those traits hold, and the traits as its compilation
+        /// conditions (`SPMTarget.holding(enabledTraits:)`). A package only a dropped
+        /// dependency names is neither waited for nor linked: SQLite.swift's CSQLite and
+        /// SQLCipher.swift, behind traits nobody asks for, are packages SwiftPM never fetches.
+        func holding(enabledTraits: Set<String>) -> SPMManifest {
+            var holding = self
+            holding.targets = targets.map { $0.holding(enabledTraits: enabledTraits) }
+            return holding
+        }
 
         /// The package dependencies some target actually uses — what SwiftPM itself checks
         /// out. A dependency declared for a plugin or for documentation (swift-markdown
@@ -1283,7 +1445,7 @@ struct SwiftFormulaConverter: Node {
         /// naming no dependency could be a product of any, so then every dependency is
         /// followed: waiting for one too many is a stall the user can see; dropping one
         /// that was needed is a compile failure that explains nothing. One behind a trait
-        /// the build does not enable is not here to follow (`enabledTraits`).
+        /// the build does not enable is not here to follow (`holding(enabledTraits:)`).
         ///
         /// A test target never counts: what only it uses — RevenueCat's Nimble — is not
         /// fetched by a consumer's resolution either. Of a package depended on, only the
@@ -1363,39 +1525,53 @@ struct SwiftFormulaConverter: Node {
         enum CodingKeys: String, CodingKey { case fileSystem, sourceControl, registry }
 
         init(from decoder: Decoder) throws {
-            let c             = try decoder.container(keyedBy: CodingKeys.self)
-            let fileSystem    = (try? c.decode([SPMFileSystemDependency].self,    forKey: .fileSystem))    ?? []
-            let sourceControl = (try? c.decode([SPMSourceControlDependency].self, forKey: .sourceControl)) ?? []
-            let registry      = (try? c.decode([SPMRegistryDependency].self,      forKey: .registry))      ?? []
+            let container     = try decoder.container(keyedBy: CodingKeys.self)
+            let fileSystem    = (try? container.decode([SPMFileSystemDependency].self,    forKey: .fileSystem))    ?? []
+            let sourceControl = (try? container.decode([SPMSourceControlDependency].self, forKey: .sourceControl)) ?? []
+            let registry      = (try? container.decode([SPMRegistryDependency].self,      forKey: .registry))      ?? []
 
             dependencies =
-                fileSystem.map { SPMPackageDependency.local(identity: $0.identity, path: $0.path) } +
+                fileSystem.map { local in
+                    SPMPackageDependency(source: .local(identity: local.identity, path: local.path),
+                                         traitRequests: local.traits ?? SPMTraitRequest.defaults)
+                } +
                 sourceControl.compactMap { control in
-                    control.repositoryName.map {
-                        SPMPackageDependency.vendored(identity: control.identity ?? $0, name: $0,
-                                                      origin: .repository(location: control.repositoryURL ?? $0))
+                    control.repositoryName.map { name in
+                        SPMPackageDependency(source: .vendored(identity: control.identity ?? name, name: name,
+                                                               origin: .repository(location: control.repositoryURL ?? name)),
+                                             traitRequests: control.traits ?? SPMTraitRequest.defaults)
                     }
                 } +
-                registry.map {
-                    SPMPackageDependency.vendored(identity: $0.identity, name: $0.identity,
-                                                  origin: .registry(identity: $0.identity))
+                registry.map { package in
+                    SPMPackageDependency(source: .vendored(identity: package.identity, name: package.identity,
+                                                           origin: .registry(identity: package.identity)),
+                                         traitRequests: package.traits ?? SPMTraitRequest.defaults)
                 }
         }
     }
 
-    /// Where a package dependency's sources are. A `local` one states its path in the
-    /// manifest, relative to the declaring package. A `vendored` one is a git or registry
-    /// package that `semel-swift` placed under the root's `Dependencies` folder; `origin`
-    /// names the repository URL or registry package the folder stands for — which is
-    /// exactly what a user needs told when nothing is at that path. `identity` is what a
-    /// target's `.product(name:package:)` names it by.
-    private enum SPMPackageDependency {
-        case local(identity: String, path: String)
-        case vendored(identity: String, name: String, origin: PackageOrigin)
+    /// One package dependency: where its sources are, and the traits the declaring package
+    /// asks it for.
+    private struct SPMPackageDependency {
+        /// Where a package dependency's sources are. A `local` one states its path in the
+        /// manifest, relative to the declaring package. A `vendored` one is a git or registry
+        /// package that `semel-swift` placed under the root's `Dependencies` folder; `origin`
+        /// names the repository URL or registry package the folder stands for — which is
+        /// exactly what a user needs told when nothing is at that path. `identity` is what a
+        /// target's `.product(name:package:)` names it by.
+        enum Source {
+            case local(identity: String, path: String)
+            case vendored(identity: String, name: String, origin: PackageOrigin)
+        }
+
+        let source: Source
+        /// `.package(…, traits:)`, in manifest order; a dependency that names none asks for
+        /// the defaults (`SPMTraitRequest.defaults`).
+        let traitRequests: [SPMTraitRequest]
 
         /// The dependency's folder in the input file system.
         func resolvedPath(declaringPackage: String, root: String, resolve: (String, String) -> String) -> String {
-            switch self {
+            switch source {
             case .local(_, let path):
                 return resolve(path, declaringPackage)
             case .vendored(_, let name, _):
@@ -1404,14 +1580,14 @@ struct SwiftFormulaConverter: Node {
         }
 
         var identity: String {
-            switch self {
+            switch source {
             case .local(let identity, _):       return identity
             case .vendored(let identity, _, _): return identity
             }
         }
 
         var origin: PackageOrigin? {
-            if case .vendored(_, _, let origin) = self { return origin }
+            if case .vendored(_, _, let origin) = source { return origin }
             return nil
         }
 
@@ -1419,22 +1595,67 @@ struct SwiftFormulaConverter: Node {
         /// by the repository's name, ignoring case as identities do.
         func isNamed(_ dependencyName: String) -> Bool {
             let lowercased = dependencyName.lowercased()
-            switch self {
+            switch source {
             case .local(let identity, _):
                 return identity.lowercased() == lowercased
             case .vendored(let identity, let name, _):
                 return identity.lowercased() == lowercased || name.lowercased() == lowercased
             }
         }
+
+        /// The traits the declaring package asks for, built with `dependentTraits`: each
+        /// request whose `.when(traits:)` holds, by name, `default` among them when asked.
+        func requestedTraits(dependentTraits: Set<String>) -> [String] {
+            traitRequests.filter { SwiftFormulaConverter.holds(traits: $0.condition, enabled: dependentTraits) }.map(\.name)
+        }
+    }
+
+    /// One entry of a package dependency's `traits` as `dump-package` emits it (SE-0450):
+    /// `{"name": "default"}` for `.defaults`, and `{"name": "FTS5", "condition": {"traits":
+    /// ["Search"]}}` for a trait asked for only while the declaring package's own `Search`
+    /// is on.
+    private struct SPMTraitRequest: Decodable, Equatable {
+        let name: String
+        /// The declaring package's traits any one of which makes the request count; nil
+        /// when it always counts.
+        let condition: [String]?
+
+        /// The name `dump-package` gives a manifest's `.default(enabledTraits:)`, and a
+        /// request's `.defaults`.
+        static let defaultTraitName = "default"
+
+        /// What a dependency that names no traits asks for: its defaults, as in SwiftPM.
+        static let defaults = [SPMTraitRequest(name: defaultTraitName, condition: nil)]
+
+        enum CodingKeys: String, CodingKey { case name, condition }
+
+        private struct Condition: Decodable {
+            let traits: [String]?
+        }
+
+        init(name: String, condition: [String]?) {
+            self.name      = name
+            self.condition = condition
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            name      = try container.decode(String.self, forKey: .name)
+            condition = try container.decodeIfPresent(Condition.self, forKey: .condition)?.traits
+        }
     }
 
     private struct SPMRegistryDependency: Decodable {
         let identity: String
+        /// nil when the entry has no `traits`, which asks for the defaults.
+        let traits: [SPMTraitRequest]?
     }
 
     private struct SPMFileSystemDependency: Decodable {
         let identity: String
         let path: String
+        /// nil when the entry has no `traits`, which asks for the defaults.
+        let traits: [SPMTraitRequest]?
     }
 
     private struct SPMSourceControlDependency: Decodable {
@@ -1445,20 +1666,23 @@ struct SwiftFormulaConverter: Node {
         let repositoryName: String?
         /// Kept verbatim so a stalled build can name what it is waiting for.
         let repositoryURL: String?
+        /// nil when the entry has no `traits`, which asks for the defaults.
+        let traits: [SPMTraitRequest]?
 
         private struct Location: Decodable {
             struct Remote: Decodable { let urlString: String }
             let remote: [Remote]?
         }
 
-        enum CodingKeys: String, CodingKey { case location, identity }
+        enum CodingKeys: String, CodingKey { case location, identity, traits }
 
         init(from decoder: Decoder) throws {
-            let c    = try decoder.container(keyedBy: CodingKeys.self)
-            let url  = (try? c.decode(Location.self, forKey: .location))?.remote?.first?.urlString
-            identity       = try? c.decode(String.self, forKey: .identity)
+            let container  = try decoder.container(keyedBy: CodingKeys.self)
+            let url        = (try? container.decode(Location.self, forKey: .location))?.remote?.first?.urlString
+            identity       = try? container.decode(String.self, forKey: .identity)
             repositoryURL  = url
             repositoryName = url.flatMap { Self.directoryName(forRepositoryURL: $0) }
+            traits         = try container.decodeIfPresent([SPMTraitRequest].self, forKey: .traits)
         }
 
         /// "https://github.com/groue/GRDB.swift.git" -> "GRDB.swift": the name
@@ -1561,14 +1785,21 @@ struct SwiftFormulaConverter: Node {
                 || dependencies.contains { $0.platforms != nil }
         }
 
+        /// Non-decoded. The traits its package is built with, sorted: each a compilation
+        /// condition of the target's Swift, after its own `.define`s, as SwiftPM adds them to
+        /// `SWIFT_ACTIVE_COMPILATION_CONDITIONS` — so `#if FTS5` compiles in. SwiftPM gives
+        /// them to no C-family compile.
+        var enabledTraits: [String] = []
+
         /// The target with only the dependencies and settings `enabledTraits` hold:
         /// one `.when(traits:)` holds when any trait it names is enabled, as in SwiftPM
-        /// (`SPMManifest.enabledTraits`).
+        /// (`SPMManifest.holding(enabledTraits:)`).
         func holding(enabledTraits: Set<String>) -> SPMTarget {
             var holding = self
             holding.dependencies   = dependencies.filter   { SwiftFormulaConverter.holds(traits: $0.traits, enabled: enabledTraits) }
             holding.swiftSettings  = swiftSettings.filter  { SwiftFormulaConverter.holds(traits: $0.traits, enabled: enabledTraits) }
             holding.linkerSettings = linkerSettings.filter { SwiftFormulaConverter.holds(traits: $0.traits, enabled: enabledTraits) }
+            holding.enabledTraits  = enabledTraits.sorted()
             return holding
         }
 
@@ -3621,7 +3852,7 @@ struct SwiftFormulaConverter: Node {
         // on it: GRDB 6 imports its `CSQLite` shims under it and the SDK's `SQLite3`
         // otherwise, which lacks them. And it names the package, so that a `package`
         // declaration is seen by the package's other targets.
-        derived["defines"] = ([Self.swiftPackageCondition] + swiftSettings.defines).joined(separator: ",")
+        derived["defines"] = ([Self.swiftPackageCondition] + swiftSettings.defines + target.enabledTraits).joined(separator: ",")
         if let packageName = target.packageName {
             derived["packageName"] = Self.c99Identifier(packageName)
         }

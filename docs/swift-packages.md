@@ -63,6 +63,24 @@ The macros a toolchain or a platform ships, `@Observable` and SwiftData's `@Mode
 nothing: the compiler finds them itself, and their files are part of the compiler's
 fingerprint in the cache key.
 
+**Traits.** Each package is built with the traits SwiftPM would resolve (SE-0450). The
+converted package gets its default traits. A dependency gets every trait its dependents ask
+for in `.package(…, traits:)`: `.defaults` is its default traits, a dependency declared with no
+`traits:` asks for the defaults, a list without `.defaults` turns them off, and a trait asked for
+`.when(traits:)` counts only while the dependent has one of those traits on. Every enabled
+trait also enables the traits it names. A target dependency or a setting behind a trait that is
+off is dropped, and a package that only such a dependency names is not waited for. Each
+enabled trait is a compilation condition of the package's Swift targets, so `#if FTS5`
+compiles in. A trait turned on can turn on a dependency or a request further down, so the
+walk repeats until no package gains a trait.
+
+Xcode resolves traits once for its whole workspace, and an Xcode project includes each of its
+packages as a conversion of its own. So every include carries
+`workspaceRoots: '<folder>,<folder>'`, the project's local packages and the remote ones it
+references, sorted. Each conversion computes traits from all of those roots, so a package
+gets the same traits, and so the same funcs, whether it is converted as a root or reached as
+a dependency. Without the property, the converted package is its own workspace.
+
 **Build-tool plugins** are not run. The conversion names them, and each target builds without
 them.
 

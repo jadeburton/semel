@@ -657,6 +657,12 @@ struct XcodeFormulaEmitter {
     /// dependency names no package, and its product is found by name among the funcs the
     /// included formulas define — `RSCoreResources` in the `RSCore` package's. A remote
     /// package is where the vendoring rule puts it, `Dependencies/<repository name>`.
+    ///
+    /// Xcode resolves package traits once for the whole workspace, so each conversion is
+    /// told every package included here as `workspaceRoots`, the same list on each: a
+    /// package reached from another is then built with the traits it has as a root, and
+    /// the two formulas define its funcs alike. The remote packages are among them, as the
+    /// project asks each for its defaults, as well as the local ones Xcode takes as roots.
     func includes(for targets: [XcodeProject.Target]) -> [String] {
         var folders: [String] = localPackagePaths.compactMap {
             XcodeProjectConverter.inputPath(of: $0, in: build.projectFolder)
@@ -666,11 +672,15 @@ struct XcodeFormulaEmitter {
                 folders.append("\(build.root)/Dependencies/\(name)")
             }
         }
+        let packages = Array(Set(folders)).sorted()
+        // A lone package is its own workspace, which is what a conversion without the
+        // property computes.
+        let workspace = packages.count > 1 ? ", workspaceRoots: '\(packages.joined(separator: ","))'" : ""
         // A package has two configurations, and Xcode builds it in Release for every one of
         // the project's but Debug.
         let configuration = build.configuration == "Debug" ? "" : ", configuration: 'release'"
-        return Array(Set(folders)).sorted().map {
-            "include funcs SwiftFormulaConverter(path: '\($0)', root: '\(build.root)'\(configuration)).formula"
+        return packages.map {
+            "include funcs SwiftFormulaConverter(path: '\($0)', root: '\(build.root)'\(configuration)\(workspace)).formula"
         }
     }
 

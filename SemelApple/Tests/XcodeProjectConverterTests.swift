@@ -392,7 +392,7 @@ final class XcodeProjectConverterTests: SemelAppleTestCase {
 
         let formula = try XCTUnwrap(output.outputValues[XcodeProjectConverter.formulaOutput]).expectValue().resolveAsString()
         let includedLocal = modules.filter {
-            formula.contains("include funcs SwiftFormulaConverter(path: 'input:/nnw/Modules/\($0)', root: 'input:/nnw').formula")
+            formula.contains("include funcs SwiftFormulaConverter(path: 'input:/nnw/Modules/\($0)', root: 'input:/nnw', workspaceRoots: '")
         }
         XCTAssertEqual(includedLocal, modules, formula)
 
@@ -401,7 +401,7 @@ final class XcodeProjectConverterTests: SemelAppleTestCase {
         var remoteProducts: Set<String> = []
         for case .remote(let product, let url) in project.targets.flatMap(\.packageProducts) {
             let folder = try XCTUnwrap(XcodeFormulaEmitter.repositoryName(forURL: url))
-            XCTAssertTrue(formula.contains("include funcs SwiftFormulaConverter(path: 'input:/nnw/Dependencies/\(folder)', root: 'input:/nnw').formula"),
+            XCTAssertTrue(formula.contains("include funcs SwiftFormulaConverter(path: 'input:/nnw/Dependencies/\(folder)', root: 'input:/nnw', workspaceRoots: '"),
                           "\(url)\n\(formula)")
             remoteProducts.insert(product)
         }

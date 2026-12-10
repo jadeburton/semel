@@ -737,7 +737,7 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
     private let rootManifestShape = """
         {
           "name": "semel",
-          "dependencies": [{"fileSystem": [{"identity": "buildsystemcore", "path": "SemelCore"}]}],
+          "dependencies": [{"fileSystem": [{"identity": "semelcore", "path": "SemelCore"}]}],
           "products": [],
           "targets": [
             {"name": "SemelCLI", "type": "regular", "path": "semel/CommandInterpreter",
@@ -2238,7 +2238,8 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
         XCTAssertFalse(compiler.contains("Cipher"), "got:\n\(compiler)")
         XCTAssertTrue(compiler.contains("'System': compilerSystem().swiftmodule"),
                       "a trait condition holds when any trait it names is enabled, got:\n\(compiler)")
-        XCTAssertTrue(compiler.contains("defines: 'SWIFT_PACKAGE,SHIMS', "), "got:\n\(compiler)")
+        XCTAssertTrue(compiler.contains("defines: 'SWIFT_PACKAGE,SHIMS,Shims,SystemSQLite', "),
+                      "each enabled trait is a compilation condition after the defines, got:\n\(compiler)")
         XCTAssertFalse(result.contains("sqlcipher"), "got:\n\(result)")
     }
 
@@ -2279,6 +2280,262 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
                                       + "StaticFile(path: 'input:/repo/swift-syntax/Package.swift').output]"), reader)
         XCTAssertTrue(reader.contains(#"packageFolder: ["input:/repo/swift-syntax": "#
                                       + "Folder(path: 'input:/repo/swift-syntax').manifest]"), reader)
+    }
+
+    // MARK: - Traits a dependent asks for (SE-0450)
+
+    /// `Storage`, shaped like SQLite.swift: `Bundled` by default; `FTS5`, and `Encryption`,
+    /// which enables `Codec`, only when a dependent asks. Each trait gates a dependency of
+    /// the `Storage` target, so its compile says which traits hold; `FTS5` gates the
+    /// `Tokenizer` package too, asked for with `Stemming` when `FTS5` is on.
+    private let storageManifest = """
+        {
+          "name": "Storage",
+          "traits": [{"name": "Bundled", "enabledTraits": []},
+                     {"name": "FTS5", "enabledTraits": []},
+                     {"name": "Encryption", "enabledTraits": ["Codec"]},
+                     {"name": "Codec", "enabledTraits": []},
+                     {"name": "default", "enabledTraits": ["Bundled"]}],
+          "dependencies": [{"fileSystem": [{"identity": "tokenizer", "path": "../Tokenizer",
+                                            "traits": [{"name": "default"},
+                                                       {"name": "Stemming", "condition": {"traits": ["FTS5"]}}]}]}],
+          "products": [{"name": "Storage", "targets": ["Storage"], "type": {"library": ["automatic"]}}],
+          "targets": [
+            {"name": "Storage", "type": "regular", "path": "Sources/Storage",
+             "dependencies": [{"target": ["BundledSQLite", {"platformNames": [], "traits": ["Bundled"]}]},
+                              {"target": ["FullText", {"platformNames": [], "traits": ["FTS5"]}]},
+                              {"target": ["Cipher", {"platformNames": [], "traits": ["Codec"]}]},
+                              {"product": ["Tokenizer", "tokenizer", null, {"platformNames": [], "traits": ["FTS5"]}]}]},
+            {"name": "BundledSQLite", "type": "regular", "path": "Sources/BundledSQLite", "dependencies": []},
+            {"name": "FullText", "type": "regular", "path": "Sources/FullText", "dependencies": []},
+            {"name": "Cipher", "type": "regular", "path": "Sources/Cipher", "dependencies": []}
+          ]
+        }
+        """
+
+    private let tokenizerManifest = """
+        {
+          "name": "Tokenizer",
+          "traits": [{"name": "Stemming", "enabledTraits": []}, {"name": "default", "enabledTraits": []}],
+          "dependencies": [],
+          "products": [{"name": "Tokenizer", "targets": ["Tokenizer"], "type": {"library": ["automatic"]}}],
+          "targets": [{"name": "Tokenizer", "type": "regular", "path": "Sources/Tokenizer", "dependencies": []}]
+        }
+        """
+
+    /// One local dependency of a package in `traitPackage`: the package one folder up, the
+    /// product of the same name, and the `traits` it asks for — nil leaves the field out,
+    /// which asks for the defaults.
+    private struct TraitDependency {
+        let name: String
+        let traits: String?
+    }
+
+    /// A package at `input:/repo/<name>` whose one target uses the product of each
+    /// dependency, with the traits it declares.
+    private func traitPackage(name: String, traits: String = "[]", dependencies: [TraitDependency]) -> String {
+        let declared = dependencies.map { dependency in
+            let requested = dependency.traits.map { #", "traits": \#($0)"# } ?? ""
+            return #"{"fileSystem": [{"identity": "\#(dependency.name.lowercased())", "path": "../\#(dependency.name)"\#(requested)}]}"#
+        }
+        let used = dependencies.map { #"{"product": ["\#($0.name)", "\#($0.name.lowercased())", null, null]}"# }
+        return """
+            {
+              "name": "\(name)",
+              "traits": \(traits),
+              "dependencies": [\(declared.joined(separator: ", "))],
+              "products": [{"name": "\(name)", "targets": ["\(name)"], "type": {"library": ["automatic"]}}],
+              "targets": [{"name": "\(name)", "type": "regular", "path": "Sources/\(name)",
+                           "dependencies": [\(used.joined(separator: ", "))]}]
+            }
+            """
+    }
+
+    /// `App` converted at `input:/repo/App` beside `Storage`, `Tokenizer` and `extra`.
+    private func traitFormula(app: String, extra: [String: String] = [:]) throws -> String {
+        try formula(packageFolder: "input:/repo/App", json: app,
+                    externalManifests: ["input:/repo/Storage":   storageManifest,
+                                        "input:/repo/Tokenizer": tokenizerManifest].merging(extra) { _, extra in extra })
+    }
+
+    /// Which of `Storage`'s trait-gated dependencies its compile is given.
+    private func gatedDependencies(ofStorageIn formula: String) throws -> [String] {
+        let compile = try funcDefinition("compilerStorage", in: formula)
+        return ["BundledSQLite", "Cipher", "FullText", "Tokenizer"].filter { compile.contains("'\($0)': compiler\($0)().swiftmodule") }
+    }
+
+    /// The compilation conditions a target's compile is given.
+    private func defines(of target: String, in formula: String) throws -> String? {
+        let compile = try funcDefinition("compiler\(target)", in: formula)
+        guard let start = compile.range(of: "defines: '")?.upperBound,
+              let end = compile[start...].firstIndex(of: "'") else {
+            return nil
+        }
+        return String(compile[start..<end])
+    }
+
+    /// `.package(path: "../Storage", traits: [.defaults, "FTS5"])`: the dependency is built
+    /// with `FTS5` as well as its defaults, so what `FTS5` gates is a dependency and
+    /// `#if FTS5` compiles in.
+    func test_aDependentEnablesATraitItsDependencyDoesNotEnableByDefault() throws {
+        let app = traitPackage(name: "App", dependencies: [
+            TraitDependency(name: "Storage", traits: #"[{"name": "default"}, {"name": "FTS5"}]"#),
+        ])
+        let result = try traitFormula(app: app)
+
+        XCTAssertEqual(try gatedDependencies(ofStorageIn: result), ["BundledSQLite", "FullText", "Tokenizer"])
+        XCTAssertEqual(try defines(of: "Storage", in: result), "SWIFT_PACKAGE,Bundled,FTS5")
+    }
+
+    /// `.trait(name: "Encryption", condition: .when(traits: ["Secure"]))` asks for
+    /// `Encryption` only in a build of the dependent with its own `Secure` on.
+    func test_aConditionalRequestCountsOnlyWhenTheDependentsTraitIsOn() throws {
+        func app(defaultTraits: String) -> String {
+            traitPackage(name: "App",
+                         traits: #"[{"name": "Secure", "enabledTraits": []}, {"name": "default", "enabledTraits": \#(defaultTraits)}]"#,
+                         dependencies: [TraitDependency(name: "Storage", traits: """
+                             [{"name": "default"}, {"name": "Encryption", "condition": {"traits": ["Secure"]}}]
+                             """)])
+        }
+        let secure = try traitFormula(app: app(defaultTraits: #"["Secure"]"#))
+        XCTAssertEqual(try gatedDependencies(ofStorageIn: secure), ["BundledSQLite", "Cipher"])
+        XCTAssertEqual(try defines(of: "Storage", in: secure), "SWIFT_PACKAGE,Bundled,Codec,Encryption")
+        XCTAssertEqual(try defines(of: "App", in: secure), "SWIFT_PACKAGE,Secure",
+                       "the root package's own traits are its compilation conditions")
+
+        let plain = try traitFormula(app: app(defaultTraits: "[]"))
+        XCTAssertEqual(try gatedDependencies(ofStorageIn: plain), ["BundledSQLite"])
+        XCTAssertEqual(try defines(of: "Storage", in: plain), "SWIFT_PACKAGE,Bundled")
+    }
+
+    /// `traits: ["FTS5"]` without `.defaults` turns the dependency's defaults off.
+    func test_aRequestWithoutTheDefaultsTurnsThemOff() throws {
+        let app = traitPackage(name: "App", dependencies: [
+            TraitDependency(name: "Storage", traits: #"[{"name": "FTS5"}]"#),
+        ])
+        let result = try traitFormula(app: app)
+
+        XCTAssertEqual(try gatedDependencies(ofStorageIn: result), ["FullText", "Tokenizer"])
+        XCTAssertEqual(try defines(of: "Storage", in: result), "SWIFT_PACKAGE,FTS5")
+    }
+
+    /// A package two dependents ask for is built with what each asks for.
+    func test_twoDependentsRequestsAreUnited() throws {
+        let app = traitPackage(name: "App", dependencies: [
+            TraitDependency(name: "Search", traits: nil),
+            TraitDependency(name: "Storage", traits: #"[{"name": "Encryption"}]"#),
+        ])
+        let search = traitPackage(name: "Search", dependencies: [
+            TraitDependency(name: "Storage", traits: #"[{"name": "FTS5"}]"#),
+        ])
+        let result = try traitFormula(app: app, extra: ["input:/repo/Search": search])
+
+        XCTAssertEqual(try gatedDependencies(ofStorageIn: result), ["Cipher", "FullText", "Tokenizer"])
+        XCTAssertEqual(try defines(of: "Storage", in: result), "SWIFT_PACKAGE,Codec,Encryption,FTS5")
+    }
+
+    /// `.trait(name: "Encryption", enabledTraits: ["Codec"])`: asking for `Encryption` turns
+    /// `Codec` on too.
+    func test_aRequestedTraitEnablesTheTraitsItNames() throws {
+        let app = traitPackage(name: "App", dependencies: [
+            TraitDependency(name: "Storage", traits: #"[{"name": "Encryption"}]"#),
+        ])
+        let result = try traitFormula(app: app)
+
+        XCTAssertEqual(try gatedDependencies(ofStorageIn: result), ["Cipher"])
+        XCTAssertEqual(try defines(of: "Storage", in: result), "SWIFT_PACKAGE,Codec,Encryption")
+    }
+
+    /// `Storage` is walked before `Search`, with its defaults; `Search`, built with
+    /// `Indexing`, then asks it for `FTS5`, which brings in `Tokenizer`, which `Storage`
+    /// asks for `Stemming` behind `FTS5`: a trait turned on late reaches two levels down.
+    func test_traitsAreFollowedUntilNothingMoreTurnsOn() throws {
+        let app = traitPackage(name: "App", dependencies: [
+            TraitDependency(name: "Storage", traits: nil),
+            TraitDependency(name: "Search", traits: #"[{"name": "Indexing"}]"#),
+        ])
+        let search = traitPackage(name: "Search",
+                                  traits: #"[{"name": "Indexing", "enabledTraits": []}, {"name": "default", "enabledTraits": []}]"#,
+                                  dependencies: [TraitDependency(name: "Storage", traits: """
+                                      [{"name": "default"}, {"name": "FTS5", "condition": {"traits": ["Indexing"]}}]
+                                      """)])
+        let result = try traitFormula(app: app, extra: ["input:/repo/Search": search])
+
+        XCTAssertEqual(try gatedDependencies(ofStorageIn: result), ["BundledSQLite", "FullText", "Tokenizer"])
+        XCTAssertEqual(try defines(of: "Search", in: result), "SWIFT_PACKAGE,Indexing")
+        XCTAssertEqual(try defines(of: "Tokenizer", in: result), "SWIFT_PACKAGE,Stemming")
+    }
+
+    /// An Xcode project includes each local package as a conversion of its own, and Xcode
+    /// resolves traits once for the workspace: `Storage` converted as a root and reached
+    /// from `App` is one compile, with what `App` asks for, or the two formulas define its
+    /// funcs differently and the merge fails.
+    func test_aWorkspaceRootIsBuiltWithTheTraitsItHasAsADependency() throws {
+        let app = traitPackage(name: "App", dependencies: [
+            TraitDependency(name: "Storage", traits: #"[{"name": "default"}, {"name": "FTS5"}]"#),
+        ])
+        let workspace = [SwiftFormulaConverter.workspaceRootsProperty: "input:/repo/App,input:/repo/Storage"]
+        func formulaText(_ output: ProcessOutput) throws -> String {
+            try XCTUnwrap(output.outputValues[SwiftFormulaConverter.formulaOutput]).expectValue().resolveAsString()
+        }
+        let asDependency = try formulaText(try convert(packageFolder: "input:/repo/App", json: app,
+                                                       externalManifests: ["input:/repo/Storage":   storageManifest,
+                                                                           "input:/repo/Tokenizer": tokenizerManifest],
+                                                       root: "input:/repo", properties: workspace))
+        let asRoot = try formulaText(try convert(packageFolder: "input:/repo/Storage", json: storageManifest,
+                                                 externalManifests: ["input:/repo/App":       app,
+                                                                     "input:/repo/Tokenizer": tokenizerManifest],
+                                                 root: "input:/repo", properties: workspace))
+
+        for target in ["Storage", "FullText", "BundledSQLite", "Tokenizer"] {
+            XCTAssertEqual(try funcDefinition("compiler\(target)", in: asRoot),
+                           try funcDefinition("compiler\(target)", in: asDependency), target)
+        }
+        XCTAssertEqual(try gatedDependencies(ofStorageIn: asRoot), ["BundledSQLite", "FullText", "Tokenizer"])
+        XCTAssertEqual(try defines(of: "Tokenizer", in: asRoot), "SWIFT_PACKAGE,Stemming")
+    }
+
+    /// An Xcode project's workspace as `XcodeFormulaEmitter` includes it: two local packages
+    /// and the remote `Storage` the project also references, vendored. `Feed` asks `Storage`
+    /// for `FTS5`; `Vault` asks for `Encryption` behind its own default `Locked`. Each of the
+    /// three conversions builds `Storage` with both, one compile whichever reaches it.
+    func test_everyConversionOfAWorkspaceBuildsASharedDependencyAlike() throws {
+        let storageURL = "https://example.com/Storage.git"
+        func dependent(name: String, traits: String, request: String) -> String {
+            """
+            {
+              "name": "\(name)",
+              "traits": \(traits),
+              "dependencies": [{"sourceControl": [{"identity": "storage", "location": {"remote": [{"urlString": "\(storageURL)"}]},
+                                                   "traits": \(request)}]}],
+              "products": [{"name": "\(name)", "targets": ["\(name)"], "type": {"library": ["automatic"]}}],
+              "targets": [{"name": "\(name)", "type": "regular", "path": "Sources/\(name)",
+                           "dependencies": [{"product": ["Storage", "storage", null, null]}]}]
+            }
+            """
+        }
+        let feed  = dependent(name: "Feed", traits: "[]", request: #"[{"name": "default"}, {"name": "FTS5"}]"#)
+        let vault = dependent(name: "Vault",
+                              traits: #"[{"name": "Locked", "enabledTraits": []}, {"name": "default", "enabledTraits": ["Locked"]}]"#,
+                              request: #"[{"name": "default"}, {"name": "Encryption", "condition": {"traits": ["Locked"]}}]"#)
+        let packages = ["input:/repo/Dependencies/Storage":   storageManifest,
+                        "input:/repo/Dependencies/Tokenizer": tokenizerManifest,
+                        "input:/repo/Packages/Feed":          feed,
+                        "input:/repo/Packages/Vault":         vault]
+        let workspace = [SwiftFormulaConverter.workspaceRootsProperty:
+                            "input:/repo/Dependencies/Storage,input:/repo/Packages/Feed,input:/repo/Packages/Vault"]
+
+        var storageCompiles: [String] = []
+        for folder in ["input:/repo/Dependencies/Storage", "input:/repo/Packages/Feed", "input:/repo/Packages/Vault"] {
+            let output = try convert(packageFolder: folder, json: try XCTUnwrap(packages[folder]),
+                                     externalManifests: packages.filter { $0.key != folder },
+                                     root: "input:/repo", properties: workspace)
+            let result = try XCTUnwrap(output.outputValues[SwiftFormulaConverter.formulaOutput]).expectValue().resolveAsString()
+            XCTAssertEqual(try defines(of: "Storage", in: result), "SWIFT_PACKAGE,Bundled,Codec,Encryption,FTS5", folder)
+            XCTAssertEqual(try gatedDependencies(ofStorageIn: result), ["BundledSQLite", "Cipher", "FullText", "Tokenizer"], folder)
+            storageCompiles.append(try funcDefinition("compilerStorage", in: result))
+        }
+        XCTAssertEqual(Set(storageCompiles).count, 1, "\(storageCompiles)")
     }
 
     // MARK: - C targets (B-54)

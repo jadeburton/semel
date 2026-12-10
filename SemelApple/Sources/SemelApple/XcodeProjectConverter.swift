@@ -117,7 +117,9 @@ public struct XcodeProjectConverter: Node {
     /// application, into a runner application of its own, `<Bundle>-Runner.app`.
     /// 38: a signed bundle's plist says what built it (`BuildEnvironmentKeys`), and a
     /// device bundle's requires `arm64`, as App Store Connect asks of an archive.
-    public static let implementationVersion = 38
+    /// 39: every package include carries `workspaceRoots`, the project's packages, so a package
+    /// is built with the traits Xcode resolves for the workspace whichever include reaches it.
+    public static let implementationVersion = 39
 
     // MARK: Ports
 
