@@ -199,7 +199,8 @@ struct SwiftFormulaConverter: Node {
     /// the tests alike; a release build still compiles them again for the tests.
     /// 40: an executable target a dependency names is linked into a test bundle only, never
     /// into another product.
-    public static let implementationVersion = 40
+    /// 41: a target's `.defaultIsolation` reaches its compiler, `defaultIsolation`.
+    public static let implementationVersion = 41
 
     /// The config namespaces a formula this converter emits selects from. `prepare`
     /// writes a block for each of these and no other, because a block nothing reads is
@@ -1589,6 +1590,8 @@ struct SwiftFormulaConverter: Node {
                     compilerSettings.unsafeFlags += flags
                 case .languageMode(let mode):
                     compilerSettings.languageMode = mode
+                case .defaultIsolation(let isolation):
+                    compilerSettings.defaultIsolation = isolation
                 }
             }
             return compilerSettings
@@ -1751,8 +1754,8 @@ struct SwiftFormulaConverter: Node {
             /// A Swift setting a compile carries, with the platforms it holds for (B-77).
             /// One conditional on a configuration is not carried, for the reason a linker
             /// setting is not; nor is a kind with no compiler setting here yet
-            /// (`interoperabilityMode`, `defaultIsolation`, `strictMemorySafety`,
-            /// `treatAllWarnings`, `treatWarning`).
+            /// (`interoperabilityMode`, `strictMemorySafety`, `treatAllWarnings`,
+            /// `treatWarning`).
             var swiftSetting: SPMSwiftSetting? {
                 guard tool == "swift", configuration == nil, let kind else {
                     return nil
@@ -1771,6 +1774,9 @@ struct SwiftFormulaConverter: Node {
                 }
                 if let mode = kind["swiftLanguageMode"]?.string {
                     return .init(item: .languageMode(mode), platforms: platforms, traits: traits)
+                }
+                if let isolation = kind["defaultIsolation"]?.string {
+                    return .init(item: .defaultIsolation(isolation), platforms: platforms, traits: traits)
                 }
                 return nil
             }
@@ -1923,6 +1929,9 @@ struct SwiftFormulaConverter: Node {
             case unsafeFlags([String])
             /// `.swiftLanguageMode(.v6)`, as the version string `6`.
             case languageMode(String)
+            /// `.defaultIsolation(MainActor.self)` as `MainActor`, `.defaultIsolation(nil)`
+            /// as `nonisolated`: what `-default-isolation` takes.
+            case defaultIsolation(String)
         }
 
         let item: Item
@@ -1941,6 +1950,7 @@ struct SwiftFormulaConverter: Node {
         var defines:              [String] = []
         var unsafeFlags:          [String] = []
         var languageMode:         String?
+        var defaultIsolation:     String?
     }
 
     /// The language modes swiftc takes, in order, as `-swift-version` spells them.
@@ -3603,6 +3613,9 @@ struct SwiftFormulaConverter: Node {
         }
         if !swiftSettings.experimentalFeatures.isEmpty {
             derived["experimentalFeatures"] = swiftSettings.experimentalFeatures.joined(separator: ",")
+        }
+        if let defaultIsolation = swiftSettings.defaultIsolation {
+            derived["defaultIsolation"] = defaultIsolation
         }
         // SwiftPM defines `SWIFT_PACKAGE` for every target it compiles, and code branches
         // on it: GRDB 6 imports its `CSQLite` shims under it and the SDK's `SQLite3`

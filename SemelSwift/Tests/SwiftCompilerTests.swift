@@ -1028,6 +1028,29 @@ final class SwiftCompilerTests: SemelSwiftTestCase {
         XCTAssertEqual(Array(arguments[(sourceIndex + 1)...]), ["-warnings-as-errors", "-Xcc", "-Wl,-a,-b"])
     }
 
+    /// A package target's `.defaultIsolation`, as SwiftPM passes it: `-default-isolation`
+    /// and the actor, after the language mode it belongs to. A target without one passes
+    /// nothing, which is swiftc's own default, `nonisolated`.
+    func test_aTargetsDefaultIsolationReachesTheCommandLine() throws {
+        var input = try makeInput(folder: try manifest("input:/ext/Sources", [file("Main.swift")]),
+                                  extraConfiguration: ["languageMode=6", "defaultIsolation=MainActor"]).inputValues
+        input[SwiftCompiler.inputSourceFiles] = ["input:/ext/Sources/Main.swift": .value(try "// main".intern())]
+
+        _ = try makeTool().process(input: ProcessInput(inputValues: input))
+
+        let arguments = executor.lastArguments
+        let modeIndex = try XCTUnwrap(arguments.firstIndex(of: "-swift-version"), "\(arguments)")
+        XCTAssertEqual(Array(arguments[modeIndex...].prefix(4)), ["-swift-version", "6", "-default-isolation", "MainActor"])
+
+        var plain = try makeInput(folder: try manifest("input:/ext/Sources", [file("Main.swift")]),
+                                  extraConfiguration: ["languageMode=6"]).inputValues
+        plain[SwiftCompiler.inputSourceFiles] = ["input:/ext/Sources/Main.swift": .value(try "// main".intern())]
+
+        _ = try makeTool().process(input: ProcessInput(inputValues: plain))
+
+        XCTAssertFalse(executor.lastArguments.contains("-default-isolation"), "\(executor.lastArguments)")
+    }
+
     /// A package target is compiled in its package, as SwiftPM compiles it, so that a
     /// `package` declaration — CodeEditTextView's `package(set) public var textStorage` —
     /// is seen by the package's other targets (B-77). An app's target names none.

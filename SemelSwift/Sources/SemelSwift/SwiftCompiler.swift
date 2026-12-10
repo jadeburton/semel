@@ -42,6 +42,11 @@ struct SwiftCompilerConfiguration {
     /// converter, as `languageMode` is.
     let upcomingFeatures: [String]
     let experimentalFeatures: [String]
+    /// The target's `.defaultIsolation`, `MainActor` or `nonisolated`, a
+    /// `-default-isolation` as SwiftPM passes it: a target that declares `MainActor`
+    /// compiles only with it, its declarations calling one another as the main actor's.
+    /// Nil passes nothing, swiftc's own `nonisolated`.
+    let defaultIsolation: String?
     /// The target's Swift `.define` names, each a `-D`.
     let defines: [String]
     /// The package a package target belongs to, `-package-name`, which SwiftPM passes to
@@ -125,6 +130,7 @@ struct SwiftCompilerConfiguration {
         languageMode = properties["languageMode"]
         upcomingFeatures = Self.pathList(properties["upcomingFeatures"])
         experimentalFeatures = Self.pathList(properties["experimentalFeatures"])
+        defaultIsolation = properties["defaultIsolation"].flatMap { $0.isEmpty ? nil : $0 }
         defines = Self.pathList(properties["defines"])
         packageName = properties["packageName"].flatMap { $0.isEmpty ? nil : $0 }
         unsafeFlags = try Self.flagList(properties["unsafeFlags"])
@@ -835,6 +841,9 @@ struct SwiftCompiler: Node {
 
         if let languageMode = try swiftLanguageModeVersion(inputs.configuration.languageMode) {
             arguments.append("-swift-version");              arguments.append(languageMode)
+        }
+        if let defaultIsolation = inputs.configuration.defaultIsolation {
+            arguments.append("-default-isolation");          arguments.append(defaultIsolation)
         }
         for feature in inputs.configuration.upcomingFeatures {
             arguments.append("-enable-upcoming-feature");    arguments.append(feature)
