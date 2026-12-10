@@ -471,7 +471,7 @@ enum Projects {
             }
         })
 
-    /// CodeEdit's Mac app (B-77 item 3), from a fresh clone with nothing stepped around: the
+    /// CodeEdit's Mac app (B-77 item 3), from a fresh clone: the
     /// project's synchronized folders and five configurations, thirty-four packages vendored
     /// by `prepare` (808 MB) — tree-sitter's C, three Objective-C targets, GRDB's system
     /// library — and the grammars' static framework linked into the executable and embedded
@@ -482,11 +482,15 @@ enum Projects {
     /// and strict, and inspected rather than run. A cold build takes about four minutes and
     /// `prepare` one more, so the run builds twice and leaves the second mount and the
     /// perturbed build to the fixtures, which cover every tool this project uses.
+    /// The pinned commit does not compile under Swift 6.4 (Xcode 27.2) — in Xcode as well
+    /// as in Semel — and no later commit does either, so `Fixtures/external/codeedit` lays
+    /// two corrected files over the clone before `prepare` (its README says what changed).
     static let codeEdit = Project(
         name: "codeedit",
         source: .git(url: "https://github.com/CodeEditApp/CodeEdit.git",
                      commit: "fa2aebd86373211c78626074b53ab75010767575",
-                     subfolder: "."),
+                     subfolder: ".",
+                     overlay: "external/codeedit"),
         buildFolder: "codeedit",
         platform: "macos",
         expectedProducts: [
