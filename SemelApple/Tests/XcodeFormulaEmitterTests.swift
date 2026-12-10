@@ -478,9 +478,9 @@ final class XcodeFormulaEmitterTests: XCTestCase {
     func test_includesEveryPackageTheProjectReferences() throws {
         let formula = try formula()
 
-        XCTAssertTrue(formula.contains("include funcs SwiftFormulaConverter(path: 'input:/repo/Packages/Timeline', root: 'input:/repo').formula"), formula)
-        XCTAssertTrue(formula.contains("include funcs SwiftFormulaConverter(path: 'input:/repo/Packages/Models', root: 'input:/repo').formula"), formula)
-        XCTAssertTrue(formula.contains("include funcs SwiftFormulaConverter(path: 'input:/repo/Dependencies/keychain-swift', root: 'input:/repo').formula"), formula)
+        XCTAssertTrue(formula.contains("include funcs SwiftFormulaConverter(path: 'input:/repo/Packages/Timeline', root: 'input:/repo', workspaceRoots: '"), formula)
+        XCTAssertTrue(formula.contains("include funcs SwiftFormulaConverter(path: 'input:/repo/Packages/Models', root: 'input:/repo', workspaceRoots: '"), formula)
+        XCTAssertTrue(formula.contains("include funcs SwiftFormulaConverter(path: 'input:/repo/Dependencies/keychain-swift', root: 'input:/repo', workspaceRoots: '"), formula)
     }
 
     /// The local packages are the ones the converter hands over — found in a synchronized
@@ -493,12 +493,30 @@ final class XcodeFormulaEmitterTests: XCTestCase {
 
         let includes = emitter.includes(for: project.targets)
 
+        let roots = "input:/Shared/Kit,input:/repo/Dependencies/keychain-swift,input:/repo/Modules/Networking,input:/repo/Packages/Timeline"
         XCTAssertEqual(includes, [
-            "include funcs SwiftFormulaConverter(path: 'input:/Shared/Kit', root: 'input:/repo').formula",
-            "include funcs SwiftFormulaConverter(path: 'input:/repo/Dependencies/keychain-swift', root: 'input:/repo').formula",
-            "include funcs SwiftFormulaConverter(path: 'input:/repo/Modules/Networking', root: 'input:/repo').formula",
-            "include funcs SwiftFormulaConverter(path: 'input:/repo/Packages/Timeline', root: 'input:/repo').formula",
+            "include funcs SwiftFormulaConverter(path: 'input:/Shared/Kit', root: 'input:/repo', workspaceRoots: '\(roots)').formula",
+            "include funcs SwiftFormulaConverter(path: 'input:/repo/Dependencies/keychain-swift', root: 'input:/repo', workspaceRoots: '\(roots)').formula",
+            "include funcs SwiftFormulaConverter(path: 'input:/repo/Modules/Networking', root: 'input:/repo', workspaceRoots: '\(roots)').formula",
+            "include funcs SwiftFormulaConverter(path: 'input:/repo/Packages/Timeline', root: 'input:/repo', workspaceRoots: '\(roots)').formula",
         ])
+    }
+
+    /// Xcode resolves package traits once for the workspace, so every package conversion is
+    /// told the same roots — each local package and each remote one the project references —
+    /// and a package is built with one set of traits whichever conversion reaches it.
+    func test_everyPackageIncludeCarriesTheSameWorkspaceRoots() throws {
+        let project = try XcodeProject(pbxproj: Data(XcodeProjectTests.fixture.utf8))
+        let emitter = XcodeFormulaEmitter(project: project, build: build,
+                                          localPackagePaths: ["Packages/Timeline", "../Shared/Kit", "Modules/Networking"])
+
+        let includes = emitter.includes(for: project.targets)
+
+        let roots = "input:/Shared/Kit,input:/repo/Dependencies/keychain-swift,input:/repo/Modules/Networking,input:/repo/Packages/Timeline"
+        XCTAssertEqual(includes.count, 4)
+        for include in includes {
+            XCTAssertTrue(include.contains(", workspaceRoots: '\(roots)')"), include)
+        }
     }
 
     // MARK: - Sources and the executable
