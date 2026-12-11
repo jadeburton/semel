@@ -1,6 +1,6 @@
 # Tuist projects without Tuist — design
 
-2026-12-11. Status: milestone 1 built (this PR); milestones 2 and on proposed.
+2026-12-11. Status: milestone 1 built; the shared Apple target layer built (decision 1); milestones 2 and on proposed.
 
 ## Goal
 
@@ -86,14 +86,14 @@ binary's fingerprint, the Mac SDK's fingerprint (`sdkCacheKeyMaterial(sdkPathIn:
 confining launcher's. Editing `Project.swift` changes one input wire and re-runs the loader;
 the converter re-runs only if the canonical description moved. ProjectDescription is
 compiled and linked by the existing `SwiftCompiler` and `SwiftLinker`, for the **Mac**
-whatever the project builds for, reading two namespaces of their own,
-`tuist.descriptionCompiler` and `tuist.descriptionLinker`, whose machine settings
-(`sdk=macosx`, the host `target`, the Mac SDK's fingerprint) `semel-swift prepare` writes;
-prepare keeps the platform's triple out of those blocks of `semel.config`.
+whatever the project builds for, reading the host build's namespace, `host.swift`, whose
+machine settings (`sdk=macosx`, the host `target`, the Mac SDK's fingerprint)
+`semel-swift prepare` writes; prepare keeps the platform's triple out of that block of
+`semel.config` (decision 4).
 
 `Environment` reads: Tuist passes the `TUIST_*` variables of its own environment to the
-manifest. A Semel tool's environment is made, never inherited, so a manifest reading
-`Environment.x` sees its default. (Open question 3.)
+manifest. A Semel tool's environment is made, never inherited, and the loader asks for no
+variable, so a manifest reading `Environment.x` sees its default (decision 3).
 
 ## The ProjectDescription API: vendored
 
@@ -110,7 +110,7 @@ ProjectDescription`, 89 files, Tuist's MIT notice in `LICENSE` beside them). Rea
 
 Trade-offs recorded: the copy is 560 KB of someone else's code in a public repository
 (MIT, notice kept); it moves only when Semel moves its pin, and a project written against a
-newer Tuist that uses a newer API fails to compile until it does (open question 2); and it
+newer Tuist that uses a newer API fails to compile until it does (decision 2); and it
 is not linked into Semel — it ships as a SwiftPM resource of `SemelTuistDescription`, which
 `semel-swift prepare` copies into the project's `Dependencies/ProjectDescription`, where the
 graph builds it like any vendored source. It lives outside `SemelTuist/Sources`, so the
@@ -143,7 +143,7 @@ emission and keeps the meaning. In the order Tuist applies them:
 | 1 | Manifest loading + `ManifestModelConverter`, glob unfolding (`FileListGlob+Unfold`, `ResourceFileElement.from`) | Paths resolved (`relativeToManifest`/`Root`/`CurrentFile`); globs expanded against disk; resource files collapsed to their opaque folder (`.xcassets`, `.bundle`, …) | `TuistManifestLoader`; the converter expands globs over the trees of the folders they start in (`FolderSubtreeManifest`), so a file added or removed re-runs it | **M1** |
 | 2 | `DefaultSettingsProvider` + `ConfigGenerator` | Project level: XcodeProj `projectDefault` → project `base` → configuration. Target level: `targetDefault(platform, product, swift)` (+ `SWIFT_VERSION` 5) → derived (`PRODUCT_BUNDLE_IDENTIFIER`, `INFOPLIST_FILE`, `SDKROOT`, `PRODUCT_NAME`, `MACH_O_TYPE`, device family, `SUPPORTS_*`, deployment targets) → target `base` → configuration; `$(inherited)` joining (`SettingsHelper.extend`); `.essential`/`.none` filters | `TuistBuildSettings` (the tables ported for iOS/macOS apps, frameworks, static libraries), then Xcode's evaluation of the two levels; the emitter reads the result as the Xcode converter reads an evaluated target | **M1** (other products M3–M5) |
 | 3 | `GenerateInfoPlistProjectMapper` + `InfoPlistContentProvider` | `.extendingDefault`/`.dictionary` → `Derived/InfoPlists/<T>-Info.plist`, `INFOPLIST_FILE` set | `TuistGeneratedInfoPlist`: the same entries become `InfoPlistBuilder`'s `keys`, its `$(VAR)`s resolved from the target's settings; Xcode's processing keys over them (as `XcodeFormulaEmitter` adds them) and actool's partial plist | **M1** |
-| 4 | Linking (`GraphTraverser.linkableDependencies`, `LinkGenerator`) | An app links every static product in its closure, flattened; a static target depending on a static one is not linked to it (a deployment-only copy phase); dynamic frameworks embedded | Static closure: the dependency's module tree on the compile, its objects on the link; a static target's archive as Xcode's product. Dynamic frameworks: built, signed, embedded under `Frameworks/` (reuse `XcodeFrameworkEmitter`'s layout) | static **M1**; dynamic **M3** |
+| 4 | Linking (`GraphTraverser.linkableDependencies`, `LinkGenerator`) | An app links every static product in its closure, flattened; a static target depending on a static one is not linked to it (a deployment-only copy phase); dynamic frameworks embedded | Static closure: the dependency's module tree on the compile, its objects on the link; a static target's archive is no product (decision 5). Dynamic frameworks: built, signed, embedded under `Frameworks/` (the layer's `AppleFrameworkEmitter`) | static **M1**; dynamic **M3** |
 | 5 | `ResourcesProjectMapper` | Static target with resources → companion `<Project>_<Target>.bundle` target; catalogs in the static target's sources for asset symbols; `PACKAGE_RESOURCE_BUNDLE_NAME`; `TuistBundle+<T>.swift` accessor (`BundleAccessorTemplate`) for any target with resources | A bundle tree per static target, the accessor written by a small writer node (as `ResourceBundleAccessorWriter` does for SwiftPM) | **M4** |
 | 6 | `SynthesizedResourceInterfaceProjectMapper` | SwiftGen-style `TuistAssets+`, `TuistStrings+`, `TuistPlists+`, `TuistFonts+` from Stencil templates | A writer node per synthesizer rendering the same templates (port the templates; Stencil itself is not needed for the defaults) | **M4** |
 | 7 | Asset catalogs, string catalogs, xibs/storyboards, Core Data, `.strings` | Xcode build rules | Already Semel nodes (`AssetCatalogCompiler` with asset symbols, `StringCatalogCompiler`, `IBToolCompiler`, `CoreDataModelCompiler`) — the emitter names them | catalogs + plain/localized resources + folder references **M1**; the rest **M4** |
@@ -197,7 +197,7 @@ in Xcode only because of the shared products folder. Semel treats that as the pr
 | 5 | External packages: `Tuist/Package.swift` + `PackageSettings` through `prepare`'s SwiftPM vendoring and `SwiftFormulaConverter` | 2 |
 | 6 | Unit and UI test targets, hosted tests, `tests: 'true'` | 3 |
 | 7 | xcconfigs, scripts, entitlements, device builds and signing, Release configurations checked against the oracle | 3, 4 |
-| 8 | Share Xcode build semantics with `XcodeFormulaEmitter` (see open question 1); roster: tuist/tuist `examples/xcode/generated_*` pinned as external projects | 4 |
+| 8 | Roster: tuist/tuist `examples/xcode/generated_*` pinned as external projects | 4 |
 
 ## Oracle comparison (development only)
 
@@ -205,23 +205,34 @@ in Xcode only because of the shared products folder. Semel treats that as the pr
 scratch) + `xcodebuild -sdk iphonesimulator ARCHS=arm64 build` of the fixture, against
 Semel's build of the same fixture. Recorded in the PR. Never run in CI or at build time.
 
-## Open questions for the owner
 
-1. **One Xcode back end?** The Tuist converter now re-states, for its subset, Xcode rules
-   that `XcodeFormulaEmitter` already encodes (generated plist keys, Swift setting
-   literals, resource placement). Should M8 extract a public, project-format-neutral
-   "Apple target → formula" layer from SemelApple that both converters lower into? It means
-   making part of SemelApple public; the alternative is keeping two emitters in step.
-2. **Which ProjectDescription?** M1 vendors one release and copies it into every project.
-   A project pins its own Tuist (`.mise.toml`, `.tuist-version`); should `prepare` vendor
-   *that* version's ProjectDescription (fetched like a git dependency and locked), with the
-   decoder accepting a range of versions?
-3. **`Environment` in manifests.** Tuist hands `TUIST_*` variables to manifests. Allow a
-   declared set through a `tuist.manifestLoader.environment` project setting (in the key),
-   or keep manifests hermetic and say so?
-4. **Where ProjectDescription is built for.** The library is built for the Mac in every
-   project, from two namespaces of its own. Should a shared "host tools" namespace serve it
-   and macros (which today build only in Mac builds)?
-5. **Products outside an app.** M1 publishes a static target's archive as Xcode's products
-   folder would hold it (`GreetingKit.framework/GreetingKit`). Keep, or publish only what
-   an application or a test needs?
+## Decisions (the owner's answers to the open questions, 2026-12-11)
+
+1. **One Xcode back end.** SemelApple has one format-neutral layer that turns an Apple
+   target — application, extension, framework, static framework or library, bundle, test
+   bundle — into Semel build steps: `AppleTarget`, a typed description with every source,
+   resource and dependency resolved and the evaluated settings beside it, and
+   `AppleTargetEmitter`, which writes its formula. `XcodeFormulaEmitter` and
+   `TuistFormulaEmitter` are front ends that fill `AppleTarget`s from their formats;
+   Xcode's file rules (`AppleFileRules`) and its settings evaluation
+   (`XcodeBuildSettings.evaluated(levels:…)`) are the layer's, used by both. Built before
+   M3, so dynamic frameworks, extensions and tests (M3, M6) arrive through what the Xcode
+   converter already builds. Milestone 8's first half is therefore done.
+2. **One ProjectDescription.** Semel keeps the single release it pins (4.219.0); a project
+   written against a newer API fails to compile until Semel moves its pin.
+3. **Manifests are hermetic.** No `TUIST_*` variable reaches a manifest: the loader asks the
+   runner for none, and the runner makes a tool's environment rather than inheriting the
+   server's. A manifest reading `Environment.x` sees its default; a project that relies on
+   a `TUIST_*` variable must change to build with Semel (say, a value in `Tuist.swift` or a
+   helper instead).
+4. **One namespace for building for the Mac.** ProjectDescription — and in M2 the
+   project's ProjectDescriptionHelpers — compile and link under `host.swift`
+   (`HostBuild` in SemelNodeKit; docs/swift-packages.md, "Building for the Mac"), which
+   replaces `tuist.descriptionCompiler` and `tuist.descriptionLinker`. Package macros are
+   the next to move there: today a macro is built only in a build for macOS, under the
+   platform's namespaces and sharing its compiles with the products; building them under
+   `host.swift` in every build needs host variants of the macro closure's compiles in
+   `SwiftFormulaConverter`, and a host namespace for clang for swift-syntax's C shims.
+5. **A static target's archive is not a product.** A static framework or library is its
+   compile: its module reaches what imports it and its objects the application or test
+   bundle that links it, and nothing publishes the archive.

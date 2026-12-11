@@ -470,7 +470,7 @@ public enum Preparation {
             report.project = "Project.swift"
             report.copiedProjectDescription = try copyProjectDescription(into: dependencies)
             formula = GeneratedFiles.tuistFormula(platform: platform)
-            namespaces = TuistProjectConverter.configNamespaces
+            namespaces = TuistProjectConverter.configNamespaces(forSDK: platform.sdkName)
         case .packages:
             let manifestFolders = try PackageScan.manifestFolders(under: folder)
             guard !manifestFolders.isEmpty else {
@@ -544,7 +544,7 @@ public enum Preparation {
         // its ProjectDescription — takes its triple from the machine file alone: the
         // project's would lay the platform's over it.
         let config = GeneratedFiles.projectConfig(platform: platform, deploymentVersion: deploymentVersion, facts: facts,
-                                                  namespaces: namespaces.filter { !TuistProjectConverter.hostNamespaces.contains($0) })
+                                                  namespaces: namespaces.filter { !TuistProjectConverter.hostNamespaces.contains($0) && !HostBuild.isHostNamespace($0) })
 
         func writeUnlessThere(_ contents: String, to file: URL) throws -> PrepareReport.FileOrigin {
             guard !FileManager.default.fileExists(atPath: file.path) else {

@@ -125,7 +125,7 @@ final class ToolsCommandTests: XCTestCase {
         }
 
         XCTAssertEqual(namespaceOrder, namespaceOrder.sorted(), "got:\n\(output)")
-        XCTAssertEqual(namespaceOrder.count, 6, "one block per namespace, got:\n\(output)")
+        XCTAssertEqual(namespaceOrder.count, 7, "one block per namespace, the host build's among them, got:\n\(output)")
     }
 
     /// A namespace whose tool is not installed still appears, as a comment: the user

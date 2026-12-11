@@ -64,6 +64,15 @@ public enum SemelSwift {
                                              machineFileWriter: writer))
         ToolNamespaceRegistry.register(.init(namespace: SwiftPackageReaderConfiguration.settingNamespace,
                                              toolName: "swift", machineFileWriter: writer))
+        // What a build makes for the Mac whatever its platform — a Tuist project's
+        // ProjectDescription, and next a package's macros — is compiled and linked under one
+        // namespace of its own, told the Mac's SDK and the Mac's triple
+        // (docs/swift-packages.md, "Building for the Mac").
+        ToolNamespaceRegistry.register(.init(namespace: HostBuild.swiftNamespace,
+                                             toolName: "swiftc",
+                                             machineSettingKeys: HostBuild.machineSettingKeys,
+                                             machineSettings: { _ in HostBuild.machineSettings() },
+                                             machineFileWriter: writer))
 
         // `include 'swift'`: a target outside a package, from a folder of sources (B-108).
         FormulaIncludeProviders.register(includeProvider)

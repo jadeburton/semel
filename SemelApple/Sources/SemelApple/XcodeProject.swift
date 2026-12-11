@@ -57,7 +57,7 @@ struct XcodeProject {
         /// Whether Xcode takes the folder at `relativePath` as one item rather than as a
         /// group whose files are members each by itself.
         func takesAsOneItem(folder relativePath: String) -> Bool {
-            XcodeFormulaEmitter.folderRole(at: relativePath, explicitFolders: explicitFolders) != .group
+            AppleFileRules.folderRole(at: relativePath, explicitFolders: explicitFolders) != .group
         }
 
         /// The exceptions that leave out a path, for the Swift compiler, which walks the
@@ -91,19 +91,6 @@ struct XcodeProject {
     struct ReferencedTarget: Equatable {
         let projectPath: String
         let targetName: String
-    }
-
-    /// A run-script phase (B-172): its script, the shell it names, the paths it declares, and
-    /// whether it runs once the bundle is assembled — after the sources and resources
-    /// phases, as an app's copy of its Firebase configuration does — or before them, where a
-    /// script generates sources, which no phase here runs.
-    struct ScriptPhase: Equatable {
-        let name: String
-        let script: String
-        let shellPath: String
-        let inputPaths: [String]
-        let outputPaths: [String]
-        let runsOnTheBundle: Bool
     }
 
     /// A product of the project's own targets a copy-files phase copies, and where.
@@ -332,7 +319,7 @@ struct XcodeProject {
         /// project's folder.
         var executableCopies: [String] = []
         /// The run-script phases, in phase order (B-172).
-        var scriptPhases: [ScriptPhase] = []
+        var scriptPhases: [AppleTarget.ScriptPhase] = []
         /// Products of the project's own targets a copy-files phase copies — Sequel Ace's
         /// `SequelAceTunnelAssistant` tool, beside its executable — by file name (B-77
         /// item 4).
@@ -635,7 +622,7 @@ struct XcodeProject {
             .sorted()
         headerPaths = Set(objects.compactMap { id, object -> String? in
             guard object["isa"] as? String == "PBXFileReference", let path = object["path"] as? String,
-                  XcodeFormulaEmitter.isHeader(path) else {
+                  AppleFileRules.isHeader(path) else {
                 return nil
             }
             return reader.path(of: id)
@@ -1000,7 +987,7 @@ struct XcodeProject {
             var privateHeaders: [String] = []
             var sourceFiles: [BuildFile] = []
             var resourceFiles: [BuildFile] = []
-            var scriptPhases: [ScriptPhase] = []
+            var scriptPhases: [AppleTarget.ScriptPhase] = []
             // A script after the sources or the resources phase runs on the bundle they made.
             var bundleIsBuilt = false
             for phaseID in target["buildPhases"] as? [String] ?? [] {
@@ -1077,7 +1064,7 @@ struct XcodeProject {
                         }
                     }
                 case "PBXShellScriptBuildPhase":
-                    scriptPhases.append(ScriptPhase(name: phase["name"] as? String ?? "Run Script",
+                    scriptPhases.append(AppleTarget.ScriptPhase(name: phase["name"] as? String ?? "Run Script",
                                                     script: phase["shellScript"] as? String ?? "",
                                                     shellPath: phase["shellPath"] as? String ?? "/bin/sh",
                                                     inputPaths: phase["inputPaths"] as? [String] ?? [],

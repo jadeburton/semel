@@ -16,11 +16,18 @@
 //  the formula; this node owns the wires and the waiting.
 
 import Foundation
+import SemelApple
 import SemelDatabaseModels
 import SemelNodeKit
 
 public struct TuistProjectConverter: Node {
     public static let kind: UInt = 61
+
+    /// 2: the formula is written by SemelApple's Apple target layer, as an Xcode project's
+    /// is — Xcode's evaluation of the settings, its Swift settings, string catalogs, a
+    /// signed Mac bundle — a static target's archive is no product (decision 5), and
+    /// ProjectDescription is built under the host build's namespace, `host.swift`.
+    public static let implementationVersion = 2
 
     // MARK: Ports
 
@@ -46,27 +53,20 @@ public struct TuistProjectConverter: Node {
     // MARK: - What a project reads
 
     /// The namespaces the formula and the nodes it asks for select from: the manifest's
-    /// run and the build of the ProjectDescription it runs against, for the Mac; the Swift
-    /// compiler and linker and the asset catalog compiler, for the platform.
-    public static let configNamespaces: [String] = [
-        TuistManifestLoaderConfiguration.settingNamespace,
-        descriptionCompilerNamespace,
-        descriptionLinkerNamespace,
-        TuistFormulaEmitter.swiftCompilerNamespace,
-        TuistFormulaEmitter.swiftLinkerNamespace,
-        TuistFormulaEmitter.assetCatalogCompilerNamespace,
-    ]
-
-    /// Where the compile and the link of ProjectDescription read their settings: apart
-    /// from `swift.compiler` and `swift.linker`, which are the platform's, since the
-    /// library is built for the Mac that runs the manifest whatever the project builds for.
-    public static let descriptionCompilerNamespace = "tuist.descriptionCompiler"
-    public static let descriptionLinkerNamespace   = "tuist.descriptionLinker"
+    /// run and the build of the ProjectDescription it runs against, for the Mac; and what an
+    /// Apple target's formula selects from for `sdk` (`AppleTargetEmitter`): the Swift
+    /// compiler and linker, the catalog compilers, and for a signed platform the signer and
+    /// what a signed build makes.
+    public static func configNamespaces(forSDK sdk: String) -> [String] {
+        [TuistManifestLoaderConfiguration.settingNamespace, HostBuild.swiftNamespace]
+            + AppleTargetEmitter.configNamespaces(compilingCFamilySources: false, compilingInterfaceBuilderDocuments: false,
+                                                  signingBundles: AppleTargetEmitter.signsBundles(forSDK: sdk),
+                                                  generatingScanners: false, compilingDataModels: false)
+    }
 
     /// The namespaces whose tool runs for the Mac whatever the project builds for: a
     /// project config never lays the platform's triple over them.
-    public static let hostNamespaces: Set<String> = [TuistManifestLoaderConfiguration.settingNamespace,
-                                                     descriptionCompilerNamespace, descriptionLinkerNamespace]
+    public static let hostNamespaces: Set<String> = [TuistManifestLoaderConfiguration.settingNamespace, HostBuild.swiftNamespace]
 
     /// Where a project holds the vendored ProjectDescription sources, from its root, unless
     /// the formula names a folder (`projectDescription:`).
@@ -118,13 +118,13 @@ public struct TuistProjectConverter: Node {
     /// reader, so every manifest of a root shares the one build.
     static func descriptionLibrarySpecs(sourceFolder: String, root: String) -> (module: GraphSpecNode, library: GraphSpecNode) {
         let compiler = spec("SwiftCompiler", inputs: [
-            "configuration": ["config": configurationTree(namespace: descriptionCompilerNamespace, root: root,
+            "configuration": ["config": configurationTree(namespace: HostBuild.swiftNamespace, root: root,
                                                           literals: ["moduleName": TuistManifestLoader.moduleName])],
             "inputFolder": ["folder0": .folderManifest(at: sourceFolder)],
         ], port: "swiftmodule")
         let objects = compiler.port("objects")
         let linker = spec("SwiftLinker", inputs: [
-            "configuration": ["config": configurationTree(namespace: descriptionLinkerNamespace, root: root,
+            "configuration": ["config": configurationTree(namespace: HostBuild.swiftNamespace, root: root,
                                                           literals: ["linkage": "dynamicLibrary",
                                                                      "outputName": TuistManifestLoader.libraryFileName])],
             "objectTrees": ["\(TuistManifestLoader.moduleName) objects": objects],
@@ -246,7 +246,7 @@ public struct TuistProjectConverter: Node {
         }
         let notices = project.unsupported.map { "\(project.name): \($0) is not built by Semel yet" } + emitter.notices
         if !notices.isEmpty {
-            NodeNotice.post("Tuist project \(project.name) (milestone 1): " + notices.joined(separator: "; "))
+            NodeNotice.post("Tuist project \(project.name): " + notices.joined(separator: "; "))
         }
         let log = (["converted \(project.name) for \(sdk), \(configurationName)"] + notices).joined(separator: "\n")
         return .init(outputValues: [Self.formulaOutput: .value(try formula.intern()),

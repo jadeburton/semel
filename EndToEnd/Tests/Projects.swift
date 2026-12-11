@@ -103,8 +103,9 @@ enum Projects {
     /// A Tuist project read without Tuist (milestone 1 of the Tuist design): prepare copies
     /// ProjectDescription into `Dependencies`, the converter runs `Project.swift` against it
     /// in the Swift driver's immediate mode, and builds the iOS app with the static
-    /// framework it links, its catalog, a plain resource copied to the bundle's root and a
-    /// localized one under its language folder, and the Info.plist Tuist generates.
+    /// framework it links — whose archive is no product of its own — its catalog, a plain
+    /// resource copied to the bundle's root and a localized one under its language folder,
+    /// and the Info.plist Tuist generates.
     static let tuistHelloApp = Project(
         name: "tuist-hello-app",
         source: .fixture(folder: "."),
@@ -112,7 +113,7 @@ enum Projects {
         platform: "ios-simulator",
         expectedProducts: ["HelloTuist.app/HelloTuist", "HelloTuist.app/Info.plist", "HelloTuist.app/PkgInfo",
                            "HelloTuist.app/Assets.car", "HelloTuist.app/AppIcon60x60@2x.png", "HelloTuist.app/greeting.txt",
-                           "HelloTuist.app/en.lproj/Localizable.strings", "GreetingKit.framework/GreetingKit"],
+                           "HelloTuist.app/en.lproj/Localizable.strings"],
         buildTimeout: fixtureTimeout,
         executables: ["HelloTuist.app/HelloTuist"])
 

@@ -13,19 +13,19 @@
 
 import Foundation
 
-struct XcodeBuildSettings {
+public struct XcodeBuildSettings: Sendable {
 
     /// The settings after evaluation, by key.
-    let values: [String: String]
+    public let values: [String: String]
 
-    subscript(key: String) -> String? {
+    public subscript(key: String) -> String? {
         values[key]
     }
 
     /// A list setting's words — `OTHER_SWIFT_FLAGS`, `GCC_PREPROCESSOR_DEFINITIONS` — split
     /// as Xcode splits one: at whitespace, a quoted stretch (`"NAME=two words"`) one word
     /// with its quotes gone, a backslash taking the character after it as it is.
-    func list(_ key: String) -> [String] {
+    public func list(_ key: String) -> [String] {
         Self.words(values[key] ?? "")
     }
 
@@ -99,7 +99,29 @@ struct XcodeBuildSettings {
         assignments += Self.assignments(from: targetConfiguration.settings)
         assignments += Self.assignments(from: extra)
         assignments += Self.assignments(from: overrides)
+        return evaluated(assignments, sdk: sdk, configuration: name)
+    }
 
+    /// The settings of a target a project format other than an `.xcodeproj` describes, as
+    /// Xcode evaluates the project that format generates: Xcode's defaults and what it sets
+    /// from the kind of target beneath `levels`, lowest first — a Tuist manifest's project
+    /// level, then its target level, then the values the generator itself knows
+    /// (`TARGET_NAME`) — each level's keys in order, conditions applied, references resolved.
+    public static func evaluated(levels: [[String: String]], product: AppleTarget.Product, developmentLanguage: String,
+                                 sdk: String, configuration: String) -> XcodeBuildSettings {
+        var assignments = Self.assignments(from: defaults)
+        assignments += Self.assignments(from: provided(packageType: product.packageType ?? "APPL",
+                                                       isApplication: product == .application,
+                                                       developmentLanguage: developmentLanguage))
+        for level in levels {
+            assignments += Self.assignments(from: level)
+        }
+        return evaluated(assignments, sdk: sdk, configuration: configuration)
+    }
+
+    /// The assignments evaluated, then every reference resolved, the iOS identifier
+    /// prefixes filled where the team gives them.
+    private static func evaluated(_ assignments: [XcodeSettingAssignment], sdk: String, configuration name: String) -> XcodeBuildSettings {
         let context = XcodeSettingContext(sdk: sdk, configuration: name)
         var evaluated = evaluate(assignments, in: context)
         let resolved  = resolveReferences(in: evaluated)
@@ -338,8 +360,12 @@ struct XcodeBuildSettings {
         case (false, false, true): packageType = "BNDL"
         default:                   packageType = "APPL"
         }
-        return ["DEVELOPMENT_LANGUAGE": project.developmentRegion,
-                "PRODUCT_BUNDLE_PACKAGE_TYPE": packageType,
-                "GENERATE_PKGINFO_FILE": target.isApplication ? "YES" : "NO"]
+        return provided(packageType: packageType, isApplication: target.isApplication, developmentLanguage: project.developmentRegion)
+    }
+
+    private static func provided(packageType: String, isApplication: Bool, developmentLanguage: String) -> [String: String] {
+        ["DEVELOPMENT_LANGUAGE": developmentLanguage,
+         "PRODUCT_BUNDLE_PACKAGE_TYPE": packageType,
+         "GENERATE_PKGINFO_FILE": isApplication ? "YES" : "NO"]
     }
 }

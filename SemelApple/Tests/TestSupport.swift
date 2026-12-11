@@ -244,3 +244,10 @@ extension NodeValue {
         return ErrorDocument.read(documentHash: hash)
     }
 }
+
+/// An Xcode target as the layer names it, for a test that asks only for its identity: its
+/// name, its kind and its product's file name.
+func appleTarget(_ target: XcodeProject.Target) -> AppleTarget {
+    AppleTarget(name: target.name, product: XcodeFormulaEmitter.product(of: target), productFileName: target.productFileName,
+                projectFolder: "input:/repo", settings: XcodeBuildSettings(values: [:]))
+}

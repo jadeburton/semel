@@ -167,8 +167,8 @@ final class DebugSymbolsTests: SemelAppleTestCase {
         let build = XcodeBuildSettings(values: ["DEBUG_INFORMATION_FORMAT": "dwarf-with-dsym", "STRIP_INSTALLED_PRODUCT": "YES"])
         let debug = XcodeBuildSettings(values: ["DEBUG_INFORMATION_FORMAT": "dwarf"])
 
-        XCTAssertTrue(XcodeFormulaEmitter.debugSymbols(archive) == (true, true, "all"))
-        XCTAssertTrue(XcodeFormulaEmitter.debugSymbols(build) == (true, false, "all"))
-        XCTAssertTrue(XcodeFormulaEmitter.debugSymbols(debug) == (false, false, "all"))
+        XCTAssertTrue(AppleTargetEmitter.debugSymbols(archive) == (true, true, "all"))
+        XCTAssertTrue(AppleTargetEmitter.debugSymbols(build) == (true, false, "all"))
+        XCTAssertTrue(AppleTargetEmitter.debugSymbols(debug) == (false, false, "all"))
     }
 }

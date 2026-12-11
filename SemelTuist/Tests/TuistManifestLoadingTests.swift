@@ -131,6 +131,24 @@ final class TuistManifestLoadingTests: SemelTuistTestCase {
         XCTAssertEqual(try TuistProjectDescription.decode(json: try hash.resolveAsString()).name, "HelloTuist")
     }
 
+    /// Decision 3: manifests are hermetic. Tuist hands a manifest the `TUIST_*` variables of
+    /// its own environment, which `Environment` reads; Semel hands it none, whatever the
+    /// server's environment holds, so a manifest reading one sees its default. The runner
+    /// makes a tool's environment rather than inheriting it (`LocalFileSystemToolTests`);
+    /// this is the loader asking it for nothing more than the confinement.
+    func test_aManifestIsGivenNoTuistVariableWhateverTheServersEnvironmentHolds() throws {
+        setenv("TUIST_SEMEL_PROBE", "from the server", 1)
+        defer { unsetenv("TUIST_SEMEL_PROBE") }
+        let runner = RecordingToolRunner()
+        runner.standardOutput = "TUIST_MANIFEST_START\n\(Dumps.helloTuist)\nTUIST_MANIFEST_END\n"
+
+        _ = try loaderOutput(runner: runner)
+
+        let invocation = try XCTUnwrap(runner.invocations.first)
+        XCTAssertEqual(invocation.environment.keys.filter { $0.hasPrefix("TUIST_") }, [])
+        XCTAssertEqual(invocation.environment, [ToolSandbox.confinementKey: "true"])
+    }
+
     func test_aManifestThatFailsToCompileIsTheToolsError() throws {
         let runner = RecordingToolRunner()
         runner.exitCode = 1

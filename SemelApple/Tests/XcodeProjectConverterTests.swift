@@ -586,7 +586,8 @@ final class XcodeProjectConverterTests: SemelAppleTestCase {
         let emitter = XcodeFormulaEmitter(project: project,
                                           build: .init(root: "input:/nnw", projectFolder: "input:/nnw", configuration: "Debug", sdk: "iphonesimulator"))
 
-        let formula = try emitter.bundle(for: share, settings: settings, listing: { _ in nil }).products(in: "Share.appex").joined(separator: "\n\n")
+        let formula = try emitter.targetEmitter.bundle(for: try emitter.appleTarget(for: share, settings: settings, listing: { _ in nil }))
+            .products(in: "Share.appex").joined(separator: "\n\n")
 
         let assets = try XCTUnwrap(formula.components(separatedBy: "\n\n").first { $0.hasPrefix("func assets_NetNewsWire_iOS_Share_Extension() =") },
                                    formula)

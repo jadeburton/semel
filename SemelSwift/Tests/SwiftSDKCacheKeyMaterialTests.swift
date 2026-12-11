@@ -113,4 +113,22 @@ final class SwiftSDKCacheKeyMaterialTests: SemelSwiftTestCase {
             XCTAssertEqual(entry.machineSettings(.macos)[sdkFingerprintMachineSettingKey], "0123abcd")
         }
     }
+
+    /// What a build makes for the Mac — ProjectDescription, which a manifest's run loads —
+    /// reads one namespace of its own, `host.swift`, told the Mac's SDK and triple and the
+    /// SDK's fingerprint whatever platform the build is for.
+    func test_theHostBuildsNamespaceIsTheMacsWhateverThePlatform() throws {
+        sdkFingerprintProvider = { _ in "0123abcd" }
+
+        let entry = try XCTUnwrap(ToolNamespaceRegistry.entry(forNamespace: HostBuild.swiftNamespace))
+        XCTAssertEqual(entry.toolName, "swiftc")
+        XCTAssertEqual(entry.machineSettingKeys, ["sdk", "target", sdkFingerprintMachineSettingKey])
+        let settings = entry.machineSettings(.ios)
+        XCTAssertEqual(settings["sdk"], "macosx")
+        XCTAssertEqual(settings["target"], HostBuild.triple)
+        XCTAssertTrue(HostBuild.triple.contains("-apple-macosx"))
+        XCTAssertEqual(settings[sdkFingerprintMachineSettingKey], "0123abcd")
+        XCTAssertTrue(HostBuild.isHostNamespace(HostBuild.swiftNamespace))
+        XCTAssertFalse(HostBuild.isHostNamespace(SwiftCompilerConfiguration.settingNamespace))
+    }
 }

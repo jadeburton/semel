@@ -71,7 +71,7 @@ struct XcodeSearchPaths: Equatable {
             if ["$(SRCROOT)", "${SRCROOT}", "$(PROJECT_DIR)", "${PROJECT_DIR}", "."].contains(path) {
                 path = ""
             } else {
-                path = XcodeFormulaEmitter.projectRelativePath(path)
+                path = AppleTargetEmitter.projectRelativePath(path)
             }
             while path.hasSuffix("/") {
                 path.removeLast()

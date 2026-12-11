@@ -46,8 +46,8 @@ final class CodeEditFixtureTests: SemelAppleTestCase {
     /// The target's Info.plist as its `InfoPlistBuilder` builds it, with no partials.
     private func builtInfoPlist(of targetName: String) throws -> [String: Any] {
         let (target, settings) = try target(named: targetName)
-        let identity   = try TargetIdentity(target: target, settings: settings, sdk: "macosx")
-        let properties = try XcodeFormulaEmitter.infoPlistProperties(identity: identity, settings: settings, targetName: target.name)
+        let identity   = try TargetIdentity(target: appleTarget(target), settings: settings, sdk: "macosx")
+        let properties = try AppleTargetEmitter.infoPlistProperties(identity: identity, settings: settings, targetName: target.name)
         let fileName   = try XCTUnwrap(settings["INFOPLIST_FILE"])
         let base       = try [UInt8](Data(contentsOf: Self.codeEdit.appendingPathComponent(fileName))).intern()
 

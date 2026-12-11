@@ -49,6 +49,18 @@ Every compile and link reading that namespace then runs again, without a `reset`
 `semel-clang` keeps a file that already holds its namespaces, so after an Xcode update run
 `semel-clang <folder> --force`.
 
+**Building for the Mac.** Some of what a build compiles runs on the Mac that builds it,
+whatever platform the build is for: a Tuist project's ProjectDescription, which each
+manifest's run loads, and its ProjectDescriptionHelpers. That code is compiled and linked by
+the same `SwiftCompiler` and `SwiftLinker` as the platform's, reading one namespace of its
+own, `host.swift`, in place of `swift.compiler` and `swift.linker`. The machine file gives it
+the Mac's SDK (`sdk=macosx`), its fingerprint, and the Mac's own triple at the deployment
+target Semel itself requires; `prepare` never writes the platform's triple into the project
+config for it, so an iOS project's settings never reach a build for the Mac. Every
+`host.`-prefixed namespace is a build for the Mac; package macros, which the compiler runs,
+are the next to move there (today a macro is built only in a build for macOS, under the
+platform's namespaces).
+
 ## What the converter builds
 
 The converter builds a package's Swift and C-family targets, their resources into bundles,
