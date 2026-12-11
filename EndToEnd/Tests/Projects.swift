@@ -129,7 +129,10 @@ enum Projects {
         buildFolder: "tuist/TuistShop",
         platform: "ios-simulator",
         expectedProducts: ["Shop.app/Shop", "Shop.app/Info.plist", "Shop.app/PkgInfo"],
-        buildTimeout: fixtureTimeout,
+        // A cold build compiles ProjectDescription and the helpers and runs five manifests,
+        // in rounds the workspace and its projects make, before any of the app's own work:
+        // more than a fixture's two minutes on a loaded machine.
+        buildTimeout: 6 * 60,
         executables: ["Shop.app/Shop"])
 
     /// A Mac app from an Xcode project linking a local package's product that depends on a
