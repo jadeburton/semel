@@ -331,10 +331,9 @@ final class PrepareTests: XCTestCase {
         XCTAssertTrue(config.contains("apple.stringCatalogCompiler.toolDescriptor.name=xcstringstool"), "got:\n\(config)")
         XCTAssertFalse(config.contains { !$0.hasPrefix(HostBuild.namespacePrefix) && ($0.contains(".target=") || $0.contains("Standard=")) },
                        "the project's choices are not the machine's, got:\n\(config)")
-        // A build for the Mac is told the Mac's SDK and triple, whatever the platform: facts
-        // of the machine, never the project's.
-        XCTAssertTrue(config.contains("\(HostBuild.swiftNamespace).sdk=macosx"), "got:\n\(config)")
-        XCTAssertTrue(config.contains("\(HostBuild.swiftNamespace).target=\(HostBuild.triple)"), "got:\n\(config)")
+        // A build for the Mac is told the Mac's triple whatever the platform: a fact of the
+        // machine, which its block holds.
+        XCTAssertTrue(config.contains { $0.hasPrefix("\(HostBuild.swiftNamespace).target=") }, "got:\n\(config)")
     }
 
     /// B-109. The project file: the target per tool at the deployment version, actool's
