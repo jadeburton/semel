@@ -117,6 +117,21 @@ enum Projects {
         buildTimeout: fixtureTimeout,
         executables: ["HelloTuist.app/HelloTuist"])
 
+    /// A Tuist workspace read without Tuist (milestone 2): `Workspace.swift` names the app's
+    /// project and every project under `Modules`; each manifest imports the root's
+    /// `ProjectDescriptionHelpers`, built for the Mac before any of them runs; `Tuist.swift`
+    /// makes Swift 6 the language mode. The app links a static framework of another project,
+    /// which depends on one of a third, which depends on one beside it: all three are linked
+    /// into the app's executable and none is a product of its own.
+    static let tuistShopApp = Project(
+        name: "tuist-shop-app",
+        source: .fixture(folder: "."),
+        buildFolder: "tuist/TuistShop",
+        platform: "ios-simulator",
+        expectedProducts: ["Shop.app/Shop", "Shop.app/Info.plist", "Shop.app/PkgInfo"],
+        buildTimeout: fixtureTimeout,
+        executables: ["Shop.app/Shop"])
+
     /// A Mac app from an Xcode project linking a local package's product that depends on a
     /// binary target by `path:` (B-77). The `.xcframework` is built by the run, not held by
     /// the repository (`BinaryTargetFixture`): a versioned `Tiny.framework`, links and all,
@@ -789,7 +804,7 @@ enum Projects {
     }
 
     static let fixtures: [Project] = [cHello, tutorial, cppEmu6502, swiftMyApp, swiftCPackage, swiftHelloApp, swiftBinaryTargetApp,
-                                      swiftMacroApp, tuistHelloApp]
+                                      swiftMacroApp, tuistHelloApp, tuistShopApp]
     static let external: [Project] = [icecubes, icecubesApp, semel, lua, sqlite, simdjson, foodTruck, foodTruckMac, netNewsWireMac, netNewsWireIOS,
                                       codeEdit, sequelAce, swiftDependencies, swiftSyntax, backyardBirdsMac, backyardBirdsIOS]
     static let all: [Project] = fixtures + external

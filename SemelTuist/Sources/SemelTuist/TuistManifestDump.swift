@@ -75,6 +75,87 @@ enum TuistManifestDump {
                                        unsupported:                          unsupported(in: raw, targets: project.targets))
     }
 
+    /// The manifest `json` describes, read as the model of `kind`.
+    static func manifest(fromJSON json: String, kind: TuistManifest.Kind, callerRoot: String) throws -> TuistManifest {
+        switch kind {
+        case .project:   return .project(try project(fromJSON: json, callerRoot: callerRoot))
+        case .workspace: return .workspace(try workspace(fromJSON: json, callerRoot: callerRoot))
+        case .config:    return .config(try config(fromJSON: json))
+        }
+    }
+
+    /// The JSON object `json` holds, its caller paths relative to `callerRoot`.
+    static func object(fromJSON json: String, callerRoot: String) throws -> [String: Any] {
+        guard let parsed = try? JSONSerialization.jsonObject(with: Data(json.utf8)),
+              let raw = relativizingCallerPaths(in: parsed, root: callerRoot) as? [String: Any] else {
+            throw Failure.unreadable(reason: "the text between the markers is not a JSON object")
+        }
+        return raw
+    }
+
+    /// The workspace `json` describes: its name and its projects' folders.
+    static func workspace(fromJSON json: String, callerRoot: String) throws -> TuistWorkspaceDescription {
+        let raw = try object(fromJSON: json, callerRoot: callerRoot)
+        do {
+            let workspace = try JSONDecoder().decode(Workspace.self, from: try JSONSerialization.data(withJSONObject: raw))
+            return TuistWorkspaceDescription(name: workspace.name, projects: workspace.projects.map(\.model))
+        } catch let failure as Failure {
+            throw failure
+        } catch {
+            throw Failure.unreadable(reason: "\(error)")
+        }
+    }
+
+    /// The options of a `Tuist.swift` that change what a build makes, and the path of every
+    /// other value it sets apart from what `Tuist()` sets, which change nothing Semel builds.
+    static func config(fromJSON json: String) throws -> TuistConfigDescription {
+        let raw = try object(fromJSON: json, callerRoot: "/")
+        guard let defaults = try? JSONSerialization.jsonObject(with: Data(defaultConfigJSON.utf8)) else {
+            throw Failure.unreadable(reason: "the default Tuist.swift could not be read")
+        }
+        let options = ((raw["project"] as? [String: Any])?["tuist"] as? [String: Any])?["generationOptions"] as? [String: Any] ?? [:]
+        let applied: Set<String> = ["project.tuist.generationOptions.defaultSwiftVersion",
+                                    "project.tuist.generationOptions.defaultConfiguration"]
+        let ignored = differingPaths(raw, defaults, at: "").filter { !applied.contains($0) }
+        return TuistConfigDescription(defaultSwiftVersion: options["defaultSwiftVersion"] as? String ?? TuistBuildSettings.defaultSwiftVersion,
+                                      defaultConfiguration: options["defaultConfiguration"] as? String,
+                                      ignored: ignored)
+    }
+
+    /// The dotted paths at which `value` differs from `reference`, sorted: into objects key
+    /// by key, a list or any other value whole.
+    static func differingPaths(_ value: Any?, _ reference: Any?, at path: String) -> [String] {
+        guard let object = value as? [String: Any], let referenceObject = reference as? [String: Any] else {
+            let same = (value as? NSObject).map { $0.isEqual(reference) } ?? (reference == nil)
+            return same ? [] : [path]
+        }
+        let names = Array(Set(object.keys).union(referenceObject.keys)).sorted()
+        return names.flatMap { key in
+            differingPaths(object[key], referenceObject[key], at: path.isEmpty ? key : "\(path).\(key)")
+        }
+    }
+
+    /// What `let tuist = Tuist()` prints with ProjectDescription 4.219.0: every value a
+    /// `Tuist.swift` sets apart from these is one it chose.
+    static let defaultConfigJSON = """
+        {"project":{"tuist":{"compatibleXcodeVersions":{"all":{}},"generationOptions":{"manifestEnvironment":[],\
+        "testInsightsDisabled":false,"onOutdatedDependencies":"warn","optionalAuthentication":false,"includeGenerateScheme":true,\
+        "warningsAsErrors":{"none":{}},"disablePackageVersionLocking":false,"additionalPackageResolutionArguments":[],\
+        "coverage":{"prefixMapping":false,"enabled":false},"enableCaching":false,"enforceExplicitDependencies":false,\
+        "buildInsightsDisabled":false,"staticSideEffectsWarningTargets":{"all":{}},"projectFormat":"pbxproj",\
+        "defaultSwiftVersion":"5","registryEnabled":false,"disableSandbox":true,"resolveDependenciesWithSystemScm":false},\
+        "cacheOptions":{"profiles":{"profileByName":{},"defaultProfile":{"onlyExternal":{}}},"storages":[{"local":{}},\
+        {"remote":{}}],"keepSourceTargets":false},"installOptions":{"packageManifestEnvironment":{"usesAutomaticProviderDefaults":true,\
+        "excludedVariablePatterns":[],"includedVariablePatterns":[]},"passthroughSwiftPackageManagerArguments":[]},"plugins":[]}},\
+        "network":{"proxy":true},"url":"https://tuist.dev","inspectOptions":{"redundantDependencies":{"ignoreTagsMatching":[]}},\
+        "xcodeCache":{"upload":true},"testInsights":{"coverage":{"upload":false}}}
+        """
+
+    struct Workspace: Decodable {
+        let name: String
+        let projects: [Path]
+    }
+
     /// `value` with every `callerPath` relative to `root`: ProjectDescription records the
     /// absolute path of the file that made a `.relativeToCurrentFile` path, and the
     /// sandbox's name is in no published value.
@@ -354,6 +435,12 @@ enum TuistManifestDump {
                 let status = try values.decodeIfPresent(String.self, forKey: CaseKey(stringValue: "status")) ?? "required"
                 model = status == "required" ? .target(name: target) : nil
                 described = "target(\(target), \(status))"
+            case "project" where !condition:
+                let target = try values.decode(String.self, forKey: CaseKey(stringValue: "target"))
+                let path = try values.decode(Path.self, forKey: CaseKey(stringValue: "path")).model
+                let status = try values.decodeIfPresent(String.self, forKey: CaseKey(stringValue: "status")) ?? "required"
+                model = status == "required" ? .project(target: target, path: path) : nil
+                described = "project(\(target), \(status))"
             case "sdk" where !condition:
                 let sdk = try values.decode(String.self, forKey: CaseKey(stringValue: "name"))
                 let kind = try values.decode(String.self, forKey: CaseKey(stringValue: "type"))

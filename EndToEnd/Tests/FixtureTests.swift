@@ -33,11 +33,12 @@ final class FixtureTests: XCTestCase {
     func test_swiftBinaryTargetApp() throws { try build(Projects.swiftBinaryTargetApp) }
     func test_swiftMacroApp() throws   { try build(Projects.swiftMacroApp) }
     func test_tuistHelloApp() throws   { try build(Projects.tuistHelloApp) }
+    func test_tuistShopApp() throws    { try build(Projects.tuistShopApp) }
 
     /// The roster and the tests above must not drift apart.
     func test_everyFixtureInTheRosterHasATestHere() {
         let tested: Set<String> = ["c-hello", "tutorial", "cpp-emu6502", "swift-my-app", "swift-c-package", "swift-hello-app",
-                                  "swift-binary-target-app", "swift-macro-app", "tuist-hello-app"]
+                                  "swift-binary-target-app", "swift-macro-app", "tuist-hello-app", "tuist-shop-app"]
         XCTAssertEqual(Set(Projects.fixtures.map(\.name)), tested)
     }
 }

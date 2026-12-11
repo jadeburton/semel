@@ -1,0 +1,5 @@
+// A Tuist workspace, read by Semel itself: the converter runs Tuist.swift, Workspace.swift
+// and each project's Project.swift against ProjectDescription and the project's
+// ProjectDescriptionHelpers, both built for the Mac from the sources here, and builds the app
+// with the static frameworks of the other projects it reaches. No Tuist binary runs.
+include TuistProjectConverter(path: <.>, root: <.>, sdk: 'iphonesimulator').formula

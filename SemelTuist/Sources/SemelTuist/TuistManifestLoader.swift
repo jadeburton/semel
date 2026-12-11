@@ -44,16 +44,27 @@ struct TuistManifestLoaderConfiguration {
 struct TuistManifestLoader: Node {
     public static let kind: UInt = 60
 
+    /// 2: a `Workspace.swift` and a `Tuist.swift` are read too, and every description is
+    /// published as a `TuistManifest`, which says which it is; a manifest runs against the
+    /// project's ProjectDescriptionHelpers when they are wired.
+    public static let implementationVersion = 2
+
     // MARK: Ports
 
     static let configuration = "configuration"
-    /// The `Project.swift`, one wire, keyed by its path in the input file system.
+    /// The manifest, one wire, keyed by its path in the input file system: a
+    /// `Project.swift`, a `Workspace.swift` or a `Tuist.swift`, which its name says.
     static let manifest = "manifest"
     /// `ProjectDescription.swiftmodule`, as `SwiftCompiler` writes it for the Mac.
     static let descriptionModule = "descriptionModule"
     /// `libProjectDescription.dylib`, as `SwiftLinker` links it for the Mac.
     static let descriptionLibrary = "descriptionLibrary"
-    /// The project, `TuistProjectDescription` as canonical JSON.
+    /// `ProjectDescriptionHelpers.swiftmodule` and `libProjectDescriptionHelpers.dylib`,
+    /// the project's `Tuist/ProjectDescriptionHelpers` built for the Mac, which a manifest
+    /// imports as Tuist's do; both wired or neither.
+    static let helpersModule = "helpersModule"
+    static let helpersLibrary = "helpersLibrary"
+    /// The manifest, `TuistManifest` as canonical JSON.
     static let description = "description"
     /// What the manifest printed outside the markers, and the tool's warnings.
     static let infoLog = "infoLog"
@@ -63,6 +74,9 @@ struct TuistManifestLoader: Node {
     static let moduleName = "ProjectDescription"
     static let moduleFileName = "ProjectDescription.swiftmodule"
     static let libraryFileName = "libProjectDescription.dylib"
+    static let helpersModuleName = "ProjectDescriptionHelpers"
+    static let helpersModuleFileName = "ProjectDescriptionHelpers.swiftmodule"
+    static let helpersLibraryFileName = "libProjectDescriptionHelpers.dylib"
     /// The argument ProjectDescription looks for before it prints the project.
     static let dumpArgument = "--tuist-dump"
 
@@ -73,7 +87,8 @@ struct TuistManifestLoader: Node {
     }
 
     public static let descriptor = NodeDescriptor(
-        inputPorts: [.required(configuration), .required(manifest), .required(descriptionModule), .required(descriptionLibrary)],
+        inputPorts: [.required(configuration), .required(manifest), .required(descriptionModule), .required(descriptionLibrary),
+                     .optional(helpersModule), .optional(helpersLibrary)],
         outputPorts: [description, infoLog]
     )
 
@@ -82,7 +97,9 @@ struct TuistManifestLoader: Node {
     struct Inputs {
         let configuration: TuistManifestLoaderConfiguration
         let manifestPath: String
+        let kind: TuistManifest.Kind
         let files: [FileNameAndContent]
+        let hasHelpers: Bool
 
         init(input: ProcessInput) throws {
             let configurationText = try input.onlyWire(onRequiredPort: TuistManifestLoader.configuration)
@@ -92,28 +109,44 @@ struct TuistManifestLoader: Node {
             let moduleWire   = try input.onlyWire(onRequiredPort: TuistManifestLoader.descriptionModule)
             let libraryWire  = try input.onlyWire(onRequiredPort: TuistManifestLoader.descriptionLibrary)
             manifestPath = manifestWire.key
-            files = [
+            guard let kind = TuistManifest.Kind(fileName: Path(manifestWire.key).lastComponent ?? manifestWire.key) else {
+                throw TuistManifestDump.Failure.unreadable(reason: "\(manifestWire.key) is no manifest Tuist reads")
+            }
+            self.kind = kind
+            let folder = TuistManifestLoader.descriptionFolder
+            var files = [
                 FileNameAndContent(filePath: manifestWire.key, hash: try manifestWire.value.expectValue()),
-                FileNameAndContent(filePath: "\(TuistManifestLoader.descriptionFolder)/\(TuistManifestLoader.moduleFileName)",
-                                   hash: try moduleWire.value.expectValue()),
-                FileNameAndContent(filePath: "\(TuistManifestLoader.descriptionFolder)/\(TuistManifestLoader.libraryFileName)",
-                                   hash: try libraryWire.value.expectValue()),
+                FileNameAndContent(filePath: "\(folder)/\(TuistManifestLoader.moduleFileName)", hash: try moduleWire.value.expectValue()),
+                FileNameAndContent(filePath: "\(folder)/\(TuistManifestLoader.libraryFileName)", hash: try libraryWire.value.expectValue()),
             ]
+            let helpersModule  = try input.onlyWire(onOptionalPort: TuistManifestLoader.helpersModule)
+            let helpersLibrary = try input.onlyWire(onOptionalPort: TuistManifestLoader.helpersLibrary)
+            if let helpersModule, let helpersLibrary {
+                files += [
+                    FileNameAndContent(filePath: "\(folder)/\(TuistManifestLoader.helpersModuleFileName)",
+                                       hash: try helpersModule.value.expectValue()),
+                    FileNameAndContent(filePath: "\(folder)/\(TuistManifestLoader.helpersLibraryFileName)",
+                                       hash: try helpersLibrary.value.expectValue()),
+                ]
+            }
+            hasHelpers = helpersModule != nil && helpersLibrary != nil
+            self.files = files
         }
     }
 
     /// The command line: the manifest compiled in immediate mode against the module, the
-    /// library loaded from beside it, warnings off as Tuist turns them off, and the Clang
-    /// module cache in the sandbox's derived-state folder rather than the user's.
-    static func arguments(manifestPath: String, sdkPath: String) -> [String] {
+    /// library loaded from beside it — and the project's helpers beside them, as Tuist
+    /// passes `-lProjectDescriptionHelpers` — warnings off as Tuist turns them off, and the
+    /// Clang module cache in the sandbox's derived-state folder rather than the user's.
+    static func arguments(manifestPath: String, sdkPath: String, withHelpers: Bool) -> [String] {
         ["-suppress-warnings",
          "-sdk", sdkPath,
          "-module-cache-path", "\(ToolSandbox.derivedStateFolderName)/module-cache",
          "-I", descriptionFolder,
          "-L", descriptionFolder,
-         "-l\(moduleName)",
-         manifestPath,
-         dumpArgument]
+         "-l\(moduleName)"]
+            + (withHelpers ? ["-l\(helpersModuleName)"] : [])
+            + [manifestPath, dumpArgument]
     }
 
     // MARK: - Processing
@@ -142,7 +175,7 @@ struct TuistManifestLoader: Node {
         var standardOutput = ""
         var standardError  = ""
         let result = try tool.execute(
-            arguments: Self.arguments(manifestPath: inputs.manifestPath, sdkPath: inputs.configuration.sdkPath),
+            arguments: Self.arguments(manifestPath: inputs.manifestPath, sdkPath: inputs.configuration.sdkPath, withHelpers: inputs.hasHelpers),
             environment: [ToolSandbox.confinementKey: "true"],
             inputFiles: inputs.files,
             expectedOutputFileNames: [],
@@ -156,10 +189,10 @@ struct TuistManifestLoader: Node {
                                                  subject: subject).published()
             return .init(outputValues: [Self.description: failure, Self.infoLog: failure], inputWireSpecs: [:])
         }
-        let description: TuistProjectDescription
+        let description: TuistManifest
         do {
             let json = try TuistManifestDump.json(inOutput: standardOutput)
-            description = try TuistManifestDump.project(fromJSON: json, callerRoot: result.resolvedSandboxPath)
+            description = try TuistManifestDump.manifest(fromJSON: json, kind: inputs.kind, callerRoot: result.resolvedSandboxPath)
         } catch let failure as TuistManifestDump.Failure {
             let document = try ErrorDocument.engine(.manifestUnreadable(path: inputs.manifestPath, reason: failure.description),
                                                     subject: subject).published()

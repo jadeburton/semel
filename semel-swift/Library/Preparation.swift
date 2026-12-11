@@ -464,7 +464,7 @@ public enum Preparation {
                 facts.namespaces = facts.namespaces.map { $0.adding(signing) }
             }
         case .tuistProject:
-            // A Tuist project (milestone 1): its converter reads `Project.swift`, run against the
+            // A Tuist project: its converter reads `Project.swift` or `Workspace.swift`, run against the
             // ProjectDescription sources copied beside it; it vendors no packages yet.
             report.vendored = []
             report.project = "Project.swift"
@@ -744,7 +744,8 @@ public enum Preparation {
     }
 
     /// What the folder prepare is given is the root of: an Xcode project, a Tuist project —
-    /// a `Project.swift` and no `Package.swift` beside it — or a tree of packages.
+    /// a `Project.swift` or a `Workspace.swift` and no `Package.swift` beside it — or a tree
+    /// of packages.
     enum RootKind {
         case xcodeProject(URL)
         case tuistProject
@@ -756,7 +757,8 @@ public enum Preparation {
                 return
             }
             let fileManager = FileManager.default
-            guard fileManager.fileExists(atPath: folder.appendingPathComponent("Project.swift").path),
+            let manifests = ["Project.swift", "Workspace.swift"]
+            guard manifests.contains(where: { fileManager.fileExists(atPath: folder.appendingPathComponent($0).path) }),
                   !fileManager.fileExists(atPath: folder.appendingPathComponent("Package.swift").path) else {
                 self = .packages
                 return
