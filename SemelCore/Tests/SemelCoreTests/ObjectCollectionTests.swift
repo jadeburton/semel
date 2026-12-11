@@ -184,4 +184,34 @@ final class ObjectCollectionTests: SemelCoreTestCase {
                                            + "\nfile\thash 0a0b mode 644\t3\ta.c\nfolder\thash 0c0d\t3\tsub\nfolder\tnot-produced\t1\ts\n"),
                        ["0a0b", "0c0d"])
     }
+
+    // MARK: - When the collector runs
+
+    /// A source taken out of `input:` counts the bytes it held as let go: what a removal
+    /// of a tree — one a `.semelignore` now leaves out — tells the collector's trigger.
+    func test_aRemovedSourceCountsItsBytesAsLetGo() throws {
+        let text = "the bytes a source held until it was taken out"
+        try port(holding: try [UInt8](text.utf8).intern())
+        let before = store.bytesLetGo
+
+        let node = try XCTUnwrap(try Folder.inputFileSystem.childNode(path: Path("a.c")))
+        try XCTUnwrap(try node.makeNode() as? StaticFile).deleteInInputFileSystem()
+
+        XCTAssertEqual(store.bytesLetGo - before, text.utf8.count)
+    }
+
+    /// Bytes let go of make a collection due as bytes written do: after the first idle's
+    /// collection, the next runs once the two together reach the threshold, though the
+    /// store has not grown.
+    func test_bytesLetGoMakeACollectionDueAsGrowthDoes() throws {
+        engine.collectObjectsIfDue()
+        let orphan = try agedOrphan("what a removed source held, old enough to go")
+
+        engine.collectObjectsIfDue()
+        XCTAssertTrue(store.exists(hash: orphan), "below the threshold the store is not walked")
+
+        store.noteLetGo(bytes: BuildEngine.collectionThresholdBytes)
+        engine.collectObjectsIfDue()
+        XCTAssertFalse(store.exists(hash: orphan))
+    }
 }

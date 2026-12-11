@@ -13,11 +13,12 @@ import SemelDatabaseModels
 /// A folder below the tree a push reads, walked as `ExternalFileSystemLister` lists it.
 ///
 /// What is here is what a push sends and nothing else: every name starting with a dot is
-/// left out but a file the server already holds under it (`hiddenFiles`) or one the lock
-/// beside a locked folder names below it (`DependencyLock.hiddenFiles`), a link inside its
-/// own folder is the link it is, any other link is followed unless it points at a folder
-/// above it, and a subfolder holding nothing a push would push is left out — a push creates
-/// a folder only on the way to a file, or when it is a link.
+/// left out but a `.semelignore`, a file the server already holds under it (`hiddenFiles`)
+/// or one the lock beside a locked folder names below it (`DependencyLock.hiddenFiles`);
+/// every path a `.semelignore` names is left out (`PushIgnore`); a link inside its own
+/// folder is the link it is, any other link is followed unless it points at a folder above
+/// it, and a subfolder holding nothing a push would push is left out — a push creates a
+/// folder only on the way to a file, or when it is a link.
 public struct FolderOnDisk {
     /// Where the folder is, relative to the directory the walk was rooted at: the path a
     /// push sends it under.
@@ -34,6 +35,16 @@ public struct FolderOnDisk {
     /// What the folder holds, in the lister's order — by name — which is the order a push
     /// sends it in.
     public let children: [Child]
+    /// Every path a `.semelignore` left out of the walk, relative to the directory the walk
+    /// was rooted at, in path order: a folder by its own path, with nothing below it
+    /// walked. On the folder the walk was asked for; a subfolder's is empty. What a push
+    /// compares with what the server holds and the disk fold lacks: a held path the disk
+    /// has and a `.semelignore` leaves out is taken out, where one the disk lacks is kept.
+    public let leftOut: [Path]
+    /// The first `.semelignore` that did not read, on the folder the walk was asked for.
+    /// The walk cannot say what a push would send without it, so `contentRoot` is nil and
+    /// a push refuses, naming the line.
+    public let ignoreFileProblem: PushIgnoreError?
 
     public enum Child {
         case file(FileOnDisk)
@@ -179,15 +190,26 @@ extension FolderOnDisk {
         // Listed first, read after, and read on every core: opening and hashing each file
         // is most of what a push of an unchanged tree costs the client, and the files are
         // independent of one another.
+        var walk = Walk()
+        let listed = list(absolutePath: absolutePath, relativePath: relativePath, symbolicLinkTarget: symbolicLinkTarget,
+                          lister: lister, hiddenFiles: hiddenFiles, isExcluded: isExcluded, walk: &walk)
+        if let onPassedOver {
+            walk.passedOver.sorted { $0.path.string < $1.path.string }.forEach { onPassedOver($0.path, $0.reason) }
+        }
+        let folded = fold(listed, files: FileOnDisk.readConcurrently(walk.pending, onFilesRead: onFilesRead))
+        return FolderOnDisk(path: folded.path, contentRoot: walk.ignoreFileProblem == nil ? folded.contentRoot : nil,
+                            symbolicLinkTarget: folded.symbolicLinkTarget, children: folded.children,
+                            leftOut: walk.leftOut.sorted { $0.string < $1.string },
+                            ignoreFileProblem: walk.ignoreFileProblem)
+    }
+
+    /// What a walk gathers as it lists, beside the tree.
+    private struct Walk {
+        /// The files to read, in the order listed.
         var pending: [(entry: FileWildcardEntry, absolutePath: String)] = []
         var passedOver: [(path: Path, reason: PassedOverByPush)] = []
-        let listed = list(absolutePath: absolutePath, relativePath: relativePath, symbolicLinkTarget: symbolicLinkTarget,
-                          lister: lister, hiddenFiles: hiddenFiles, isExcluded: isExcluded, pending: &pending,
-                          passedOver: &passedOver)
-        if let onPassedOver {
-            passedOver.sorted { $0.path.string < $1.path.string }.forEach { onPassedOver($0.path, $0.reason) }
-        }
-        return fold(listed, files: FileOnDisk.readConcurrently(pending, onFilesRead: onFilesRead))
+        var leftOut: [Path] = []
+        var ignoreFileProblem: PushIgnoreError?
     }
 
     /// How many files a read gets through between two calls of its `onFilesRead`: often
@@ -229,14 +251,24 @@ extension FolderOnDisk {
 
     private static func list(absolutePath: String, relativePath: Path, symbolicLinkTarget: String?,
                              lister: ExternalFileSystemLister, hiddenFiles: [String: [String]], isExcluded: (Path) -> Bool,
-                             pending: inout [(entry: FileWildcardEntry, absolutePath: String)],
-                             passedOver: inout [(path: Path, reason: PassedOverByPush)]) -> ListedFolder {
+                             walk: inout Walk) -> ListedFolder {
         var folder = ListedFolder(path: relativePath, symbolicLinkTarget: symbolicLinkTarget, children: [])
-        guard let listing = lister.listing(ofDirectoryAt: absolutePath) else {
-            passedOver.append((relativePath, .unlisted))
+        let listing: ExternalFileSystemLister.Listing?
+        do {
+            listing = try lister.listing(ofDirectoryAt: absolutePath)
+        } catch {
+            if walk.ignoreFileProblem == nil {
+                walk.ignoreFileProblem = error as? PushIgnoreError
+                    ?? .unreadable(file: (relativePath / PushIgnore.fileName).string, reason: "\(error)")
+            }
             return folder
         }
-        passedOver.append(contentsOf: listing.passedOver.map { (relativePath / $0.name, $0.reason) })
+        guard let listing else {
+            walk.passedOver.append((relativePath, .unlisted))
+            return folder
+        }
+        walk.passedOver.append(contentsOf: listing.passedOver.map { (relativePath / $0.name, $0.reason) })
+        walk.leftOut.append(contentsOf: listing.leftOut.map { relativePath / $0.name })
         var entries = listing.entries
         var hiddenFiles = hiddenFiles
         let names = Set(entries.map(\.path.string))
@@ -245,8 +277,18 @@ extension FolderOnDisk {
             let lockPath = (absolutePath as NSString).appendingPathComponent(DependencyLock.lockPath(forDependencyAt: entry.path.string))
             addHiddenFiles(ofLockAt: lockPath, lockedFolder: relativePath / entry.path.string, to: &hiddenFiles)
         }
-        let hidden = (hiddenFiles[relativePath.string] ?? []).compactMap {
-            lister.hiddenFile(named: $0, inDirectoryPath: absolutePath)
+        // A dot-named file the server holds or a lock names is walked as any file is,
+        // unless the listing has it already — a `.semelignore` — or a `.semelignore` leaves
+        // it out, which the lister says by finding nothing.
+        var hidden: [FileWildcardEntry] = []
+        for name in hiddenFiles[relativePath.string] ?? [] where !names.contains(name) {
+            if let entry = lister.hiddenFile(named: name, inDirectoryPath: absolutePath) {
+                hidden.append(entry)
+                continue
+            }
+            if (try? lister.leftOut(relativePath / name, isFolder: false)) != nil {
+                walk.leftOut.append(relativePath / name)
+            }
         }
         if !hidden.isEmpty {
             entries = (entries + hidden).sorted { $0.path.string < $1.path.string }
@@ -255,7 +297,7 @@ extension FolderOnDisk {
             let name          = listed.path.string
             let childRelative = relativePath / name
             guard !isExcluded(childRelative) else {
-                passedOver.append((childRelative, .exportFolder))
+                walk.passedOver.append((childRelative, .exportFolder))
                 continue
             }
             let childAbsolute = (absolutePath as NSString).appendingPathComponent(name)
@@ -263,13 +305,12 @@ extension FolderOnDisk {
             case .file:
                 let entry = FileWildcardEntry(path: childRelative, kind: .file, state: nil, isUnreferenced: false,
                                               symbolicLinkTarget: listed.symbolicLinkTarget)
-                folder.children.append(.file(index: pending.count))
-                pending.append((entry, childAbsolute))
+                folder.children.append(.file(index: walk.pending.count))
+                walk.pending.append((entry, childAbsolute))
             case .folder:
                 let subfolder = list(absolutePath: childAbsolute, relativePath: childRelative,
                                      symbolicLinkTarget: listed.symbolicLinkTarget, lister: lister,
-                                     hiddenFiles: hiddenFiles, isExcluded: isExcluded, pending: &pending,
-                                     passedOver: &passedOver)
+                                     hiddenFiles: hiddenFiles, isExcluded: isExcluded, walk: &walk)
                 folder.children.append(.folder(subfolder))
             }
         }
@@ -325,7 +366,7 @@ extension FolderOnDisk {
 
         let contentRoot = foldable ? Sha256.hash(Data(FolderContentRoot.document(of: lines).utf8)) : nil
         return FolderOnDisk(path: listed.path, contentRoot: contentRoot, symbolicLinkTarget: listed.symbolicLinkTarget,
-                            children: children)
+                            children: children, leftOut: [], ignoreFileProblem: nil)
     }
 }
 

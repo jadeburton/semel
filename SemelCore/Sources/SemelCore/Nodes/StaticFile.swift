@@ -164,6 +164,11 @@ public struct StaticFile: Node, FileType, HasPath, Pinnable, UserDeletable, File
     }
 
     public func deleteInInputFileSystem() throws {
+        // Counted for the collector's trigger: the bytes this file held may now go.
+        if case .value(let hash) = try thisNode.readFromOutputPort(Self.outputPort),
+           let size = DataObjectStore.shared.size(hash: hash) {
+            DataObjectStore.shared.noteLetGo(bytes: size)
+        }
         _ = try replaceContent(nil)
 
         // Defer physical deletion to the idle-time GC (processPendingDeletions) rather

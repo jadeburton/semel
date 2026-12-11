@@ -390,6 +390,10 @@ public final class BuildEngine {
     /// Read and written on the loop's task only.
     var bytesStoredAtLastCollection: Int?
 
+    /// `DataObjectStore.bytesLetGo` when the collector last ran. Read and written on the
+    /// loop's task only.
+    var bytesLetGoAtLastCollection = 0
+
     /// The last trim that evicted something, for `cache` to say what went (B-148). Not
     /// persisted, as the settle record is not. Written by the loop and by `cache limit`,
     /// read by a server's request.

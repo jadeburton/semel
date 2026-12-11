@@ -143,14 +143,15 @@ public struct WatchFilter: Equatable {
     ///
     /// A dot-named file is matched by no wildcard, as `push` matches none (B-77 item 5):
     /// only by an `--only` naming it exactly, or — `isHeld` — because the graph holds it
-    /// already, pushed by its name, so a change to it is a change to a source.
+    /// already, pushed by its name, so a change to it is a change to a source. A
+    /// `.semelignore` is the exception, as it is to the walk: matched as any file is.
     public func admits(_ path: Path, isHeld: Bool = false) -> Bool {
         guard let name = path.lastComponent, isWatched(path), !isAlwaysExcepted(path),
               !Self.passesThroughDotFolder(path), !isInLockedFolder(path) else {
             return false
         }
         let selected: Bool
-        if name.hasPrefix(".") && !isHeld {
+        if name.hasPrefix(".") && name != PushIgnore.fileName && !isHeld {
             selected = namesExactly(path)
         } else {
             selected = only.contains { WildcardPath.matches(pattern: $0.segments, path: path.segments) }

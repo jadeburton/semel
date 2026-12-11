@@ -105,8 +105,9 @@ Push file: App/file10.swift [no change]
 
 What it reaches is what `push` reaches: a pattern matching a folder puts that folder whole.
 `put .` puts the base as one folder, so a file gone from its top level is taken out too. A
-path still on the disk is never removed, a dot-named one the walk skips included. The name
-is HTTP's: a PUT replaces what is at a path, where a push adds to it.
+path still on the disk is never removed, a dot-named one the walk skips included, unless a
+[`.semelignore`](#leaving-paths-out-semelignore) leaves it out. The name is HTTP's: a PUT
+replaces what is at a path, where a push adds to it.
 
 A folder holding something a push leaves out — a build's export folder (`semel-out`, or
 an `--into` folder inside the tree), a named pipe, socket or device, a link to nothing or
@@ -127,6 +128,79 @@ that folder whole. See [locked folders](dependencies.md#locked-folders).
 batch and one settle. Nothing that reads a removed file runs a tool over it: a node a
 formula still names says the file `has been removed`. What only the removed files held is
 deleted in that settle.
+
+### Leaving paths out: `.semelignore`
+
+A push takes everything below the folder it is given except dot-named names. A tree that
+keeps large files no build reads beside its sources — a release's symbol maps, recordings, a
+tool's cache — would have every engine it is pushed to hash and store them, and keep them,
+since a push only adds. A file named `.semelignore` in any folder of the tree lists paths
+below that folder to leave out:
+
+```
+# android/.semelignore
+# Release symbol maps: written by each release build, read by no formula.
+/mappings/
+```
+
+A path left out is not there for a push, exactly as if it were not on disk: `push`, `put`,
+`build`'s pushes and its follow of a formula's inputs, `semel-watch`, and the fold
+`semel-swift prepare` records in a lock all read the tree the same way. A formula that names
+one finds it missing.
+
+The syntax is a small subset of `.gitignore`'s, and every line outside it is an error:
+
+| Line | Means |
+|------|-------|
+| blank, or starting with `#` | nothing |
+| `name` (no `/` but a trailing one) | that name at any depth below the file's folder |
+| `/path`, or `a/b` (a `/` at the start or in the middle) | anchored to the file's folder |
+| trailing `/` | folders only |
+| `*` | any run of characters within one name, a leading dot included |
+| `**` as a whole segment | any number of folders: `**/build`, `a/**/b`; `a/**` is everything below `a` |
+
+Leading and trailing white space is not part of a pattern. Refused, naming the file, the line
+and why: `!` (there is no negation), `\` (there are no escapes), `?` and `[`, `**` inside a
+name, an empty segment (`a//b`) and `.` or `..` as a segment. With no negation, a folder
+that is left out is never entered, and nothing below it can be brought back — which
+`.gitignore` does not allow either. A file that does not read refuses the push whole:
+
+```
+> push app
+push: app/android/.semelignore: line 2: '!mappings/42/' starts with '!', and a .semelignore leaves paths out only: no line brings one back; nothing was sent
+```
+
+The rules in a folder are its own file's after those of the folders above it, up to the
+base. A pattern matches the path a push names, never what a link points at: a link whose own
+path matches is left out, and one that does not is pushed and walked as always. The
+`.semelignore` itself is pushed, as any source is, and no pattern leaves it out.
+
+A locked folder (`F` beside `F.semel-lock`) starts afresh: the files above it do not reach
+inside it, since its lock records the copy as `prepare` folded it alone, and only the
+`.semelignore` files inside it count — for the push and for the lock alike. A pattern above
+it can still name the folder itself, which leaves it out whole; leave its lock out with it,
+or the barrier refuses the lock for a folder `input:` does not hold.
+
+A push of a folder takes out of `input:`, in its batch, what the server holds there that a
+`.semelignore` now leaves out, and says so before its own lines — the file is a statement
+about what is not a source, as a new lock is about its folder:
+
+```
+> push app
+Taking out 1 folder a .semelignore leaves out: app/android/mappings/
+```
+
+A path named outright that is left out is said to be (`push: …: left out by
+app/android/.semelignore line 2: mappings/`), and taken out when the server holds it.
+`semel-watch` pushes nothing below a path left out, and an edit to a `.semelignore`
+mirrors and pushes its folder, so what a new line names goes and what a removed line named
+comes back. What is taken out is given back by the object store at the next idle
+([`collect`](#collect)).
+
+**Why not `.gitignore`.** Projects ignore in Git exactly the files a build must not commit
+but often must read: the vendored copies `semel-swift prepare` writes into `Dependencies/`,
+generated sources, local settings files. Leaving those out of `input:` would break the
+builds that need them, so what a push leaves out is said in a file of Semel's own.
 
 ## Paths
 
@@ -342,7 +416,8 @@ graph refers to, and no tree or content-root document that a referenced object i
 how many went and how many stayed.
 
 The engine runs the same collection itself at idle, once after launch and then whenever the
-store has grown by 64 MB. An object younger than a minute is never collected.
+store has grown, or the sources removed from `input:` have let go of, 64 MB between them. An
+object younger than a minute is never collected.
 
 ## Session
 

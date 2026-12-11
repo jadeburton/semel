@@ -901,9 +901,13 @@ public final class CommandInterpreter: CommandContext {
                 return pushed
             }
             let missing = records.flatMap { $0.document.causes.compactMap(\.unpushedSource) }
+            // A source a `.semelignore` leaves out is not on disk for a push, so the follow
+            // leaves it missing: the build says so, rather than a push refusing it.
+            let lister = ExternalFileSystemLister(rootDirectoryPath: baseDirectory)
             let onDisk = missing.filter { path in
                 !pushed.contains(path)
                     && FileManager.default.fileExists(atPath: (baseDirectory as NSString).appendingPathComponent(path))
+                    && ((try? lister.leftOut(Path(path), isFolder: false)) ?? nil) == nil
             }
             let changed = try changedSources(readBy: folder, compared: &compared).filter { !pushed.contains($0.path) }
             guard !onDisk.isEmpty || !changed.isEmpty else {

@@ -197,7 +197,23 @@ private struct Planning<Disk: FileWildcardMatcherInput, Holdings: InputHoldings>
             try mirror(lockedFolder)
             try plan(lockedFolder)
         }
+        if path.lastComponent == PushIgnore.fileName, !filter.isAlwaysExcepted(path),
+           !WatchFilter.passesThroughDotFolder(path) {
+            try planIgnoreFileChange(in: Path(segments: Array(path.segments.dropLast())))
+        }
         try plan(path)
+    }
+
+    /// A `.semelignore` that changed, came or went changes what is in `input:` below its
+    /// folder without a file there changing: the watched part of the folder is mirrored —
+    /// what the graph holds that the file now leaves out reads as gone from the disk, and
+    /// is removed — and pushed, which sends what the file no longer leaves out.
+    private mutating func planIgnoreFileChange(in folder: Path) throws {
+        let targets = filter.isWatched(folder) ? [folder] : filter.roots(atOrBelow: folder)
+        for target in targets {
+            try mirror(target)
+            try plan(target)
+        }
     }
 
     /// Decides one path: a push when it exists — a folder whole — and a removal when it
@@ -365,8 +381,12 @@ private struct Planning<Disk: FileWildcardMatcherInput, Holdings: InputHoldings>
         return removing
     }
 
+    /// Dot-named as a push's walk reads it: a `.semelignore` is walked as any file is.
     private func isDotNamed(_ path: Path) -> Bool {
-        path.lastComponent?.hasPrefix(".") == true
+        guard let name = path.lastComponent else {
+            return false
+        }
+        return name.hasPrefix(".") && name != PushIgnore.fileName
     }
 
     /// Removals first, then pushes: a rename is a removal and a push, and a reader of the

@@ -65,16 +65,32 @@ final class FilePlugin: CommandPlugin {
     private func handlePush(externalPathsOrWildcards arguments: [String], replacing: Bool = false,
                             context: any CommandContext) throws {
         let verb = replacing ? "put" : "push"
+        // A `.semelignore` that does not read leaves the push unable to say what it would
+        // send, so it sends nothing, and says which line.
+        do {
+            try push(externalPathsOrWildcards: arguments, replacing: replacing, context: context)
+        } catch let problem as PushIgnoreError {
+            context.outputError("\(verb): \(problem); nothing was sent")
+        }
+    }
+
+    private func push(externalPathsOrWildcards arguments: [String], replacing: Bool,
+                      context: any CommandContext) throws {
+        let verb = replacing ? "put" : "push"
         // Said from the first moment: matching a wildcard over a large tree walks all of it
         // before the first file is read. Erased before the push's own lines, and on every
         // way out, a thrown failure's included.
         context.showPushStatus(.reading(read: 0, total: nil))
         defer { context.pushStatusEnded() }
-        let matcher = FileWildcardMatcher(input: ExternalFileSystemLister(rootDirectoryPath: context.baseDirectory))
+        let lister  = ExternalFileSystemLister(rootDirectoryPath: context.baseDirectory)
+        let matcher = FileWildcardMatcher(input: lister)
         var entries: [FileWildcardEntry] = []
         // `put`: a path named outright that the disk lacks and the server holds, written
         // as a push names what the disk lacks, a folder with a trailing `/`.
         var namedAndGone: [String] = []
+        // A path named outright that a `.semelignore` leaves out and the server holds, to be
+        // taken out as one a push of its folder takes out.
+        var namedAndLeftOut: [String] = []
         for externalPathOrWildcard in arguments {
             // A path on disk, read as a place under the base (`pathUnderBase`): relative from
             // the session's current directory, absolute or from `~` as it is. Anywhere else —
@@ -96,6 +112,17 @@ final class FilePlugin: CommandPlugin {
 
             let matched = try matcher.findAllMatching(pathOrWildcard: effectiveWildcard)
             guard !matched.isEmpty else {
+                // A path a `.semelignore` leaves out is not there for a push, as one the disk
+                // lacks is not; what the server holds of it goes, as a push of the folder
+                // would take it.
+                if let leftOut = try Self.leftOut(named: effectiveWildcard, lister: lister) {
+                    if let kind = try Self.heldKind(ofNamed: effectiveWildcard, context: context) {
+                        namedAndLeftOut.append(kind == .folder ? effectiveWildcard.string + "/" : effectiveWildcard.string)
+                        continue
+                    }
+                    context.outputError("\(verb): \(externalPathOrWildcard): left out by \(leftOut)")
+                    continue
+                }
                 if replacing, let kind = try Self.heldKind(ofNamed: effectiveWildcard, context: context) {
                     namedAndGone.append(kind == .folder ? effectiveWildcard.string + "/" : effectiveWildcard.string)
                     continue
@@ -105,7 +132,7 @@ final class FilePlugin: CommandPlugin {
             }
             entries.append(contentsOf: matched)
         }
-        guard !entries.isEmpty || !namedAndGone.isEmpty else {
+        guard !entries.isEmpty || !namedAndGone.isEmpty || !namedAndLeftOut.isEmpty else {
             return
         }
 
@@ -140,6 +167,7 @@ final class FilePlugin: CommandPlugin {
         var comparedFolders: [Path] = []
         var matchedFiles = Set<String>()
         var passedOver: [String] = []
+        var leftOutHeld = namedAndLeftOut
         for entry in entries {
             // A folder inside one already compared was queued with it: comparing it again
             // would only ask the server the same question about part of the same tree.
@@ -147,13 +175,14 @@ final class FilePlugin: CommandPlugin {
             guard !covered else {
                 continue
             }
-            let plan = try expand(entry, excluding: isExcluded, context: context)
+            let plan = try expand(entry, excluding: isExcluded, lister: lister, context: context)
             switch entry.kind {
             case .folder: comparedFolders.append(entry.path)
             case .file:   matchedFiles.insert(entry.path.string)
             }
             notOnDisk.append(contentsOf: plan.notOnDisk)
             passedOver.append(contentsOf: plan.passedOver)
+            leftOutHeld.append(contentsOf: plan.leftOutHeld)
             for item in plan.work where alreadyQueued.insert(item.entry.path.string).inserted {
                 work.append(item)
             }
@@ -191,6 +220,7 @@ final class FilePlugin: CommandPlugin {
         let gone = replacing ? Self.goneFromDisk(namedAndGone + notOnDisk, baseDirectory: context.baseDirectory)
                                  : TakenOut.nothing
         let kept = notOnDisk.filter { !replaced.reportedPaths.contains($0) && !gone.reportedPaths.contains($0) }
+        let leftOut = Self.leftOut(leftOutHeld)
 
         // One batch around the whole push, so the engine coalesces its work signals; and so
         // a push nobody wrapped in `begin` … `commit` is checked against the locks as one
@@ -215,6 +245,10 @@ final class FilePlugin: CommandPlugin {
                 if let counts = gone.counts {
                     context.outputMessage("Taking out \(counts) the disk no longer has: " + Self.named(gone.reportedPaths))
                     try remove(gone.removals.map(\.string), under: .empty, reportsRemoval: false, context: context)
+                }
+                if let counts = leftOut.counts {
+                    context.outputMessage("Taking out \(counts) a .semelignore leaves out: " + Self.named(leftOut.reportedPaths))
+                    try remove(leftOut.removals.map(\.string), under: .empty, reportsRemoval: false, context: context)
                 }
                 try push(work, notOnDisk: kept, tally: &tally, context: context)
                 // The commit is one reply, sent when the barrier has judged the whole batch:
@@ -631,11 +665,15 @@ final class FilePlugin: CommandPlugin {
     /// not is asked for its children — one request for all such folders — and only a file
     /// whose hash, mode or link target differs, or that the server lacks, is sent. Where
     /// the server holds no folder at all, everything below is sent, as a push always did.
+    ///
+    /// What the server holds that a `.semelignore` leaves out is named apart from what the
+    /// disk lacks (`leftOutHeld`), for the push to take it out: the file is the user's
+    /// statement that it is not a source, as a new lock is about its folder.
     private func expand(_ entry: FileWildcardEntry, excluding isExcluded: (Path) -> Bool,
-                        context: any CommandContext) throws -> ExpandedEntry {
+                        lister: ExternalFileSystemLister, context: any CommandContext) throws -> ExpandedEntry {
 
         guard case .folder = entry.kind else {
-            return ExpandedEntry(work: [.send(entry)], notOnDisk: [], passedOver: [])
+            return ExpandedEntry(work: [.send(entry)], notOnDisk: [], passedOver: [], leftOutHeld: [])
         }
 
         // The roots first, for the dot-named files each folder holds: a walk of the disk
@@ -656,6 +694,9 @@ final class FilePlugin: CommandPlugin {
                                            let named = path.isEmpty ? "." : path.string + (reason.isFolder ? "/" : "")
                                            passedOver.append("\(named) (\(reason.description))")
                                        })
+        if let problem = onDisk.ignoreFileProblem {
+            throw problem
+        }
 
         // The folder itself: a link is always sent, since what it holds is compared in the
         // folder above it, which this push was not asked about; any other folder only when
@@ -676,9 +717,18 @@ final class FilePlugin: CommandPlugin {
         }
         let heldChildren = compared.isEmpty ? [:] : try Self.heldChildren(of: compared, context: context)
 
-        var notOnDisk: [String] = []
-        Self.plan(onDisk, decisions: decisions, heldChildren: heldChildren, into: &work, notOnDisk: &notOnDisk)
-        return ExpandedEntry(work: work, notOnDisk: notOnDisk, passedOver: passedOver)
+        var missing = Missing(leftOut: Set(onDisk.leftOut))
+        Self.plan(onDisk, decisions: decisions, heldChildren: heldChildren, into: &work, missing: &missing)
+        var leftOutHeld = missing.leftOutHeld
+        var notOnDisk = missing.notOnDisk
+        for folder in missing.holdingLeftOut {
+            let found = try Self.leftOut(below: folder, lister: lister, context: context)
+            leftOutHeld.append(contentsOf: found.leftOut)
+            if found.keepsFolder {
+                notOnDisk.append(folder.string + "/")
+            }
+        }
+        return ExpandedEntry(work: work, notOnDisk: notOnDisk, passedOver: passedOver, leftOutHeld: leftOutHeld)
     }
 
     /// What a push does about one entry it matched: what it sends or finds held, what the
@@ -688,6 +738,116 @@ final class FilePlugin: CommandPlugin {
         let work: [PushWork]
         let notOnDisk: [String]
         let passedOver: [String]
+        /// What the server holds that a `.semelignore` leaves out, a folder with a trailing
+        /// `/` and nothing below it named.
+        let leftOutHeld: [String]
+    }
+
+    /// What the server holds below a folder that the disk's fold lacks, sorted out as the
+    /// plan finds it.
+    private struct Missing {
+        /// The paths the walk left out by a `.semelignore` (`FolderOnDisk.leftOut`).
+        let leftOut: Set<Path>
+        /// Held, and gone from the disk: kept, and said to be.
+        var notOnDisk: [String] = []
+        /// Held, and left out by name: taken out.
+        var leftOutHeld: [String] = []
+        /// Held folders that are on disk with nothing a push sends, because something below
+        /// them is left out: what the server holds below each is asked for and sorted out.
+        var holdingLeftOut: [Path] = []
+
+        /// Sorts out one held path the fold lacks.
+        mutating func add(_ path: Path, isFolder: Bool) {
+            let named = isFolder ? path.string + "/" : path.string
+            if leftOut.contains(path) {
+                leftOutHeld.append(named)
+                return
+            }
+            if isFolder, leftOut.contains(where: { $0.count > path.count && $0.hasPrefix(path) }) {
+                holdingLeftOut.append(path)
+                return
+            }
+            notOnDisk.append(named)
+        }
+    }
+
+    /// What the server holds below `folder` that a `.semelignore` leaves out, topmost paths
+    /// only, a folder with a trailing `/` — or `folder` alone, when everything it holds is
+    /// left out, so that nothing stays behind in `input:` that the disk's fold lacks.
+    /// `keepsFolder` when some of it is not, which a push keeps as it keeps any path the
+    /// disk lacks.
+    private static func leftOut(below folder: Path, lister: ExternalFileSystemLister,
+                                context: any CommandContext) throws -> (leftOut: [String], keepsFolder: Bool) {
+        let held = try heldEntries(below: folder, context: context)
+            .map { (path: Path($0.path), isFolder: $0.kind == .folder) }
+            .sorted { $0.path.string < $1.path.string }
+        var leftOutPaths: [Path] = []
+        var named: [String] = []
+        for entry in held {
+            guard !leftOutPaths.contains(where: { entry.path.hasPrefix($0) }) else {
+                continue
+            }
+            guard try lister.leftOut(entry.path, isFolder: entry.isFolder) != nil else {
+                continue
+            }
+            leftOutPaths.append(entry.path)
+            named.append(entry.isFolder ? entry.path.string + "/" : entry.path.string)
+        }
+        let everyFileLeftOut = held.allSatisfy { entry in
+            entry.isFolder || leftOutPaths.contains { entry.path.hasPrefix($0) }
+        }
+        guard everyFileLeftOut, !named.isEmpty else {
+            return (named, true)
+        }
+        return ([folder.string + "/"], false)
+    }
+
+    /// Every file and folder the server holds below `folder`, at any depth, as `put` and a
+    /// mirror read them: a file with its bytes, a folder pinned or named by the graph.
+    private static func heldEntries(below folder: Path, context: any CommandContext) throws -> [ListEntry] {
+        var entries: [ListEntry] = []
+        let last: DaemonResponse
+        do {
+            last = try context.request(.list(fileSystem: .input, pattern: (folder / WildcardPath.anyFolders).string)) { part in
+                if case .list(let partEntries) = part {
+                    entries.append(contentsOf: partEntries)
+                }
+            }.0
+        } catch let failure as ServerError where failure.isTheRequestsOwn {
+            return []
+        }
+        if case .list(let lastEntries) = last {
+            entries.append(contentsOf: lastEntries)
+        }
+        return entries.filter { $0.status == .none || $0.status == .unreferenced }
+    }
+
+    /// The path a push names outright, when a `.semelignore` leaves it out: the pattern
+    /// that does. Nil for a wildcard, which matches only what is there.
+    private static func leftOut(named path: Path, lister: ExternalFileSystemLister) throws -> PushIgnoreMatch? {
+        guard !path.containsWildcard else {
+            return nil
+        }
+        var isDirectory: ObjCBool = false
+        let absolute = (lister.rootDirectoryPath as NSString).appendingPathComponent(path.string)
+        let isFolder = FileManager.default.fileExists(atPath: absolute, isDirectory: &isDirectory) && isDirectory.boolValue
+        return try lister.leftOut(path, isFolder: isFolder)
+    }
+
+    /// What a push takes out because a `.semelignore` leaves it out: each path named, a
+    /// folder with a trailing `/`, once.
+    ///
+    /// ISSUE: a name holding `*` or `?` is left alone, since `rm` reads its argument as a
+    /// wildcard and would take its siblings too; it stays in `input:` until it is removed
+    /// by hand.
+    private static func leftOut(_ named: [String]) -> TakenOut {
+        var removals: [Path] = []
+        var reported: [String] = []
+        for path in named where !reported.contains(path) && !path.contains("*") && !path.contains("?") {
+            removals.append(Path(path.hasSuffix("/") ? String(path.dropLast()) : path))
+            reported.append(path)
+        }
+        return TakenOut(folders: [], removals: removals, reportedPaths: reported)
     }
 
     /// What a push does with one folder on disk, decided from its root before any child of
@@ -728,7 +888,7 @@ final class FilePlugin: CommandPlugin {
     /// sends it exactly as before (`FolderOnDisk.entriesToPush`).
     private static func plan(_ folder: FolderOnDisk, decisions: [String: FolderComparison],
                              heldChildren: [String: [String: HeldChild]],
-                             into work: inout [PushWork], notOnDisk: inout [String]) {
+                             into work: inout [PushWork], missing: inout Missing) {
         let decision = decisions[folder.path.string] ?? .absent
         switch decision {
         case .absent:
@@ -767,17 +927,16 @@ final class FilePlugin: CommandPlugin {
 
         // What a push leaves and the disk no longer has: a file holding a value, a folder
         // pinned. A push only adds, so these stay; a name the graph merely asks for is not
-        // the user's to be told about.
+        // the user's to be told about. What a `.semelignore` leaves out is sorted apart.
         for (name, child) in held.sorted(by: { $0.key < $1.key }) where child.isPinned && !onDiskNames.contains(name) {
-            let path = (folder.path / name).string
-            notOnDisk.append(child.kind == .folder ? path + "/" : path)
+            missing.add(folder.path / name, isFolder: child.kind == .folder)
         }
 
         for case .folder(let subfolder) in folder.children {
             if subfolder.symbolicLinkTarget == nil, decisions[subfolder.path.string] == .compareChildrenAndPin {
                 work.append(.send(FileWildcardEntry(path: subfolder.path, kind: .folder, state: nil, isUnreferenced: false)))
             }
-            plan(subfolder, decisions: decisions, heldChildren: heldChildren, into: &work, notOnDisk: &notOnDisk)
+            plan(subfolder, decisions: decisions, heldChildren: heldChildren, into: &work, missing: &missing)
         }
     }
 

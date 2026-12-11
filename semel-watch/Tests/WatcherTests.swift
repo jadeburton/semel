@@ -419,6 +419,81 @@ final class WatcherTests: XCTestCase {
         XCTAssertTrue(lines.contains { $0.hasPrefix("Watching hello under ") }, transcript)
     }
 
+    // MARK: - .semelignore
+
+    private func holds(_ path: String) throws -> Bool {
+        try CommandInterpreter(connection: InProcessConnection(handler: try XCTUnwrap(handler))).inputHolds(path)
+    }
+
+    private func writeSourceAndMappings() throws {
+        try write("int a;", at: "src/a.c")
+        try write("a symbol map", at: "src/mappings/41/mapping.txt")
+    }
+
+    /// A change below a folder a `.semelignore` leaves out pushes nothing, and the launch
+    /// pushes the file itself with the rest.
+    func test_aChangeBelowAFolderLeftOutIsNotPushed() throws {
+        try writeSourceAndMappings()
+        try write("mappings/\n", at: "src/.semelignore")
+        let watcher = try makeWatcher(folders: ["src"], events: [ManualEvents.reporting("src/mappings/41/mapping.txt")])
+
+        try watcher.run()
+
+        XCTAssertTrue(try holds("src/a.c"), lines.joined(separator: "\n"))
+        XCTAssertTrue(try holds("src/.semelignore"), lines.joined(separator: "\n"))
+        XCTAssertFalse(try holds("src/mappings/41/mapping.txt"))
+        XCTAssertFalse(try holds("src/mappings"))
+    }
+
+    /// A line added to a `.semelignore` takes what it names out of `input:` in the batch
+    /// that brings the file, though nothing below the folder changed.
+    func test_aLineAddedTakesOutWhatItNames() throws {
+        try writeSourceAndMappings()
+        try pushBeforeLaunch("src")
+        XCTAssertTrue(try holds("src/mappings/41/mapping.txt"))
+        writeOnFirstWait = [("src/.semelignore", "mappings/\n")]
+        let watcher = try makeWatcher(folders: ["src"], pushesInitially: false,
+                                      events: [ManualEvents.reporting("src/.semelignore")])
+
+        try watcher.run()
+
+        XCTAssertFalse(try holds("src/mappings/41/mapping.txt"), lines.joined(separator: "\n"))
+        XCTAssertFalse(try holds("src/mappings"), lines.joined(separator: "\n"))
+        XCTAssertTrue(try holds("src/.semelignore"))
+        XCTAssertTrue(try holds("src/a.c"))
+        XCTAssertEqual(watcher.batchesIssued, 1)
+    }
+
+    /// A `.semelignore` taken away pushes what it named, in the batch that removes it.
+    func test_aFileTakenAwayPushesWhatItNamed() throws {
+        try writeSourceAndMappings()
+        try write("mappings/\n", at: "src/.semelignore")
+        try pushBeforeLaunch("src")
+        XCTAssertFalse(try holds("src/mappings/41/mapping.txt"))
+        removeOnFirstWait = ["src/.semelignore"]
+        let watcher = try makeWatcher(folders: ["src"], pushesInitially: false,
+                                      events: [ManualEvents.reporting("src/.semelignore")])
+
+        try watcher.run()
+
+        XCTAssertTrue(try holds("src/mappings/41/mapping.txt"), lines.joined(separator: "\n"))
+        XCTAssertFalse(try holds("src/.semelignore"))
+    }
+
+    /// A `.semelignore` written while no watcher ran: the launch's mirror takes out what it
+    /// leaves out, as it takes out what the disk no longer has.
+    func test_theInitialMirrorTakesOutWhatIsLeftOut() throws {
+        try writeSourceAndMappings()
+        try pushBeforeLaunch("src")
+        try write("mappings/\n", at: "src/.semelignore")
+        let watcher = try makeWatcher(folders: ["src"], events: [])
+
+        try watcher.run()
+
+        XCTAssertFalse(try holds("src/mappings"), lines.joined(separator: "\n"))
+        XCTAssertTrue(try holds("src/.semelignore"))
+    }
+
     // MARK: - Helpers
 
     private var removeOnFirstWait: [String] = []
