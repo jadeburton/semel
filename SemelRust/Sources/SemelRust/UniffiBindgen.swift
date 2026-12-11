@@ -14,11 +14,13 @@ import SemelDatabaseModels
 public struct UniffiBindgen: Node {
     public static let kind: UInt = 49
 
+    /// 5: the library is built on its own first, which Cargo puts at a known path, and laid
+    /// there for the bindgen's run: Cargo 1.100 no longer keeps it in `deps`.
     /// 4: each vendored crate's checksum file keeps the crate's checksum and lists no files,
     /// and the crate is laid at the sandbox's root, where `cargo metadata` looks for it;
     /// the library is read from `deps`, where a build of the binary leaves it (2 and 3 were
     /// steps towards it, never merged).
-    public static let implementationVersion = 4
+    public static let implementationVersion = 5
 
     // MARK: Ports
 
@@ -74,20 +76,34 @@ public struct UniffiBindgen: Node {
         let inputFiles = try CargoSandbox.files(on: Self.crate, of: input, below: crateFolder, under: CargoSandbox.crateFolder)
             + CargoSandbox.vendorFiles(on: Self.vendor, of: input, below: vendorFolder)
             + CargoSandbox.homeFiles()
-        // Run for the Mac: the library it reads is the one the binary's own build leaves in
-        // the target folder, which every crate type of the library is built into, in
-        // `deps`: a build of a binary lifts only the binary out of it.
-        let library = "\(CargoSandbox.targetFolder)/release/deps/lib\(configuration.library).a"
+        // Both runs are for the Mac. Cargo keeps what a build makes along the way where it
+        // likes — `deps` until 1.100, `build/<crate>/<hash>/out` since — and puts only what
+        // was asked for at a known path, so the library is asked for on its own first, with
+        // the bindgen's features, and laid where that build left it for the bindgen's run,
+        // which builds the binary and lifts only that out.
+        let library = "\(CargoSandbox.targetFolder)/release/lib\(configuration.library).a"
         let tool = try ToolRunnerRegistry.instance.tool(descriptor: configuration.toolDescriptor,
                                                         namespace: CargoConfiguration.settingNamespace)
+        let environment = CargoSandbox.environment(configuration: configuration)
+        let subject = errorSubject(input: input)
+        let libraryBuild = try tool.execute(arguments: ["build", "--lib"] + CargoSandbox.pinnedArguments(configuration: configuration),
+                                            environment: environment,
+                                            inputFiles: inputFiles,
+                                            expectedOutputFileNames: [library])
+        let built = try libraryBuild.asOutputNodeValue(tool: "cargo", subject: subject)
+        guard case .value(let libraryHash) = built else {
+            let logs: [String: NodeValue] = [Self.infoLog:  .value(try libraryBuild.infoOutput.intern()),
+                                             Self.errorLog: .value(try libraryBuild.errorOutput.intern())]
+            return .init(outputValues: [Self.swift: built, Self.headers: built].merging(logs) { _, log in log }, inputWireSpecs: [:])
+        }
+
         let result = try tool.execute(arguments: ["run", "--bin", bindgen] + CargoSandbox.pinnedArguments(configuration: configuration)
                                                  + ["--", "generate", "--library", library, "--language", "swift",
                                                     "--out-dir", Self.outputFolder],
-                                      environment: CargoSandbox.environment(configuration: configuration),
-                                      inputFiles: inputFiles,
+                                      environment: environment,
+                                      inputFiles: inputFiles + [FileNameAndContent(filePath: library, hash: libraryHash)],
                                       expectedOutputFileNames: [],
                                       expectedOutputFolders: [Self.outputFolder])
-        let subject = errorSubject(input: input)
         let logs: [String: NodeValue] = [Self.infoLog:  .value(try result.infoOutput.intern()),
                                          Self.errorLog: .value(try result.errorOutput.intern())]
         func failed(_ document: NodeValue) -> ProcessOutput {

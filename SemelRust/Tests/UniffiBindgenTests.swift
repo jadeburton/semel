@@ -42,9 +42,9 @@ final class UniffiBindgenTests: SemelRustTestCase {
         ]))
     }
 
-    /// The crate's bindgen runs on the Mac over the library its own build leaves, with the
-    /// features it needs; the Swift source is one port, and the header with the map renamed
-    /// as a compile finds it the other.
+    /// The crate's bindgen runs on the Mac over the library a build of the library leaves
+    /// where Cargo puts what was asked for, with the features it needs; the Swift source is
+    /// one port, and the header with the map renamed as a compile finds it the other.
     func test_runsTheCratesBindgenAndPublishesTheSourceAndTheModule() throws {
         executor.producedTrees["bindings"] = ["chat_core.swift": Array("import chat_coreFFI".utf8),
                                               "chat_coreFFI.h": Array("void f(void);".utf8),
@@ -54,12 +54,42 @@ final class UniffiBindgenTests: SemelRustTestCase {
 
         XCTAssertEqual(executor.lastArguments, ["run", "--bin", "uniffi-bindgen", "--release", "--locked", "--offline",
                                                 "--manifest-path", "Cargo.toml", "--features", "bindgen",
-                                                "--", "generate", "--library", "target/release/deps/libchat_core.a",
+                                                "--", "generate", "--library", "target/release/libchat_core.a",
                                                 "--language", "swift", "--out-dir", "bindings"])
         XCTAssertEqual(try output.outputValues[UniffiBindgen.swift]?.expectValue().resolveAsString(), "import chat_coreFFI")
         let headers: TreeManifest = try TypeRegistry.decodeAndCast(
             encodedJSON: try XCTUnwrap(output.outputValues[UniffiBindgen.headers]).expectValue().resolveAsString())
         XCTAssertEqual(headers.entries.map(\.path), ["chat_coreFFI.h", "module.modulemap"])
+    }
+
+    /// Cargo keeps what a build makes along the way where it likes (since 1.100 under
+    /// `build/<crate>/<hash>/out`, before that in `deps`), and puts only what was asked for
+    /// at a known path: the library is asked for first, with the bindgen's features, and laid
+    /// where that build left it for the run of the bindgen.
+    func test_theLibraryIsBuiltOnItsOwnAndHandedToTheBindgenRun() throws {
+        executor.producedFiles["target/release/libchat_core.a"] = Array("!<arch>\n".utf8)
+        executor.producedTrees["bindings"] = ["chat_core.swift": Array("import chat_coreFFI".utf8)]
+
+        _ = try process()
+
+        let invocations = executor.invocations
+        XCTAssertEqual(invocations.map(\.arguments.first), ["build", "run"])
+        let build = try XCTUnwrap(invocations.first)
+        XCTAssertEqual(build.arguments, ["build", "--lib", "--release", "--locked", "--offline",
+                                         "--manifest-path", "Cargo.toml", "--features", "bindgen"])
+        XCTAssertEqual(build.expectedOutputFileNames, ["target/release/libchat_core.a"])
+        let run = try XCTUnwrap(invocations.last)
+        XCTAssertTrue(run.inputFileNames.contains("target/release/libchat_core.a"))
+    }
+
+    /// A library that does not build is the build's failure, and nothing runs over it.
+    func test_aLibraryThatDoesNotBuildFailsWithoutRunningTheBindgen() throws {
+        executor.exitCode = 101
+
+        let output = try process()
+
+        XCTAssertEqual(executor.invocations.map(\.arguments.first), ["build"])
+        XCTAssertNotNil(output.outputValues[UniffiBindgen.swift]?.errorDocument)
     }
 
     /// No Swift source written is said, not published as nothing.
