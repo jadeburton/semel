@@ -635,9 +635,38 @@ public enum AssetCatalogVariance: Codable, Hashable, Sendable {
     /// A part of `Assets.car` other than a rendition, by the name of its BOM variable.
     case variable(name: String)
     /// A rendition no two compiles drew alike, as `assetutil` reports it; the fields of its
-    /// report that differed, sorted; and, for an atlas packed from several images, those of
-    /// them actool drew from a vector, which is where the drawing varies.
-    case rendition(rendition: AssetCatalogRendition, fields: [String], packedFromVectors: [String])
+    /// report that differed, sorted, each with the values the compiles gave it; and, for an
+    /// atlas packed from several images, those of them actool drew from a vector, which is
+    /// where the drawing varies.
+    case rendition(rendition: AssetCatalogRendition, fields: [AssetCatalogFieldValues], packedFromVectors: [String])
+}
+
+/// A field of `assetutil`'s report on a rendition that compiles gave different values, and
+/// those values: what a rendition that never repeats changes, so the next step can be
+/// decided from the failure itself, on whichever Xcode it happened.
+public struct AssetCatalogFieldValues: Codable, Hashable, Sendable {
+    /// `RenditionName`, `SHA1Digest`, `SizeOnDisk`.
+    public let field: String
+    /// Each value the compiles gave the field, in the order they first gave it.
+    public let givenValues: [AssetCatalogFieldValue]
+
+    public init(field: String, givenValues: [AssetCatalogFieldValue]) {
+        self.field       = field
+        self.givenValues = givenValues
+    }
+}
+
+/// One value of a field and how many compiles gave it.
+public struct AssetCatalogFieldValue: Codable, Hashable, Sendable {
+    /// As `assetutil` prints it, its whitespace run together; nil where a compile's report
+    /// has no such field.
+    public let value: String?
+    public let compiles: Int
+
+    public init(value: String?, compiles: Int) {
+        self.value    = value
+        self.compiles = compiles
+    }
 }
 
 /// A rendition of a compiled catalog as `assetutil --info` names it.

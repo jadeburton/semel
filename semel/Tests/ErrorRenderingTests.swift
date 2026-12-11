@@ -976,20 +976,22 @@ final class ErrorRenderingTests: XCTestCase {
         let atlas = AssetCatalogRendition(name: "ZZZZPackedAsset-3.0.0-gamut0", renditionName: "ZZZZPackedAsset-3.0.0-gamut0",
                                           assetType: "PackedImage", scale: 3, idiom: "universal", appearance: nil)
         XCTAssertEqual(block(.assetCatalogVaries(catalogs: ["input:/App/Art.xcassets", "input:/Shared/Icons.xcassets"], compiles: 6,
-                                                 variance: .rendition(rendition: atlas, fields: ["SHA1Digest", "SizeOnDisk"],
+                                                 variance: .rendition(rendition: atlas, fields: [Self.digests, Self.sizes],
                                                                       packedFromVectors: ["glyph.svg", "leaf.pdf"])),
                              subject: .resource(path: "input:/App/Art.xcassets")), [
             "2 asset catalogs compiled together came out of actool differently on 6 compiles of one input",
             "  catalogs: App/Art.xcassets, Shared/Icons.xcassets",
             "  rendition: 'ZZZZPackedAsset-3.0.0-gamut0' (PackedImage, 3x, universal): SHA1Digest, SizeOnDisk differ",
             "  packed from vectors: glyph.svg, leaf.pdf",
+            "  SHA1Digest: 0DFBC92301A8… ×3, 3EE2264176B4… ×2, A874D2824B4F…",
+            "  SizeOnDisk: '118362' ×5, '118370'",
             "  resource: Art.xcassets",
         ])
         let leaf = AssetCatalogRendition(name: "leaf", renditionName: "leaf.pdf", assetType: "Image", scale: 2, idiom: "universal",
                                          appearance: "UIAppearanceDark")
         let variances: [(AssetCatalogVariance, String)] = [
-            (.rendition(rendition: leaf, fields: ["SHA1Digest"], packedFromVectors: []),
-             "  rendition: 'leaf' (leaf.pdf, Image, 2x, universal, UIAppearanceDark): SHA1Digest differs"),
+            (.rendition(rendition: leaf, fields: [], packedFromVectors: []),
+             "  rendition: 'leaf' (leaf.pdf, Image, 2x, universal, UIAppearanceDark)"),
             (.file(path: "partial.plist"), "  differs: partial.plist"),
             (.renditionCounts(counts: [445, 446]), "  renditions: 445 or 446"),
             (.variable(name: "FACETKEYS"), "  differs: Assets.car's FACETKEYS"),
@@ -999,6 +1001,37 @@ final class ErrorRenderingTests: XCTestCase {
                            ["App/Art.xcassets came out of actool differently on 6 compiles of one input", line])
         }
     }
+
+    /// A rendition that never repeats shows what each compile made of it, so what varies —
+    /// a generated name, the encoded bytes, both — is in the failure itself (#273).
+    func test_assetCatalogVariesShowsEachValueTheCompilesGaveAField() {
+        let photo  = AssetCatalogRendition(name: "photo", renditionName: "photo@2x.heic", assetType: "Image", scale: 2,
+                                           idiom: "universal", appearance: nil)
+        let names  = AssetCatalogFieldValues(field: "RenditionName", givenValues: [
+            AssetCatalogFieldValue(value: "photo@2x.heic", compiles: 1),
+            AssetCatalogFieldValue(value: "photo@2x-1.heic", compiles: 1),
+            AssetCatalogFieldValue(value: nil, compiles: 2),
+        ])
+        XCTAssertEqual(block(.assetCatalogVaries(catalogs: ["input:/App/Art.xcassets"], compiles: 6,
+                                                 variance: .rendition(rendition: photo, fields: [names, Self.digests],
+                                                                      packedFromVectors: []))), [
+            "App/Art.xcassets came out of actool differently on 6 compiles of one input",
+            "  rendition: 'photo' (photo@2x.heic, Image, 2x, universal): RenditionName, SHA1Digest differ",
+            "  RenditionName: 'photo@2x.heic', 'photo@2x-1.heic', none ×2",
+            "  SHA1Digest: 0DFBC92301A8… ×3, 3EE2264176B4… ×2, A874D2824B4F…",
+        ])
+    }
+
+    private static let digests = AssetCatalogFieldValues(field: "SHA1Digest", givenValues: [
+        AssetCatalogFieldValue(value: "0DFBC92301A8444A067B432749E32882375C4AC2635676DD1CED60CD5B19B6AE", compiles: 3),
+        AssetCatalogFieldValue(value: "3EE2264176B4C1A1CE68C99B10B3D2A2EDA531134651031CE160EB59B3CC7E15", compiles: 2),
+        AssetCatalogFieldValue(value: "A874D2824B4F3B76CC3718F82D5C303BD81521135C16FC2C1D4C9F3BCB3B4A7C", compiles: 1),
+    ])
+
+    private static let sizes = AssetCatalogFieldValues(field: "SizeOnDisk", givenValues: [
+        AssetCatalogFieldValue(value: "118362", compiles: 5),
+        AssetCatalogFieldValue(value: "118370", compiles: 1),
+    ])
 
     // MARK: - Everything else
 

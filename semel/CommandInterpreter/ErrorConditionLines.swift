@@ -627,14 +627,32 @@ struct ConditionLines {
             let facts = [rendition.renditionName.flatMap { $0 == rendition.name ? nil : $0 }, rendition.assetType,
                          rendition.scale.map { "\($0)x" }, rendition.idiom, rendition.appearance].compactMap { $0 }
             let named = "'\(rendition.name)'" + (facts.isEmpty ? "" : " (\(facts.joined(separator: ", ")))")
-            let differs = fields.isEmpty ? "" : ": \(fields.joined(separator: ", ")) \(fields.count == 1 ? "differs" : "differ")"
+            let names   = fields.map(\.field)
+            let differs = names.isEmpty ? "" : ": \(names.joined(separator: ", ")) \(names.count == 1 ? "differs" : "differ")"
             drawn.details.append(Detail(label: "rendition", value: named + differs))
             if !packedFromVectors.isEmpty {
                 drawn.details.append(Detail(label: "packed from vectors", value: capped(packedFromVectors)))
             }
+            for field in fields {
+                drawn.details.append(Detail(label: field.field, value: field.givenValues.map(compilesGave).joined(separator: ", ")))
+            }
         }
         return drawn
     }
+
+    /// A value compiles gave a field of a rendition's report: a digest by its first twelve
+    /// characters, which tell digests apart, and by how many compiles where more than one.
+    private func compilesGave(_ value: AssetCatalogFieldValue) -> String {
+        guard let text = value.value else {
+            return "none" + (value.compiles > 1 ? " ×\(value.compiles)" : "")
+        }
+        let isDigest = text.count >= Self.digestLength && text.allSatisfy(\.isHexDigit)
+        let shown    = isDigest ? String(text.prefix(Self.shownDigestLength)) + "…" : "'\(text)'"
+        return shown + (value.compiles > 1 ? " ×\(value.compiles)" : "")
+    }
+
+    private static let digestLength      = 32
+    private static let shownDigestLength = 12
 
     // MARK: - Nested problems
 

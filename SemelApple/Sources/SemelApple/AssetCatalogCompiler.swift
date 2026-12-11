@@ -172,7 +172,8 @@ public struct AssetCatalogCompiler: Node {
     /// 9: the compiles agree rendition by rendition and on the partial Info.plist
     /// (`AssetCatalogAgreement`); none agreeing is `assetCatalogVaries`, naming every
     /// catalog by its full path and the first rendition that differed.
-    public static let implementationVersion = 9
+    /// 10: that rendition's differing fields carry each value the compiles gave them.
+    public static let implementationVersion = 10
 
     // MARK: Ports
 

@@ -246,8 +246,10 @@ enum AssetCatalogAgreement {
         let entries  = catalogs.compactMap { $0.reportEntry(forRenditionAt: position) }
         let reported = entries.flatMap { $0.allKeys.compactMap { $0 as? String } }
         let fields   = Set(reported.filter { key in
-            Set(entries.map { $0[key].map { "\($0)" } ?? "" }).count > 1
-        }).sorted()
+            Set(entries.map { reportText($0[key]) }).count > 1
+        }).sorted().map { key in
+            AssetCatalogFieldValues(field: key, givenValues: tally(entries.map { reportText($0[key]) }))
+        }
         let assetType = entry["AssetType"] as? String
         let rendition = AssetCatalogRendition(name:          entry["Name"] as? String ?? "rendition \(position)",
                                               renditionName: entry[renditionNameKey] as? String,
@@ -260,6 +262,25 @@ enum AssetCatalogAgreement {
     }
 
     static let packedImageType = "PackedImage"
+
+    /// A value of `assetutil`'s report as text on one line: a list, such as a color's
+    /// components, prints over several.
+    static func reportText(_ value: Any?) -> String? {
+        value.map { "\($0)".split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+    }
+
+    /// Each distinct value, first given first, with how many compiles gave it.
+    static func tally(_ values: [String?]) -> [AssetCatalogFieldValue] {
+        var order: [String?] = []
+        var counts: [String?: Int] = [:]
+        for value in values {
+            if counts[value] == nil {
+                order.append(value)
+            }
+            counts[value, default: 0] += 1
+        }
+        return order.map { AssetCatalogFieldValue(value: $0, compiles: counts[$0] ?? 0) }
+    }
 }
 
 // MARK: - Packed atlases

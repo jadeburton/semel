@@ -374,11 +374,11 @@ final class AssetCatalogCompilerTests: SemelAppleTestCase {
                                               scale: 1, idiom: "universal", appearance: nil)
         for port in [AssetCatalogCompiler.output, AssetCatalogCompiler.partialInfoPlist] {
             let document = try XCTUnwrap(output.outputValues[port]?.errorDocument, "\(port) must carry the error")
+            let fields   = try fieldsEachCompileGaveAValueOfItsOwn(document.diagnostic, named: ["Color components", "SHA1Digest"])
             XCTAssertEqual(document.diagnostic,
                            .engine(.assetCatalogVaries(catalogs: ["input:/app/Assets.xcassets", "input:/app/Widgets/Media.xcassets"],
                                                        compiles: AssetCatalogCompiler.maximumCompiles,
-                                                       variance: .rendition(rendition: rendition, fields: ["Color components", "SHA1Digest"],
-                                                                            packedFromVectors: []))))
+                                                       variance: .rendition(rendition: rendition, fields: fields, packedFromVectors: []))))
             XCTAssertEqual(document.subject, .resource(path: "input:/app/Assets.xcassets"))
         }
     }
@@ -412,10 +412,27 @@ final class AssetCatalogCompilerTests: SemelAppleTestCase {
         let atlas = AssetCatalogRendition(name: "ZZZZPackedAsset-2.0.0-gamut0", renditionName: "ZZZZPackedAsset-2.0.0-gamut0",
                                           assetType: "PackedImage", scale: 2, idiom: "universal", appearance: nil)
         let document = try XCTUnwrap(output.outputValues[AssetCatalogCompiler.output]?.errorDocument)
+        let fields   = try fieldsEachCompileGaveAValueOfItsOwn(document.diagnostic, named: ["SHA1Digest"])
         XCTAssertEqual(document.diagnostic,
                        .engine(.assetCatalogVaries(catalogs: ["input:/app/Assets.xcassets"], compiles: AssetCatalogCompiler.maximumCompiles,
-                                                   variance: .rendition(rendition: atlas, fields: ["SHA1Digest"],
+                                                   variance: .rendition(rendition: atlas, fields: fields,
                                                                         packedFromVectors: ["glyph0.svg", "glyph12.svg"]))))
+    }
+
+    /// The fields a refusal says differed in a rendition, checked to be `names`, each with a
+    /// value of its own from every compile: these compiles each drew the rendition once.
+    private func fieldsEachCompileGaveAValueOfItsOwn(_ diagnostic: ErrorDocument.Diagnostic,
+                                                     named names: [String]) throws -> [AssetCatalogFieldValues] {
+        guard case .engine(.assetCatalogVaries(_, _, .rendition(_, let fields, _))) = diagnostic else {
+            XCTFail("not a rendition that varies: \(diagnostic)")
+            return []
+        }
+        XCTAssertEqual(fields.map(\.field), names)
+        for field in fields {
+            XCTAssertEqual(field.givenValues.map(\.compiles), Array(repeating: 1, count: AssetCatalogCompiler.maximumCompiles), field.field)
+            XCTAssertEqual(Set(field.givenValues.compactMap(\.value)).count, AssetCatalogCompiler.maximumCompiles, field.field)
+        }
+        return fields
     }
 
     /// The partial Info.plist is part of what two compiles must agree on: one that differs
