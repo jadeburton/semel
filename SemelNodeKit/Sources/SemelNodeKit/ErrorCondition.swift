@@ -301,6 +301,11 @@ public enum ErrorCondition: Codable, Hashable, Sendable, Error, ErrorConditionCo
     /// actool's `Assets.car` that cannot be put in canonical form, or whose canonical form
     /// does not read as the file actool wrote (B-89).
     case assetCatalogNotCanonical(problem: AssetCatalogProblem)
+    /// Catalogs actool compiled differently each time, past canonical form, so that no
+    /// rendition-by-rendition agreement of two compiles was reached in `compiles`
+    /// (B-89): every catalog compiled together, by its full path, sorted, and the first
+    /// thing that differed.
+    case assetCatalogVaries(catalogs: [String], compiles: Int, variance: AssetCatalogVariance)
     /// A nib ibtool wrote that cannot be put in canonical form, or whose canonical form does
     /// not read as ibtool's did (B-154): the file, in the compiled document's tree.
     case nibNotCanonical(file: String, problem: NibProblem)
@@ -616,6 +621,45 @@ public enum AssetCatalogProblem: Codable, Hashable, Sendable {
     case unknownIconFacetPart(facet: String, part: UInt16)
     case generatedNameRemains(offset: Int, text: String)
     case roundTripDiffers(variable: String)
+}
+
+/// What differed between compiles of one input that actool could not be brought to agree
+/// on, the first thing first: a file beside `Assets.car`, the shape of the catalog, or one
+/// rendition.
+public enum AssetCatalogVariance: Codable, Hashable, Sendable {
+    /// A file actool wrote other than `Assets.car` — an icon image, the partial Info.plist —
+    /// by its path among actool's outputs.
+    case file(path: String)
+    /// Compiles that held different numbers of renditions: each number, sorted.
+    case renditionCounts(counts: [Int])
+    /// A part of `Assets.car` other than a rendition, by the name of its BOM variable.
+    case variable(name: String)
+    /// A rendition no two compiles drew alike, as `assetutil` reports it; the fields of its
+    /// report that differed, sorted; and, for an atlas packed from several images, those of
+    /// them actool drew from a vector, which is where the drawing varies.
+    case rendition(rendition: AssetCatalogRendition, fields: [String], packedFromVectors: [String])
+}
+
+/// A rendition of a compiled catalog as `assetutil --info` names it.
+public struct AssetCatalogRendition: Codable, Hashable, Sendable {
+    /// The asset's name: `Name`.
+    public let name: String
+    /// The file the rendition was made from, or the packed atlas's own name: `RenditionName`.
+    public let renditionName: String?
+    /// `AssetType`: `Image`, `PackedImage`, `Vector`, `Color`.
+    public let assetType: String?
+    public let scale: Int?
+    public let idiom: String?
+    public let appearance: String?
+
+    public init(name: String, renditionName: String?, assetType: String?, scale: Int?, idiom: String?, appearance: String?) {
+        self.name           = name
+        self.renditionName  = renditionName
+        self.assetType      = assetType
+        self.scale          = scale
+        self.idiom          = idiom
+        self.appearance     = appearance
+    }
 }
 
 /// Why a file is not a BOM store an `Assets.car` is read as.

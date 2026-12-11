@@ -215,12 +215,11 @@ enum AssetCatalogCanonicaliser {
         return String(decoding: field.prefix { $0 != 0 }, as: UTF8.self)
     }
 
-    // MARK: Icon facets
+    // MARK: Rendition keys
 
-    /// A facet's key token: a hot spot, a count, then that many attribute–value pairs,
-    /// little-endian. The facet of an icon with a stack names the stack's part.
-    private static func giveIconFacetsTheStackPart(in store: inout BOMStore,
-                                                   renditionEntries: [BOMTreeNode.Entry]) throws {
+    /// The attribute each position of a rendition's key holds, from `KEYFORMAT`: a key is
+    /// that many little-endian values, in this order.
+    static func keyAttributes(in store: BOMStore) throws -> [UInt16] {
         let keyFormat = try store.block(try variable("KEYFORMAT", in: store).block, referredToBy: "KEYFORMAT")
         guard keyFormat.count >= 12 else {
             throw AssetCatalogCanonicaliserError.missingVariable("KEYFORMAT")
@@ -229,7 +228,17 @@ enum AssetCatalogCanonicaliser {
         guard keyFormat.count >= 12 + 4 * attributeCount else {
             throw AssetCatalogCanonicaliserError.missingVariable("KEYFORMAT")
         }
-        let attributes = (0..<attributeCount).map { UInt16(truncatingIfNeeded: keyFormat.littleEndianUInt32(at: 12 + 4 * $0)) }
+        return (0..<attributeCount).map { UInt16(truncatingIfNeeded: keyFormat.littleEndianUInt32(at: 12 + 4 * $0)) }
+    }
+
+    // MARK: Icon facets
+
+    /// A facet's key token: a hot spot, a count, then that many attribute–value pairs,
+    /// little-endian. The facet of an icon with a stack names the stack's part.
+    private static func giveIconFacetsTheStackPart(in store: inout BOMStore,
+                                                   renditionEntries: [BOMTreeNode.Entry]) throws {
+        let attributes     = try keyAttributes(in: store)
+        let attributeCount = attributes.count
         guard let elementPosition    = attributes.firstIndex(of: elementAttribute),
               let partPosition       = attributes.firstIndex(of: partAttribute),
               let identifierPosition = attributes.firstIndex(of: identifierAttribute) else {

@@ -13,7 +13,8 @@
 //  it wrote but that file's canonical form, checked by `assetutil` to read as the same
 //  catalog (`AssetCatalogCanonicaliser`, `AssetCatalogGuard`, B-89). Nor does actool draw a
 //  vector image the same way every time, which no canonical form undoes, so the catalog is
-//  compiled until two compiles agree (`compileUntilTwoAgree`).
+//  compiled until the compiles agree, rendition by rendition (`compileUntilAgreed`,
+//  `AssetCatalogAgreement`).
 
 import Foundation
 import SemelNodeKit
@@ -168,7 +169,10 @@ public struct AssetCatalogCompiler: Node {
     /// installed for it, whose frameworks compile its catalogs (B-153).
     /// 8: the catalog is compiled until two compiles agree on a canonical tree, which is the
     /// one published; none of `maximumCompiles` agreeing is an error, `toolOutputVaries`.
-    public static let implementationVersion = 8
+    /// 9: the compiles agree rendition by rendition and on the partial Info.plist
+    /// (`AssetCatalogAgreement`); none agreeing is `assetCatalogVaries`, naming every
+    /// catalog by its full path and the first rendition that differed.
+    public static let implementationVersion = 9
 
     // MARK: Ports
 
@@ -290,7 +294,7 @@ public struct AssetCatalogCompiler: Node {
 
         let tool = try ToolRunnerRegistry.instance.tool(descriptor: configuration.toolDescriptor,
                                                         namespace:  AssetCatalogCompilerConfiguration.settingNamespace)
-        let outcome = try Self.compileUntilTwoAgree(assetutilPath: configuration.assetutilPath) {
+        let outcome = try Self.compileUntilAgreed(assetutilPath: configuration.assetutilPath) {
             try tool.execute(arguments: arguments,
                              environment: InterfaceBuilderDaemon.environment,
                              inputFiles: inputFiles,
@@ -342,8 +346,10 @@ public struct AssetCatalogCompiler: Node {
             tree = try ErrorDocument.thrown(failure, subject: subject).published()
             partialPlist = tree
             symbols = tree
-        case .varies(_, let path):
-            tree = try ErrorDocument.engine(.toolOutputVaries(tool: "actool", path: path), subject: subject).published()
+        case .varies(_, let variance):
+            let catalogs = catalogManifests.map(\.manifest.baseFolderPath).sorted()
+            tree = try ErrorDocument.engine(.assetCatalogVaries(catalogs: catalogs, compiles: Self.maximumCompiles, variance: variance),
+                                            subject: subject).published()
             partialPlist = tree
             symbols = tree
         }
@@ -358,17 +364,17 @@ public struct AssetCatalogCompiler: Node {
                      inputWireSpecs: specs)
     }
 
-    // MARK: Compiling until two agree
+    // MARK: Compiling until the compiles agree
 
     /// What the compiles of one catalog came to, each with the run whose plist and logs are
-    /// published: actool failed, the catalog cannot be put in canonical form, two compiles
-    /// agreed on a canonical tree, or none of `maximumCompiles` agreed with another, which
-    /// names the first file the first two differed in.
+    /// published: actool failed, the catalog cannot be put in canonical form, the compiles
+    /// agreed on a canonical tree (`AssetCatalogAgreement`), or `maximumCompiles` did not,
+    /// with the first thing that kept them from it.
     enum CompileOutcome {
         case failed(SimplifiedToolExecuteResult)
         case notCanonical(SimplifiedToolExecuteResult, Error)
         case agreed(SimplifiedToolExecuteResult, [TreeManifestEntry])
-        case varies(SimplifiedToolExecuteResult, path: String)
+        case varies(SimplifiedToolExecuteResult, AssetCatalogVariance)
 
         var result: SimplifiedToolExecuteResult {
             switch self {
@@ -378,47 +384,39 @@ public struct AssetCatalogCompiler: Node {
         }
     }
 
-    /// actool draws a catalog's vector images into bitmaps — every scale of a PDF image set,
-    /// and the packed atlas of a Mac catalog — and the drawing is not a function of the
-    /// image. Measured on Xcode 27.2, 2026-12-09, over Backyard Birds' `BackyardBirdsData`
-    /// catalog compiled in a fresh folder each time: none of thirty compiles on a quiet
-    /// machine differed, while on one kept busy two of twenty-four sequential compiles and four of
-    /// thirty-two run eight at once each drew one image differently — a block of rows of one
-    /// scale, a different image each time, for the simulator and for the Mac alike. The
-    /// pixels differ, so no canonical form can make two such files one.
-    ///
-    /// What can be told is which drawing is actool's own: a different drawing was never the
-    /// same twice, so the node compiles until two compiles put in canonical form agree, and
-    /// publishes that tree. A quiet machine pays one compile more than it used to. Six
-    /// compiles fail to agree only when five of them are drawn differently, each in a way of
-    /// its own; a catalog that comes to that is refused rather than published as one of them.
+    /// actool draws a catalog's vector images into bitmaps, and the drawing is not a
+    /// function of the image (`AssetCatalogAgreement` has the measurements): the pixels
+    /// differ, so no canonical form can make two such files one. What can be told is which
+    /// drawing is actool's own, since a different drawing was never the same twice, so the
+    /// node compiles until, rendition by rendition, two compiles agree on one. A quiet
+    /// machine pays one compile more than a tool that is a function of its inputs would
+    /// cost. A catalog that six compiles do not agree on is refused rather than published as
+    /// one of them.
     static let maximumCompiles = 6
 
-    static func compileUntilTwoAgree(assetutilPath: String,
-                                     compile: () throws -> SimplifiedToolExecuteResult) throws -> CompileOutcome {
+    static func compileUntilAgreed(assetutilPath: String,
+                                   compile: () throws -> SimplifiedToolExecuteResult) throws -> CompileOutcome {
         var catalogGuard: AssetCatalogGuard?
-        var compiled: [[TreeManifestEntry]] = []
+        var compiles: [AssetCatalogCompile] = []
         while true {
             let result = try compile()
             guard result.exitCode == 0 else {
                 return .failed(result)
             }
-            let entries: [TreeManifestEntry]
             do {
                 let guardInUse = try catalogGuard ?? AssetCatalogGuard(assetutil: LocalFileSystemTool(localPath: assetutilPath))
                 catalogGuard = guardInUse
-                entries = try canonicalEntries(of: result.outputTrees[outputFolder] ?? [], guardedBy: guardInUse)
+                compiles.append(try compiled(result, guardedBy: guardInUse))
+                if let agreed = try AssetCatalogAgreement.agreed(compiles, guardedBy: guardInUse) {
+                    return .agreed(agreed.compile.result, agreed.entries)
+                }
             } catch let failure where failure is AssetCatalogCanonicaliserError || failure is AssetCatalogGuardError {
                 return .notCanonical(result, failure)
+            } catch let failure as BOMStoreError {
+                return .notCanonical(result, AssetCatalogCanonicaliserError.unreadable(failure))
             }
-            if compiled.contains(entries) {
-                return .agreed(result, entries)
-            }
-            compiled.append(entries)
-            guard compiled.count < maximumCompiles else {
-                let first  = compiled[0]
-                let second = compiled.dropFirst().first ?? first
-                return .varies(result, path: IBToolCompiler.firstDifference(first, second) ?? outputFolder)
+            guard compiles.count < maximumCompiles else {
+                return .varies(result, AssetCatalogAgreement.variance(of: compiles))
             }
         }
     }
@@ -426,19 +424,21 @@ public struct AssetCatalogCompiler: Node {
     /// What actool wrote, with `Assets.car` in canonical form: nothing actool varies from
     /// compile to compile crosses the port (B-89). The canonical file must read, through
     /// `assetutil`, as the one actool wrote, or nothing is published.
-    static func canonicalEntries(of files: [TreeManifestEntry], guardedBy catalogGuard: AssetCatalogGuard) throws -> [TreeManifestEntry] {
+    static func compiled(_ result: SimplifiedToolExecuteResult, guardedBy catalogGuard: AssetCatalogGuard) throws -> AssetCatalogCompile {
         var entries: [TreeManifestEntry] = []
-        for file in files {
+        var catalog: AssetCatalogCompile.Catalog?
+        for file in result.outputTrees[outputFolder] ?? [] {
             guard file.path == AssetCatalogGuard.catalogFile, case .file(let hash, let mode) = file.content else {
                 entries.append(file)
                 continue
             }
             let canonical     = try AssetCatalogCanonicaliser.canonicalise(try hash.resolve())
             let canonicalHash = try canonical.bytes.intern()
-            try catalogGuard.check(originalHash: hash, canonicalHash: canonicalHash, canonical: canonical)
+            let report        = try catalogGuard.check(originalHash: hash, canonicalHash: canonicalHash, canonical: canonical)
+            catalog = try AssetCatalogCompile.Catalog(bytes: canonical.bytes, mode: mode, report: report)
             entries.append(TreeManifestEntry(path: file.path, hash: canonicalHash, mode: mode))
         }
-        return entries
+        return AssetCatalogCompile(result: result, entries: entries, catalog: catalog)
     }
 
     /// What a failed run publishes: what actool printed, or, for a run that exits cleanly

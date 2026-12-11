@@ -85,6 +85,9 @@ final class RecordingToolRunner: ToolRunner {
 
     /// Files the fake tool "produces", keyed by the output file name the caller expects.
     var producedFiles: [String: [UInt8]] = [:]
+    /// Files for each run in turn, as `producedTreesByRun` is for trees: a run past the list
+    /// writes `producedFiles`.
+    var producedFilesByRun: [[String: [UInt8]]] = []
     /// Trees the fake tool "produces": folder -> relative path -> bytes.
     var producedTrees: [String: [String: [UInt8]]] = [:]
     /// Trees for each run in turn, the first for the first run: what a tool that writes
@@ -120,8 +123,9 @@ final class RecordingToolRunner: ToolRunner {
         if !infoOutput.isEmpty {
             output.logMessage(infoOutput)
         }
+        let files = invocations.count <= producedFilesByRun.count ? producedFilesByRun[invocations.count - 1] : producedFiles
         for name in expectedOutputFileNames {
-            output.write(name, try (producedFiles[name] ?? []).intern())
+            output.write(name, try (files[name] ?? []).intern())
         }
         let trees = invocations.count <= producedTreesByRun.count ? producedTreesByRun[invocations.count - 1] : producedTrees
         for folder in expectedOutputFolders {

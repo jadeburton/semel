@@ -970,6 +970,36 @@ final class ErrorRenderingTests: XCTestCase {
         }
     }
 
+    /// One catalog leads with its full path; several are counted and each named, and the
+    /// rendition that differed says which image it is and what differed in it.
+    func test_assetCatalogVaries() {
+        let atlas = AssetCatalogRendition(name: "ZZZZPackedAsset-3.0.0-gamut0", renditionName: "ZZZZPackedAsset-3.0.0-gamut0",
+                                          assetType: "PackedImage", scale: 3, idiom: "universal", appearance: nil)
+        XCTAssertEqual(block(.assetCatalogVaries(catalogs: ["input:/App/Art.xcassets", "input:/Shared/Icons.xcassets"], compiles: 6,
+                                                 variance: .rendition(rendition: atlas, fields: ["SHA1Digest", "SizeOnDisk"],
+                                                                      packedFromVectors: ["glyph.svg", "leaf.pdf"])),
+                             subject: .resource(path: "input:/App/Art.xcassets")), [
+            "2 asset catalogs compiled together came out of actool differently on 6 compiles of one input",
+            "  catalogs: App/Art.xcassets, Shared/Icons.xcassets",
+            "  rendition: 'ZZZZPackedAsset-3.0.0-gamut0' (PackedImage, 3x, universal): SHA1Digest, SizeOnDisk differ",
+            "  packed from vectors: glyph.svg, leaf.pdf",
+            "  resource: Art.xcassets",
+        ])
+        let leaf = AssetCatalogRendition(name: "leaf", renditionName: "leaf.pdf", assetType: "Image", scale: 2, idiom: "universal",
+                                         appearance: "UIAppearanceDark")
+        let variances: [(AssetCatalogVariance, String)] = [
+            (.rendition(rendition: leaf, fields: ["SHA1Digest"], packedFromVectors: []),
+             "  rendition: 'leaf' (leaf.pdf, Image, 2x, universal, UIAppearanceDark): SHA1Digest differs"),
+            (.file(path: "partial.plist"), "  differs: partial.plist"),
+            (.renditionCounts(counts: [445, 446]), "  renditions: 445 or 446"),
+            (.variable(name: "FACETKEYS"), "  differs: Assets.car's FACETKEYS"),
+        ]
+        for (variance, line) in variances {
+            XCTAssertEqual(block(.assetCatalogVaries(catalogs: ["input:/App/Art.xcassets"], compiles: 6, variance: variance)),
+                           ["App/Art.xcassets came out of actool differently on 6 compiles of one input", line])
+        }
+    }
+
     // MARK: - Everything else
 
     func test_unclassified() {
@@ -1006,7 +1036,8 @@ final class ErrorRenderingTests: XCTestCase {
                  .noSuchConfiguration, .unsupportedSources, .noApplicationTarget, .noApplicationForSDK,
                  .severalApplicationsForSDK, .noSuchApplication, .localPackagesNotFound, .xcconfigIncludeCycle,
                  .xcconfigMissing, .undefinedPlistVariables,
-                 .notAnInterfaceBuilderDocument, .bundleWireKeyInvalid, .xcframeworkUnusable, .assetCatalogNotCanonical, .nibNotCanonical,
+                 .notAnInterfaceBuilderDocument, .bundleWireKeyInvalid, .xcframeworkUnusable, .assetCatalogNotCanonical,
+                 .assetCatalogVaries, .nibNotCanonical,
                  .wireOutsideFolder, .noRustTarget,
                  .unclassified:
                 return true
