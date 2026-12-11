@@ -206,18 +206,18 @@ public enum XcodeProjectFacts {
             paths += target.sourcePaths(forSDK: sdk) + target.resourcePaths(forSDK: sdk) + target.borrowedFiles
         }
         let hasInterfaceBuilderDocuments = paths.contains { path in
-            guard case .interfaceBuilder = XcodeFormulaEmitter.resource(at: path) else {
+            guard case .interfaceBuilder = AppleFileRules.resource(at: path) else {
                 return false
             }
             return true
         }
-        let hasLexSources = paths.contains(where: XcodeFormulaEmitter.isLexSource)
-        var sources = CompiledSources(hasCFamilySources: hasLexSources || paths.contains(where: XcodeFormulaEmitter.isCFamilySource),
+        let hasLexSources = paths.contains(where: AppleFileRules.isLexSource)
+        var sources = CompiledSources(hasCFamilySources: hasLexSources || paths.contains(where: AppleFileRules.isCFamilySource),
                                hasInterfaceBuilderDocuments: hasInterfaceBuilderDocuments,
                                hasLexSources: hasLexSources,
-                               hasDataModels: hasDataModels || paths.contains(where: XcodeFormulaEmitter.isDataModel))
+                               hasDataModels: hasDataModels || paths.contains(where: AppleFileRules.isDataModel))
         sources.hasScriptPhases = read.bundleTargets(of: application).contains { target in
-            target.scriptPhases.contains { $0.runsOnTheBundle && XcodeFormulaEmitter.scriptShells.contains($0.shellPath) }
+            target.scriptPhases.contains { $0.runsOnTheBundle && AppleTargetEmitter.scriptShells.contains($0.shellPath) }
         }
         sources.hasUITestBundles = !read.uiTestBundles(testing: application).isEmpty
         return sources
@@ -231,7 +231,7 @@ public enum XcodeProjectFacts {
         }
         while let path = enumerator.nextObject() as? String {
             let name = (path as NSString).lastPathComponent
-            if XcodeFormulaEmitter.isDataModel(name) {
+            if AppleFileRules.isDataModel(name) {
                 return true
             }
             if name.hasPrefix(".") || XcodeProjectConverter.isCompiledWhole(name) {

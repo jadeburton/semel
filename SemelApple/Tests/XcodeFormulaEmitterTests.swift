@@ -465,10 +465,10 @@ final class XcodeFormulaEmitterTests: XCTestCase {
     }
 
     func test_aLocalizedFileKeepsItsLanguageFolderAndNothingAbove() {
-        XCTAssertEqual(XcodeFormulaEmitter.localizedBundlePath("App/ar.lproj/Localizable.strings"), "ar.lproj/Localizable.strings")
-        XCTAssertEqual(XcodeFormulaEmitter.localizedBundlePath("Base.lproj/Main.storyboard"), "Base.lproj/Main.storyboard")
-        XCTAssertNil(XcodeFormulaEmitter.localizedBundlePath("App/Fonts/Mono.ttf"))
-        XCTAssertNil(XcodeFormulaEmitter.localizedBundlePath("en.lproj"), "a folder, not a file in one")
+        XCTAssertEqual(AppleFileRules.localizedBundlePath("App/ar.lproj/Localizable.strings"), "ar.lproj/Localizable.strings")
+        XCTAssertEqual(AppleFileRules.localizedBundlePath("Base.lproj/Main.storyboard"), "Base.lproj/Main.storyboard")
+        XCTAssertNil(AppleFileRules.localizedBundlePath("App/Fonts/Mono.ttf"))
+        XCTAssertNil(AppleFileRules.localizedBundlePath("en.lproj"), "a folder, not a file in one")
     }
 
     // MARK: - Packages
@@ -699,11 +699,11 @@ final class XcodeFormulaEmitterTests: XCTestCase {
     }
 
     func test_anInterfaceBuilderDocumentIsCompiledAtItsPlaceInTheBundle() {
-        XCTAssertEqual(XcodeFormulaEmitter.resource(at: "MainMenu/Base.lproj/MainMenu.xib"), .interfaceBuilder(bundlePath: "Base.lproj/MainMenu.xib"))
-        XCTAssertEqual(XcodeFormulaEmitter.resource(at: "About/AboutWindowController.xib"), .interfaceBuilder(bundlePath: "AboutWindowController.xib"))
-        XCTAssertEqual(XcodeFormulaEmitter.resource(at: "Base.lproj/Main.storyboard"), .interfaceBuilder(bundlePath: "Base.lproj/Main.storyboard"))
-        XCTAssertEqual(XcodeFormulaEmitter.resource(at: "Legacy/Greeter.m"), .ignored)
-        XCTAssertEqual(XcodeFormulaEmitter.resource(at: "Legacy/Greeter.h"), .ignored)
+        XCTAssertEqual(AppleFileRules.resource(at: "MainMenu/Base.lproj/MainMenu.xib"), .interfaceBuilder(bundlePath: "Base.lproj/MainMenu.xib"))
+        XCTAssertEqual(AppleFileRules.resource(at: "About/AboutWindowController.xib"), .interfaceBuilder(bundlePath: "AboutWindowController.xib"))
+        XCTAssertEqual(AppleFileRules.resource(at: "Base.lproj/Main.storyboard"), .interfaceBuilder(bundlePath: "Base.lproj/Main.storyboard"))
+        XCTAssertEqual(AppleFileRules.resource(at: "Legacy/Greeter.m"), .ignored)
+        XCTAssertEqual(AppleFileRules.resource(at: "Legacy/Greeter.h"), .ignored)
     }
 
     // MARK: - Resources
@@ -822,9 +822,9 @@ final class XcodeFormulaEmitterTests: XCTestCase {
     /// A value with an apostrophe cannot sit in a single-quoted literal and one with both
     /// quotes in neither; the JSON keys write an apostrophe as `\\u0027`.
     func test_quotesLiteralsWithWhicheverQuoteTheyDoNotContain() throws {
-        XCTAssertEqual(XcodeFormulaEmitter.quoted("plain"), "'plain'")
-        XCTAssertEqual(XcodeFormulaEmitter.quoted("it's"), "\"it's\"")
-        XCTAssertEqual(try XcodeFormulaEmitter.json(["k": "it's"]), "{\"k\":\"it\\u0027s\"}")
+        XCTAssertEqual(AppleTargetEmitter.quoted("plain"), "'plain'")
+        XCTAssertEqual(AppleTargetEmitter.quoted("it's"), "\"it's\"")
+        XCTAssertEqual(try AppleTargetEmitter.json(["k": "it's"]), "{\"k\":\"it\\u0027s\"}")
     }
 
     func test_theGeneratedKeysTypeListsAndBooleans() throws {
@@ -840,7 +840,7 @@ final class XcodeFormulaEmitterTests: XCTestCase {
             "INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents": "YES",
         ])
 
-        let keys = try TargetIdentity(target: app, settings: settings, sdk: "iphonesimulator").generatedInfoPlistKeys(settings: settings)
+        let keys = try TargetIdentity(target: appleTarget(app), settings: settings, sdk: "iphonesimulator").generatedInfoPlistKeys(settings: settings)
 
         XCTAssertEqual(keys["UISupportedInterfaceOrientations"] as? [String],
                        ["UIInterfaceOrientationPortrait", "UIInterfaceOrientationLandscapeLeft"])
@@ -864,7 +864,7 @@ final class XcodeFormulaEmitterTests: XCTestCase {
             "INFOPLIST_KEY_NSHumanReadableCopyright": "",
         ])
 
-        let keys = try TargetIdentity(target: app, settings: settings, sdk: "macosx").generatedInfoPlistKeys(settings: settings)
+        let keys = try TargetIdentity(target: appleTarget(app), settings: settings, sdk: "macosx").generatedInfoPlistKeys(settings: settings)
 
         XCTAssertEqual(keys["UISupportedInterfaceOrientations~iphone"] as? [String],
                        ["UIInterfaceOrientationPortrait", "UIInterfaceOrientationLandscapeLeft"])
@@ -884,13 +884,13 @@ final class XcodeFormulaEmitterTests: XCTestCase {
                       "MACOSX_DEPLOYMENT_TARGET": "14.0", "GENERATE_INFOPLIST_FILE": "NO",
                       "INFOPLIST_KEY_NSPrincipalClass": "CodeEdit.CodeEditApplication"]
 
-        let notGenerated = try TargetIdentity(target: app, settings: XcodeBuildSettings(values: values), sdk: "macosx")
+        let notGenerated = try TargetIdentity(target: appleTarget(app), settings: XcodeBuildSettings(values: values), sdk: "macosx")
             .generatedInfoPlistKeys(settings: XcodeBuildSettings(values: values))
         XCTAssertNil(notGenerated["NSPrincipalClass"])
         XCTAssertEqual(notGenerated["LSMinimumSystemVersion"] as? String, "14.0")
 
         values["GENERATE_INFOPLIST_FILE"] = "YES"
-        let generated = try TargetIdentity(target: app, settings: XcodeBuildSettings(values: values), sdk: "macosx")
+        let generated = try TargetIdentity(target: appleTarget(app), settings: XcodeBuildSettings(values: values), sdk: "macosx")
             .generatedInfoPlistKeys(settings: XcodeBuildSettings(values: values))
         XCTAssertEqual(generated["NSPrincipalClass"] as? String, "CodeEdit.CodeEditApplication")
     }
@@ -916,7 +916,7 @@ final class XcodeFormulaEmitterTests: XCTestCase {
         }
         let settings = XcodeBuildSettings(values: values)
 
-        let keys = try TargetIdentity(target: app, settings: settings, sdk: "iphonesimulator").generatedInfoPlistKeys(settings: settings)
+        let keys = try TargetIdentity(target: appleTarget(app), settings: settings, sdk: "iphonesimulator").generatedInfoPlistKeys(settings: settings)
 
         for key in generated {
             XCTAssertNotNil(keys[key] as? [String: Bool], "\(key) holds what `\(key)_Generation` stands for")
@@ -1090,30 +1090,30 @@ final class XcodeFormulaEmitterTests: XCTestCase {
                       "noextension", "Thing.def", "Plan.xctestplan", "Store.storekit", "list.xcfilelist", "icon.icns", "image.png",
                       "Root.strings", "Info.plist"]
         for name in copied {
-            XCTAssertEqual(XcodeFormulaEmitter.resource(at: "Sub/\(name)"), .copied(bundlePath: name), name)
+            XCTAssertEqual(AppleFileRules.resource(at: "Sub/\(name)"), .copied(bundlePath: name), name)
         }
         let never = ["App.swift", "Helper.c", "Greeter.m", "Cruncher.mm", "Helper.h", "Thing.hpp", "Thing.hh", "Prefix.pch",
                      "module.modulemap", "Thing.apinotes", "App.entitlements", "syms.exp", "Thing.inc", "Shader.metal",
                      ".DS_Store", "Assets.xcassets/Contents.json"]
         for name in never {
-            XCTAssertEqual(XcodeFormulaEmitter.resource(at: name), .ignored, name)
+            XCTAssertEqual(AppleFileRules.resource(at: name), .ignored, name)
         }
-        XCTAssertEqual(XcodeFormulaEmitter.resource(at: "Sub/en.lproj/Plural.stringsdict"), .copied(bundlePath: "en.lproj/Plural.stringsdict"))
-        XCTAssertEqual(XcodeFormulaEmitter.resource(at: "Localizable.xcstrings"), .stringCatalog)
-        XCTAssertEqual(XcodeFormulaEmitter.resource(at: "Shader.metal", listedInResourcesPhase: true), .copied(bundlePath: "Shader.metal"),
+        XCTAssertEqual(AppleFileRules.resource(at: "Sub/en.lproj/Plural.stringsdict"), .copied(bundlePath: "en.lproj/Plural.stringsdict"))
+        XCTAssertEqual(AppleFileRules.resource(at: "Localizable.xcstrings"), .stringCatalog)
+        XCTAssertEqual(AppleFileRules.resource(at: "Shader.metal", listedInResourcesPhase: true), .copied(bundlePath: "Shader.metal"),
                        "a resources phase copies what it lists")
 
-        XCTAssertEqual(XcodeFormulaEmitter.folderRole(at: "Sub"), .group)
-        XCTAssertEqual(XcodeFormulaEmitter.folderRole(at: "Dotted.Name"), .group)
-        XCTAssertEqual(XcodeFormulaEmitter.folderRole(at: "Base.lproj"), .group)
-        XCTAssertEqual(XcodeFormulaEmitter.folderRole(at: "Resources/Assets.xcassets"), .catalog)
-        XCTAssertEqual(XcodeFormulaEmitter.folderRole(at: "AppIcon.icon"), .catalog)
-        XCTAssertEqual(XcodeFormulaEmitter.folderRole(at: "Sub/Sample.bundle"), .copiedWhole(bundlePath: "Sample.bundle"))
-        XCTAssertEqual(XcodeFormulaEmitter.folderRole(at: "Sub/en.lproj/Help.rtfd"), .copiedWhole(bundlePath: "en.lproj/Help.rtfd"))
-        XCTAssertEqual(XcodeFormulaEmitter.folderRole(at: "Sub/Explicit", explicitFolders: ["Sub/Explicit"]), .copiedWhole(bundlePath: "Explicit"))
-        XCTAssertEqual(XcodeFormulaEmitter.folderRole(at: "Model.xcdatamodeld"), .dataModel)
-        XCTAssertEqual(XcodeFormulaEmitter.folderRole(at: "Model.xcdatamodel"), .dataModel)
-        XCTAssertEqual(XcodeFormulaEmitter.folderRole(at: "Guide.docc"), .notBuilt)
+        XCTAssertEqual(AppleFileRules.folderRole(at: "Sub"), .group)
+        XCTAssertEqual(AppleFileRules.folderRole(at: "Dotted.Name"), .group)
+        XCTAssertEqual(AppleFileRules.folderRole(at: "Base.lproj"), .group)
+        XCTAssertEqual(AppleFileRules.folderRole(at: "Resources/Assets.xcassets"), .catalog)
+        XCTAssertEqual(AppleFileRules.folderRole(at: "AppIcon.icon"), .catalog)
+        XCTAssertEqual(AppleFileRules.folderRole(at: "Sub/Sample.bundle"), .copiedWhole(bundlePath: "Sample.bundle"))
+        XCTAssertEqual(AppleFileRules.folderRole(at: "Sub/en.lproj/Help.rtfd"), .copiedWhole(bundlePath: "en.lproj/Help.rtfd"))
+        XCTAssertEqual(AppleFileRules.folderRole(at: "Sub/Explicit", explicitFolders: ["Sub/Explicit"]), .copiedWhole(bundlePath: "Explicit"))
+        XCTAssertEqual(AppleFileRules.folderRole(at: "Model.xcdatamodeld"), .dataModel)
+        XCTAssertEqual(AppleFileRules.folderRole(at: "Model.xcdatamodel"), .dataModel)
+        XCTAssertEqual(AppleFileRules.folderRole(at: "Guide.docc"), .notBuilt)
     }
 
     /// On iOS the same files land at the bundle's root, which is where the target's own
@@ -1178,9 +1178,9 @@ final class XcodeFormulaEmitterTests: XCTestCase {
     /// Each destination a copy-files phase names, as the bundle lays it out; one outside
     /// the bundle has no place in it.
     func test_aCopyFilesDestinationIsTheBundlesFolderForIt() {
-        let mac = XcodeFormulaEmitter.BundleLayout(sdk: "macosx")
-        let iOS = XcodeFormulaEmitter.BundleLayout(sdk: "iphonesimulator")
-        func folder(_ layout: XcodeFormulaEmitter.BundleLayout, _ spec: Int, _ path: String = "") -> String? {
+        let mac = AppleTargetEmitter.BundleLayout(sdk: "macosx")
+        let iOS = AppleTargetEmitter.BundleLayout(sdk: "iphonesimulator")
+        func folder(_ layout: AppleTargetEmitter.BundleLayout, _ spec: Int, _ path: String = "") -> String? {
             layout.folder(forCopyDestination: .init(subfolderSpec: spec, path: path))
         }
 
@@ -1248,7 +1248,7 @@ final class XcodeFormulaEmitterTests: XCTestCase {
     /// A file forced in ahead of the source is the preprocessor's alone: the compiler reads
     /// text that already holds it.
     func test_aForcedIncludeIsThePreprocessorsAlone() {
-        XCTAssertEqual(XcodeFormulaEmitter.compileStageFlags(["-include", "Prefix.h", "-DX", "-imacrosMacros.h", "-Wall"]), ["-DX", "-Wall"])
+        XCTAssertEqual(AppleTargetEmitter.compileStageFlags(["-include", "Prefix.h", "-DX", "-imacrosMacros.h", "-Wall"]), ["-DX", "-Wall"])
     }
 
     /// `Plain` is among the owner's exceptions and a plain folder, so what is under it is
@@ -1476,10 +1476,10 @@ extension XcodeFormulaEmitterTests {
         let small = XcodeBuildSettings(values: ["SWIFT_OPTIMIZATION_LEVEL": "-Osize", "DEBUG_INFORMATION_FORMAT": "dwarf-with-dsym",
                                                 "GCC_GENERATE_DEBUGGING_SYMBOLS": "NO"])
 
-        XCTAssertEqual(XcodeFormulaEmitter.swiftCodeGeneration(release),
+        XCTAssertEqual(AppleTargetEmitter.swiftCodeGeneration(release),
                        ["optimisationLevel": "speed", "compilationMode": "wholeModule", "debugInformation": "true"])
-        XCTAssertEqual(XcodeFormulaEmitter.swiftCodeGeneration(debug), [:])
-        XCTAssertEqual(XcodeFormulaEmitter.swiftCodeGeneration(small), ["optimisationLevel": "size"])
+        XCTAssertEqual(AppleTargetEmitter.swiftCodeGeneration(debug), [:])
+        XCTAssertEqual(AppleTargetEmitter.swiftCodeGeneration(small), ["optimisationLevel": "size"])
     }
 
     /// In the formula: the application's compile carries them.

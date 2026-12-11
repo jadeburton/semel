@@ -14,6 +14,7 @@
 //  not build, is named in `unsupported`.
 
 import Foundation
+import SemelApple
 
 enum TuistManifestDump {
 
@@ -257,8 +258,8 @@ enum TuistManifestDump {
         }
     }
 
-    struct PlistValue: Decodable {
-        let model: TuistPlistValue
+    struct DumpedPlistValue: Decodable {
+        let model: PlistValue
 
         init(from decoder: Decoder) throws {
             let (name, values) = try TuistManifestDump.enumCase(in: decoder)
@@ -267,8 +268,8 @@ enum TuistManifestDump {
             case "integer":    model = .integer(try values.decode(Int.self, forKey: .unlabelled))
             case "real":       model = .real(try values.decode(Double.self, forKey: .unlabelled))
             case "boolean":    model = .boolean(try values.decode(Bool.self, forKey: .unlabelled))
-            case "array":      model = .array(try values.decode([PlistValue].self, forKey: .unlabelled).map(\.model))
-            case "dictionary": model = .dictionary(try values.decode([String: PlistValue].self, forKey: .unlabelled).mapValues(\.model))
+            case "array":      model = .array(try values.decode([DumpedPlistValue].self, forKey: .unlabelled).map(\.model))
+            case "dictionary": model = .dictionary(try values.decode([String: DumpedPlistValue].self, forKey: .unlabelled).mapValues(\.model))
             default:           throw Failure.unreadable(reason: "a plist value \(name)")
             }
         }
@@ -283,9 +284,9 @@ enum TuistManifestDump {
             case "file":
                 model = .file(try values.decode(Path.self, forKey: CaseKey(stringValue: "path")).model)
             case "dictionary":
-                model = .dictionary(try values.decode([String: PlistValue].self, forKey: .unlabelled).mapValues(\.model))
+                model = .dictionary(try values.decode([String: DumpedPlistValue].self, forKey: .unlabelled).mapValues(\.model))
             case "extendingDefault":
-                model = .extendingDefault(try values.decode([String: PlistValue].self, forKey: CaseKey(stringValue: "with")).mapValues(\.model))
+                model = .extendingDefault(try values.decode([String: DumpedPlistValue].self, forKey: CaseKey(stringValue: "with")).mapValues(\.model))
             case "variable":
                 model = .variable(try values.decode(String.self, forKey: .unlabelled))
             default:

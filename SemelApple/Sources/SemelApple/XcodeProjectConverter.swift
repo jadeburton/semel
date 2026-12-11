@@ -145,59 +145,9 @@ public struct XcodeProjectConverter: Node {
     /// targets it writes itself. The package formulas it includes select from
     /// `SwiftFormulaConverter`'s.
     public static let configNamespaces: [String] =
-        configNamespaces(compilingCFamilySources: true, compilingInterfaceBuilderDocuments: true, signingBundles: true,
-                         generatingScanners: true, compilingDataModels: true, runningScripts: true, runningUITests: true)
-
-    /// The ones a project's formula selects from, by what its targets hold: the clang
-    /// tools only for a target with C-family sources, ibtool only for one with a xib or
-    /// a storyboard, codesign only for a platform whose bundles are signed — the Mac's
-    /// (B-77), lex only for a target with a lexer description and momc only for one with a
-    /// Core Data model (B-77 item 4). `prepare` writes a block for each of these and of the
-    /// package formulas' and no other, because a block nothing reads is reported as unused
-    /// keys on every build.
-    public static func configNamespaces(compilingCFamilySources: Bool, compilingInterfaceBuilderDocuments: Bool,
-                                        signingBundles: Bool, generatingScanners: Bool,
-                                        compilingDataModels: Bool, runningScripts: Bool = false,
-                                        runningUITests: Bool = false) -> [String] {
-        var namespaces = [
-            XcodeFormulaEmitter.swiftCompilerNamespace,
-            XcodeFormulaEmitter.swiftLinkerNamespace,
-            AssetCatalogCompilerConfiguration.settingNamespace,
-            StringCatalogCompilerConfiguration.settingNamespace,
-        ]
-        if compilingInterfaceBuilderDocuments {
-            namespaces.append(IBToolCompilerConfiguration.settingNamespace)
-        }
-        if signingBundles {
-            // A signed build is the one a release is: its dSYM and stripped executable too,
-            // and its plists say what built them.
-            namespaces += [CodeSignerConfiguration.settingNamespace, DSYMGeneratorConfiguration.settingNamespace,
-                           SymbolStripperConfiguration.settingNamespace, BuildEnvironmentKeysConfiguration.settingNamespace]
-        }
-        if compilingCFamilySources {
-            namespaces += [XcodeFormulaEmitter.clangPreprocessorNamespace, XcodeFormulaEmitter.clangCompilerNamespace]
-        }
-        if generatingScanners {
-            namespaces.append(XcodeFormulaEmitter.lexGeneratorNamespace)
-        }
-        if compilingDataModels {
-            namespaces.append(CoreDataModelCompilerConfiguration.settingNamespace)
-        }
-        if runningScripts {
-            namespaces.append(ShellScriptPhaseConfiguration.settingNamespace)
-        }
-        // For the formula that asks for the tests, as a package's test blocks are written for
-        // the line that asks for its tests (B-172).
-        if runningUITests {
-            namespaces.append(UITestRunnerAppConfiguration.settingNamespace)
-        }
-        return namespaces
-    }
-
-    /// Whether a build for `sdk` signs its bundles: the Mac's does, the simulator's does not.
-    public static func signsBundles(forSDK sdk: String) -> Bool {
-        XcodeFormulaEmitter.BundleLayout(sdk: sdk).isSigned
-    }
+        AppleTargetEmitter.configNamespaces(compilingCFamilySources: true, compilingInterfaceBuilderDocuments: true,
+                                            signingBundles: true, generatingScanners: true, compilingDataModels: true,
+                                            runningScripts: true, runningUITests: true)
 
     public var thisNode: NodeRecord
 
@@ -439,7 +389,7 @@ public struct XcodeProjectConverter: Node {
                 continue
             }
             let reached = try tree.folderManifests(at: root) { subfolder in
-                XcodeFormulaEmitter.folderRole(at: Path(subfolder).lastComponent ?? subfolder) == .group
+                AppleFileRules.folderRole(at: Path(subfolder).lastComponent ?? subfolder) == .group
                     && !explicitFolderPaths.contains(subfolder)
             }
             arrived.merge(reached) { existing, _ in existing }
@@ -697,7 +647,7 @@ public struct XcodeProjectConverter: Node {
     /// mistaken for resources of their own. A `.lproj` is walked: its files are
     /// resources, each placed under its language folder.
     static func isCompiledWhole(_ folderName: String) -> Bool {
-        folderName.hasSuffix(".xcassets") || folderName.hasSuffix(".icon") || XcodeFormulaEmitter.isDataModel(folderName)
+        folderName.hasSuffix(".xcassets") || folderName.hasSuffix(".icon") || AppleFileRules.isDataModel(folderName)
     }
 
     private func pending(_ reason: String, specs: [String: [String: GraphSpecNode]]) -> ProcessOutput {

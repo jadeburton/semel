@@ -98,6 +98,8 @@ SemelNodeKit/    Node-authoring API — no dependency on the engine
                        the remedy, as values a client renders; ErrorCondition, every engine
                        condition a report shows
   SemelPaths           Where the home, database, object store and socket live
+  HostBuild            The settings namespace a build for the Mac reads whatever the platform
+                       (`host.swift`): ProjectDescription for a Tuist manifest's run
 SemelProtocol/   The wire protocol between Semel's processes: typed requests and responses
                  for the daemon role (semel and semelserv) and the cache role (an engine
                  and semel-cache), frames, and the connection a client holds. A frame's JSON is
@@ -127,13 +129,17 @@ SemelApple/      Apple platform node types — what an app bundle needs beyond c
   StringCatalogCompiler  xcstringstool over an .xcstrings → one .lproj per language (a tree)
   InfoPlistBuilder       Merges base, partial plists and keys; resolves $(VAR)
   CoreDataModelCompiler  momc over an .xcdatamodel(d) → .mom or .momd (a tree)
+  AppleTarget            The Apple target layer: a target of any project format, resolved — its
+                         sources, resources, dependencies and evaluated settings — and
+  AppleTargetEmitter     the formula that builds it, application, extension, framework, static
+                         target or test bundle; both converters below are front ends to it
   XcodeProjectConverter  Turns an .xcodeproj and its xcconfig into a formula for the app and its extensions
   TestBundleRunner       Runs a test bundle with xctest, confined, with its clock, seed, time zone
                          and locale declared
-SemelTuist/      Tuist projects, read without Tuist
+SemelTuist/      Tuist projects, read without Tuist; its formula is SemelApple's layer's
   TuistManifestLoader    A Project.swift run in the Swift driver's immediate mode against
-                         ProjectDescription, built in the graph for the Mac → its description
-  TuistProjectConverter  The description, with Tuist's settings, Info.plist and globs → a formula
+                         ProjectDescription, built in the graph for the Mac (`host.swift`) → its description
+  TuistProjectConverter  The description, with Tuist's settings, Info.plist and globs → AppleTargets → a formula
   ProjectDescription     Tuist's own, vendored from a pinned release and copied into a
                          project by `semel-swift prepare` (Vendored/, never linked)
 SemelExamples/   Nodes that exist to be read

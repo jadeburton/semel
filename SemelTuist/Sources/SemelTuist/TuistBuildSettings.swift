@@ -2,8 +2,9 @@
 //  TuistBuildSettings.swift
 //  SemelTuist
 //
-//  The build settings `tuist generate` writes into a project file, and what Xcode makes of
-//  them: the first of Tuist's generator steps Semel reproduces (the design's "mapper 1").
+//  The build settings `tuist generate` writes into a project file: the first of Tuist's
+//  generator steps Semel reproduces (the design's "mapper 1"). What Xcode makes of them is
+//  SemelApple's `XcodeBuildSettings.evaluated(levels:…)`, as for an `.xcodeproj`.
 //
 //  Tuist writes, per configuration, a project level and a target level. The project level
 //  is its default project settings (`DefaultSettingsProvider.projectSettings`, which takes
@@ -335,71 +336,4 @@ enum TuistBuildSettings {
         ("iOS", "IPHONEOS_DEPLOYMENT_TARGET"), ("macOS", "MACOSX_DEPLOYMENT_TARGET"), ("watchOS", "WATCHOS_DEPLOYMENT_TARGET"),
         ("tvOS", "TVOS_DEPLOYMENT_TARGET"), ("visionOS", "XROS_DEPLOYMENT_TARGET"),
     ]
-
-    // MARK: - What Xcode makes of them
-
-    /// The target's settings as Xcode evaluates the two levels for a build: the target's
-    /// value, its `$(inherited)` the project's, and every `$(NAME)` the value of `NAME`,
-    /// over what Xcode itself sets for every target (`provided`).
-    static func evaluated(project: [String: TuistSettingValue], target: [String: TuistSettingValue],
-                          provided: [String: String]) -> [String: String] {
-        var levels: [[String: String]] = [provided]
-        for level in [project, target] {
-            var resolved: [String: String] = [:]
-            let below = levels.last ?? [:]
-            for key in level.keys.sorted() {
-                guard let value = level[key] else {
-                    continue
-                }
-                let text = value.text.replacingOccurrences(of: inherited, with: below[key] ?? "")
-                resolved[key] = text.split(separator: " ", omittingEmptySubsequences: true).joined(separator: " ")
-            }
-            levels.append(below.merging(resolved) { _, level in level })
-        }
-        let flattened = levels.last ?? [:]
-        var result: [String: String] = [:]
-        for key in flattened.keys.sorted() {
-            result[key] = substituting(flattened[key] ?? "", in: flattened, depth: 0)
-        }
-        return result
-    }
-
-    /// `value` with each `$(NAME)` or `${NAME}` replaced by `NAME`'s value, itself
-    /// substituted, to a few levels; a name nothing sets is left as it is. The one
-    /// operator Tuist's defaults use, `:c99extidentifier`, is applied.
-    static func substituting(_ value: String, in settings: [String: String], depth: Int) -> String {
-        guard depth < 8, value.contains("$") else {
-            return value
-        }
-        var result = ""
-        var rest = Substring(value)
-        while let start = rest.range(of: "$(") ?? rest.range(of: "${") {
-            let closing: Character = rest[start].hasPrefix("$(") ? ")" : "}"
-            guard let end = rest[start.upperBound...].firstIndex(of: closing) else {
-                break
-            }
-            result += rest[..<start.lowerBound]
-            let reference = String(rest[start.upperBound..<end])
-            let parts = reference.split(separator: ":", maxSplits: 1).map(String.init)
-            let name = parts.first ?? reference
-            if let named = settings[name] {
-                let resolved = substituting(named, in: settings, depth: depth + 1)
-                result += parts.count > 1 && parts[1] == "c99extidentifier" ? c99ExtendedIdentifier(resolved) : resolved
-            } else {
-                result += "$(" + reference + ")"
-            }
-            rest = rest[rest.index(after: end)...]
-        }
-        return result + rest
-    }
-
-    /// Xcode's `:c99extidentifier`: what is not a letter, a digit or `_` becomes `_`, and a
-    /// leading digit gains a `_` before it.
-    static func c99ExtendedIdentifier(_ value: String) -> String {
-        var result = String(value.map { $0.isLetter || $0.isNumber || $0 == "_" ? $0 : "_" })
-        if let first = result.first, first.isNumber {
-            result = "_" + result
-        }
-        return result
-    }
 }

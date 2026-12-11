@@ -190,10 +190,10 @@ public enum GeneratedFiles {
     public static func projectNamespaces(forCFamilyTargets hasCFamilyTargets: Bool,
                                          compiledSources: XcodeProjectFacts.CompiledSources,
                                          platform: Platform) -> [String] {
-        let own = XcodeProjectConverter.configNamespaces(
+        let own = AppleTargetEmitter.configNamespaces(
             compilingCFamilySources: compiledSources.hasCFamilySources,
             compilingInterfaceBuilderDocuments: compiledSources.hasInterfaceBuilderDocuments,
-            signingBundles: XcodeProjectConverter.signsBundles(forSDK: platform.sdkName),
+            signingBundles: AppleTargetEmitter.signsBundles(forSDK: platform.sdkName),
             generatingScanners: compiledSources.hasLexSources,
             compilingDataModels: compiledSources.hasDataModels,
             runningScripts: compiledSources.hasScriptPhases,

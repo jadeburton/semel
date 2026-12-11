@@ -14,6 +14,7 @@
 //  manifest is one value however the process that ran it ordered its dictionaries.
 
 import Foundation
+import SemelApple
 
 /// A path as the manifest states it, unresolved: what it says and what it is relative to.
 struct TuistPath: Codable, Equatable, Hashable {
@@ -88,36 +89,14 @@ struct TuistSettings: Codable, Equatable {
         defaultSettings: .recommended(excluding: []))
 }
 
-/// A property list value, as ProjectDescription's `Plist.Value`.
-indirect enum TuistPlistValue: Codable, Equatable {
-    case string(String)
-    case integer(Int)
-    case real(Double)
-    case boolean(Bool)
-    case dictionary([String: TuistPlistValue])
-    case array([TuistPlistValue])
-
-    /// The value as `PropertyListSerialization` and `JSONSerialization` take it.
-    var propertyListObject: Any {
-        switch self {
-        case .string(let value):     return value
-        case .integer(let value):    return value
-        case .real(let value):       return value
-        case .boolean(let value):    return value
-        case .array(let values):     return values.map(\.propertyListObject)
-        case .dictionary(let pairs): return pairs.mapValues(\.propertyListObject)
-        }
-    }
-}
-
 /// Where a target's Info.plist comes from.
 enum TuistInfoPlist: Codable, Equatable {
     /// A file of the project, used as it is.
     case file(TuistPath)
     /// These entries and no others, generated.
-    case dictionary([String: TuistPlistValue])
+    case dictionary([String: PlistValue])
     /// Tuist's default entries for the product, with these laid over them, generated.
-    case extendingDefault([String: TuistPlistValue])
+    case extendingDefault([String: PlistValue])
     /// A build setting naming the file.
     case variable(String)
 }

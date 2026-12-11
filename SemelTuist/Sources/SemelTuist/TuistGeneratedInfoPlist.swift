@@ -10,6 +10,7 @@
 //  `InfoPlistBuilder`, whose `$(VAR)` references the target's settings resolve.
 
 import Foundation
+import SemelApple
 
 enum TuistGeneratedInfoPlist {
 
@@ -20,11 +21,11 @@ enum TuistGeneratedInfoPlist {
 
     /// The entries Tuist generates for `target`: its defaults for the product and the
     /// platform with `extendedWith` laid over them; nil for a library, which has no plist.
-    static func defaultContent(target: TuistTarget, extendedWith: [String: TuistPlistValue]) -> [String: TuistPlistValue]? {
+    static func defaultContent(target: TuistTarget, extendedWith: [String: PlistValue]) -> [String: PlistValue]? {
         if target.product == .staticLibrary || target.product == .dynamicLibrary {
             return nil
         }
-        var content: [String: TuistPlistValue] = [
+        var content: [String: PlistValue] = [
             "CFBundleDevelopmentRegion":     .string("$(DEVELOPMENT_LANGUAGE)"),
             "CFBundleIdentifier":            .string("$(PRODUCT_BUNDLE_IDENTIFIER)"),
             "CFBundleInfoDictionaryVersion": .string("6.0"),
@@ -72,8 +73,8 @@ enum TuistGeneratedInfoPlist {
     }
 
     /// `InfoPlistContentProvider.iosApp`.
-    static func iOSApplication(supportsIPad: Bool) -> [String: TuistPlistValue] {
-        var content: [String: TuistPlistValue] = [
+    static func iOSApplication(supportsIPad: Bool) -> [String: PlistValue] {
+        var content: [String: PlistValue] = [
             "LSRequiresIPhoneOS": .boolean(true),
             "UIRequiredDeviceCapabilities": .array([.string("armv7")]),
             "UISupportedInterfaceOrientations": .array([.string("UIInterfaceOrientationPortrait"),
@@ -89,30 +90,5 @@ enum TuistGeneratedInfoPlist {
                                                                       .string("UIInterfaceOrientationLandscapeRight")])
         }
         return content
-    }
-
-    /// What Xcode's processing of a target's plist adds over the file, for the SDK built
-    /// for: the platform, the deployment target under the key the platform reads, and the
-    /// device families — the keys Semel's Xcode converter adds for a project's own file
-    /// (`TargetIdentity.generatedInfoPlistKeys`).
-    static func processingKeys(sdk: String, deploymentTarget: String, deviceFamilies: [Int]) -> [String: TuistPlistValue] {
-        var keys: [String: TuistPlistValue] = ["DTPlatformName": .string(sdk)]
-        switch sdk {
-        case "iphonesimulator":
-            keys["CFBundleSupportedPlatforms"] = .array([.string("iPhoneSimulator")])
-            keys["LSRequiresIPhoneOS"] = .boolean(true)
-            keys["MinimumOSVersion"] = .string(deploymentTarget)
-        case "iphoneos":
-            keys["CFBundleSupportedPlatforms"] = .array([.string("iPhoneOS")])
-            keys["LSRequiresIPhoneOS"] = .boolean(true)
-            keys["MinimumOSVersion"] = .string(deploymentTarget)
-        default:
-            keys["CFBundleSupportedPlatforms"] = .array([.string("MacOSX")])
-            keys["LSMinimumSystemVersion"] = .string(deploymentTarget)
-        }
-        if !deviceFamilies.isEmpty && !sdk.hasPrefix("macosx") {
-            keys["UIDeviceFamily"] = .array(deviceFamilies.map { .integer($0) })
-        }
-        return keys
     }
 }

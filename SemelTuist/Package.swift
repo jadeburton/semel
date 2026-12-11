@@ -7,8 +7,10 @@ import PackageDescription
 // binary runs (docs/superpowers/specs/2026-12-11-semel-tuist-manifests-design.md).
 //
 // Depends on SemelNodeKit and *not* on the engine, for the reason every toolchain package
-// does. Nor on SemelSwift or SemelApple: the formula it writes names their nodes, which
-// the registry resolves when the formula is read, as SemelApple names SemelSwift's.
+// does; and on SemelApple, whose Apple target layer turns the targets it reads into
+// formula text, as it does an Xcode project's (decision 1 of the Tuist design). Not on
+// SemelSwift: the formula names its nodes, which the registry resolves when the formula is
+// read, as SemelApple names SemelSwift's.
 let package = Package(
     name: "SemelTuist",
     platforms: [
@@ -21,6 +23,7 @@ let package = Package(
     dependencies: [
         .package(path: "../SemelNodeKit"),
         .package(path: "../SemelDatabaseModels"),
+        .package(path: "../SemelApple"),
     ],
     targets: [
         .target(
@@ -28,6 +31,7 @@ let package = Package(
             dependencies: [
                 .product(name: "SemelNodeKit", package: "SemelNodeKit"),
                 .product(name: "SemelDatabaseModels", package: "SemelDatabaseModels"),
+                .product(name: "SemelApple", package: "SemelApple"),
             ],
             path: "Sources/SemelTuist"
         ),
@@ -42,7 +46,8 @@ let package = Package(
         .testTarget(
             name: "SemelTuistTests",
             dependencies: ["SemelTuist", "SemelTuistDescription",
-                           .product(name: "SemelDatabaseModels", package: "SemelDatabaseModels")],
+                           .product(name: "SemelDatabaseModels", package: "SemelDatabaseModels"),
+                           .product(name: "SemelApple", package: "SemelApple")],
             path: "Tests"
         ),
     ]
