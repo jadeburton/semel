@@ -83,13 +83,15 @@ public enum GeneratedFiles {
         """
     }
 
-    /// A Tuist project as the root: its converter reads `Project.swift` in this folder, run
-    /// against the ProjectDescription sources prepare copies into `Dependencies`.
+    /// A Tuist project as the root: its converter reads `Project.swift` or `Workspace.swift`
+    /// in this folder, run against the ProjectDescription sources prepare copies into
+    /// `Dependencies`. No configuration is named, so the one `Tuist.swift` names is built,
+    /// Debug when it names none.
     public static func tuistFormula(platform: Platform) -> String {
         """
         // Written by semel-swift prepare. The Tuist project is the root: its converter reads
-        // Project.swift, without Tuist, and builds the application and what it links.
-        include TuistProjectConverter(path: <.>, root: <.>, configuration: 'Debug', sdk: '\(platform.sdkName)').formula
+        // Project.swift or Workspace.swift, without Tuist, and builds the application and what it links.
+        include TuistProjectConverter(path: <.>, root: <.>, sdk: '\(platform.sdkName)').formula
 
         """
     }

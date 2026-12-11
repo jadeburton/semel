@@ -93,7 +93,9 @@ final class TuistManifestLoadingTests: SemelTuistTestCase {
     private let descriptor = ToolDescriptor(name: "swift", version: "6.4", platform: "macos", architecture: "arm64", recursiveHash: nil)
     private let manifestPath = "input:/repo/Project.swift"
 
-    private func loaderOutput(runner: RecordingToolRunner) throws -> ProcessOutput {
+    /// The loader's output for the manifest at `path`, run by `runner`, with the project's
+    /// helpers wired when `withHelpers` says so.
+    private func loaderOutput(runner: RecordingToolRunner, path: String? = nil, withHelpers: Bool = false) throws -> ProcessOutput {
         ToolRunnerRegistry.instance.registerTool(descriptor: descriptor, toolExecutor: runner)
         let configuration = """
             toolDescriptor.name=swift
@@ -103,12 +105,64 @@ final class TuistManifestLoadingTests: SemelTuistTestCase {
             sdkPath=/SDKs/MacOSX.sdk
             """
         let node = try TuistManifestLoader(thisNode: NodeRecord(id: 1, kind: TuistManifestLoader.kind))
+        let helpersModule: [String: NodeValue] = withHelpers
+            ? ["ProjectDescriptionHelpers.swiftmodule": .value(try "helpers module".intern())] : [:]
+        let helpersLibrary: [String: NodeValue] = withHelpers
+            ? ["libProjectDescriptionHelpers.dylib": .value(try "helpers library".intern())] : [:]
         return try node.process(input: ProcessInput(inputValues: [
             TuistManifestLoader.configuration:      ["config": .value(try configuration.intern())],
-            TuistManifestLoader.manifest:           [manifestPath: .value(try "import ProjectDescription".intern())],
+            TuistManifestLoader.manifest:           [path ?? manifestPath: .value(try "import ProjectDescription".intern())],
             TuistManifestLoader.descriptionModule:  ["ProjectDescription.swiftmodule": .value(try "module".intern())],
             TuistManifestLoader.descriptionLibrary: ["libProjectDescription.dylib": .value(try "library".intern())],
+            TuistManifestLoader.helpersModule:      helpersModule,
+            TuistManifestLoader.helpersLibrary:     helpersLibrary,
         ]))
+    }
+
+    /// A manifest runs against the project's helpers, laid beside ProjectDescription, as
+    /// Tuist passes `-lProjectDescriptionHelpers`; and a `Workspace.swift` is read into the
+    /// workspace it describes.
+    func test_aWorkspaceManifestRunsAgainstTheHelpersAndIsReadAsAWorkspace() throws {
+        let runner = RecordingToolRunner()
+        runner.standardOutput = "TUIST_MANIFEST_START\n\(Dumps.workspace)\nTUIST_MANIFEST_END\n"
+
+        let output = try loaderOutput(runner: runner, path: "input:/repo/Workspace.swift", withHelpers: true)
+
+        let invocation = try XCTUnwrap(runner.invocations.first)
+        XCTAssertTrue(invocation.arguments.contains("-lProjectDescriptionHelpers"), "\(invocation.arguments)")
+        XCTAssertTrue(invocation.inputFileNames.contains("tuist-description/libProjectDescriptionHelpers.dylib"))
+        XCTAssertTrue(invocation.inputFileNames.contains("tuist-description/ProjectDescriptionHelpers.swiftmodule"))
+        guard case .value(let hash) = output.outputValues[TuistManifestLoader.description],
+              case .workspace(let workspace) = try TuistManifest.decode(json: try hash.resolveAsString()) else {
+            return XCTFail("no workspace: \(String(describing: output.outputValues[TuistManifestLoader.description]))")
+        }
+        XCTAssertEqual(workspace, TuistWorkspaceDescription(name: "Shop", projects: [TuistPath(path: "App", anchor: .manifest),
+                                                                                     TuistPath(path: "Modules/*", anchor: .manifest)]))
+    }
+
+    /// A `Tuist.swift` says what a build makes — the Swift language mode a target that names
+    /// none gets — and every other option it changes is named, for the converter to say it
+    /// changes nothing Semel builds.
+    func test_aTuistConfigurationIsReadForWhatChangesTheBuildAndNamesTheRest() throws {
+        let config = try TuistManifestDump.config(fromJSON: Dumps.tuistConfig)
+
+        XCTAssertEqual(config.defaultSwiftVersion, "6")
+        XCTAssertNil(config.defaultConfiguration)
+        XCTAssertEqual(config.ignored, ["project.tuist.generationOptions.enableCaching",
+                                        "project.tuist.generationOptions.manifestEnvironment"])
+        XCTAssertEqual(try TuistManifestDump.config(fromJSON: TuistManifestDump.defaultConfigJSON), .tuistDefault,
+                       "Tuist() itself sets nothing")
+    }
+
+    /// A target of another project, by its folder relative to the manifest: what a
+    /// workspace's projects are wired by.
+    func test_aDependencyOnAnotherProjectsTargetNamesTheTargetAndItsFolder() throws {
+        let project = try TuistManifestDump.project(fromJSON: Dumps.feature, callerRoot: RecordingToolRunner.sandboxPath)
+        let feature = try XCTUnwrap(project.targets.first)
+
+        XCTAssertEqual(feature.dependencies, [.project(target: "Core", path: TuistPath(path: "../Core", anchor: .manifest)),
+                                              .target(name: "Local")])
+        XCTAssertEqual(project.unsupported, [])
     }
 
     func test_runsTheManifestInImmediateModeConfinedAgainstTheBuiltLibrary() throws {
@@ -128,7 +182,10 @@ final class TuistManifestLoadingTests: SemelTuistTestCase {
         guard case .value(let hash) = output.outputValues[TuistManifestLoader.description] else {
             return XCTFail("no description: \(String(describing: output.outputValues[TuistManifestLoader.description]))")
         }
-        XCTAssertEqual(try TuistProjectDescription.decode(json: try hash.resolveAsString()).name, "HelloTuist")
+        guard case .project(let project) = try TuistManifest.decode(json: try hash.resolveAsString()) else {
+            return XCTFail("a Project.swift is read as a project")
+        }
+        XCTAssertEqual(project.name, "HelloTuist")
     }
 
     /// Decision 3: manifests are hermetic. Tuist hands a manifest the `TUIST_*` variables of

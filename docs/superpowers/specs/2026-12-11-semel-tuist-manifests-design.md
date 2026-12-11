@@ -1,6 +1,6 @@
 # Tuist projects without Tuist — design
 
-2026-12-11. Status: milestone 1 built; the shared Apple target layer built (decision 1); milestones 2 and on proposed.
+2026-12-11. Status: milestones 1 and 2 built, and the shared Apple target layer (decision 1); milestones 3 and on proposed.
 
 ## Goal
 
@@ -147,7 +147,7 @@ emission and keeps the meaning. In the order Tuist applies them:
 | 5 | `ResourcesProjectMapper` | Static target with resources → companion `<Project>_<Target>.bundle` target; catalogs in the static target's sources for asset symbols; `PACKAGE_RESOURCE_BUNDLE_NAME`; `TuistBundle+<T>.swift` accessor (`BundleAccessorTemplate`) for any target with resources | A bundle tree per static target, the accessor written by a small writer node (as `ResourceBundleAccessorWriter` does for SwiftPM) | **M4** |
 | 6 | `SynthesizedResourceInterfaceProjectMapper` | SwiftGen-style `TuistAssets+`, `TuistStrings+`, `TuistPlists+`, `TuistFonts+` from Stencil templates | A writer node per synthesizer rendering the same templates (port the templates; Stencil itself is not needed for the defaults) | **M4** |
 | 7 | Asset catalogs, string catalogs, xibs/storyboards, Core Data, `.strings` | Xcode build rules | Already Semel nodes (`AssetCatalogCompiler` with asset symbols, `StringCatalogCompiler`, `IBToolCompiler`, `CoreDataModelCompiler`) — the emitter names them | catalogs + plain/localized resources + folder references **M1**; the rest **M4** |
-| 8 | Multi-project workspaces (`Workspace.swift`, `.project(target:path:)`) | Each project loaded recursively; cross-project dependencies are implicit `BUILT_PRODUCTS_DIR` references | One loader per manifest; the converter of the root includes the others' funcs (`include funcs`, as packages are included) | **M2** |
+| 8 | Multi-project workspaces (`Workspace.swift`, `.project(target:path:)`) | Each project loaded recursively; cross-project dependencies are implicit `BUILT_PRODUCTS_DIR` references | One loader per manifest — `Tuist.swift`, `Workspace.swift`, every `Project.swift` the graph reaches — and one formula for the graph (`TuistGraphEmitter`): a target's funcs named for it, for its project too when two projects share the name | **M2** |
 | 9 | `Tuist/ProjectDescriptionHelpers` | Compiled into a dylib the manifests import | `SwiftCompiler` + `SwiftLinker` (dynamic, against ProjectDescription) for the Mac; the loader gets a second module/library pair | **M2** |
 | 10 | External dependencies (`Tuist/Package.swift`, `.external(name:)`) | `tuist install` resolves with SwiftPM; packages become generated targets — static frameworks unless `PackageSettings.productTypes` says otherwise, their tests dropped | Reuse `semel-swift prepare` vendoring and `SwiftFormulaConverter` (`include funcs`), linking the product's `modules_`/`objects_` trees as the Xcode converter links package products; `PackageSettings.productTypes` read from the loader's run of `Tuist/Package.swift` (immediate mode with `-lPackageDescription` as Tuist does) | **M5** |
 | 11 | Test targets, schemes, test plans | `unit_tests`/`ui_tests` products, automatic schemes | `TestBundleRunner`, the Xcode converter's test-bundle layout, `tests: 'true'` | **M6** |
@@ -158,7 +158,7 @@ Not imitated: a project that imports a module it does not declare as a dependenc
 in Xcode only because of the shared products folder. Semel treats that as the project's bug
 (the compile fails naming the module), as the spike recommended.
 
-## Milestone 1 (this PR)
+## Milestone 1
 
 - **Package** `SemelTuist` (SemelNodeKit, SemelDatabaseModels only; the formula names
   SemelSwift's and SemelApple's nodes by type name): `TuistManifestLoader` (**kind 60**),
@@ -185,6 +185,51 @@ in Xcode only because of the shared products folder. Semel treats that as the pr
   framework, a catalog with an icon and an accent colour, a plain resource and a localized
   `.strings`, an `.extendingDefault` Info.plist. Built by the roster four times, bytes
   compared.
+
+## Milestone 2
+
+- **The root's layout first.** `TuistProjectConverter` reads the manifests of the root's
+  folder, the project's and the root's `Tuist` folder (`layout` port): whether there is a
+  `Workspace.swift`, a `Tuist.swift`, a `Tuist/ProjectDescriptionHelpers`. Adding any of
+  them later moves a folder manifest and re-runs the converter.
+- **Helpers.** `Tuist/ProjectDescriptionHelpers` is compiled as the module
+  `ProjectDescriptionHelpers` against ProjectDescription's and linked as
+  `libProjectDescriptionHelpers.dylib` against `libProjectDescription.dylib`, with
+  `@loader_path` as its runpath, under `host.swift` (decision 4), as
+  `ProjectDescriptionHelpersBuilder` builds them. Every `Project.swift` and the
+  `Workspace.swift` run with `-lProjectDescriptionHelpers` and the two laid beside
+  ProjectDescription; `Tuist.swift` runs without them, as Tuist runs it.
+- **One loader, every manifest.** `TuistManifestLoader` (implementationVersion 2) reads a
+  `Project.swift`, a `Workspace.swift` or a `Tuist.swift`, by the file's name, and
+  publishes a `TuistManifest`: `.project`, `.workspace` (its name and its projects' paths
+  and globs) or `.config`.
+- **Workspaces and multi-project graphs.** A workspace's project globs are matched against
+  the trees of the folders they start in, a match being a folder holding a
+  `Project.swift`; then every project a target names with `.project(target:path:)` is
+  loaded too, a pass at a time, until none is new. `TuistGraphEmitter` writes one formula
+  for the graph, each project's targets resolved by `TuistFormulaEmitter` in that project's
+  folder and configuration, the dependencies wired as the generated workspace builds:
+  every static framework and static library an application reaches, in any project, is
+  compiled against and linked into it, flattened; a static target compiles against the
+  static targets it reaches and links none; what the SDK gives a static target is linked
+  into what links it. A target's funcs are named for it, and for its project too when
+  another project has a target of the same name.
+- **`Tuist.swift`.** Two options change what is built and are applied:
+  `defaultSwiftVersion`, the language mode of a target whose project names none, and
+  `defaultConfiguration`, the configuration built when the formula names none (prepare now
+  names none for a Tuist root). Every other value a `Tuist.swift` sets apart from what
+  `Tuist()` sets — caching, plugins, generation warnings, `manifestEnvironment` (decision
+  3) — changes nothing Semel builds and is named in a notice and the converter's log, by
+  its path (`project.tuist.generationOptions.enableCaching`).
+- **Prepare** recognises a folder holding a `Workspace.swift` as a Tuist root.
+- **Fixture** `EndToEnd/Fixtures/tuist/TuistShop`: a workspace of three projects (`App`,
+  `Modules/Feature`, `Modules/Core`) built through a helpers module, Swift 6 from
+  `Tuist.swift`, and a chain of static frameworks across projects: the app links
+  `Feature`, which depends on `Core` in another project, which depends on `Formatting`
+  beside it.
+- **Not yet:** a static target's resources (`<Project>_<Target>.bundle`, M4), dynamic
+  frameworks across projects (M3), external packages (M5), and the oracle's comparison of
+  the fixture, which this milestone could not run (the PR says why).
 
 ## Milestone plan
 

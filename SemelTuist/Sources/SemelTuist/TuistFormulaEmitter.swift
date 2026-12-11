@@ -28,6 +28,9 @@ struct TuistFormulaEmitter {
         let configuration: TuistConfiguration
         /// The SDK, as `xcrun --sdk` names it: `iphonesimulator`.
         let sdk: String
+        /// The language mode a target that names none is compiled in: `Tuist.swift`'s
+        /// `defaultSwiftVersion`.
+        let swiftVersion: String
     }
 
     /// The files and folders below the project's folder, by path relative to it: what the
@@ -35,6 +38,13 @@ struct TuistFormulaEmitter {
     struct Listing {
         var files: [String] = []
         var folders: [String] = []
+
+        /// The paths below `folder`, relative to it.
+        func relative(to folder: String) -> Listing {
+            let prefix = folder + "/"
+            return Listing(files: files.filter { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) }.sorted(),
+                           folders: folders.filter { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) }.sorted())
+        }
     }
 
     let project: TuistProjectDescription
@@ -53,7 +63,9 @@ struct TuistFormulaEmitter {
     enum Failure: Error, Equatable, CustomStringConvertible {
         case noTargetForSDK(sdk: String, targets: [String])
         case unknownDependency(target: String, dependency: String)
+        case unknownProject(target: String, folder: String)
         case dependencyCycle(target: String)
+        case noSuchConfiguration(project: String, configuration: String, available: [String])
 
         var description: String {
             switch self {
@@ -61,8 +73,12 @@ struct TuistFormulaEmitter {
                 return "no target of the project builds for \(sdk): \(targets.joined(separator: ", "))"
             case .unknownDependency(let target, let dependency):
                 return "\(target) depends on \(dependency), which the project has no target named"
+            case .unknownProject(let target, let folder):
+                return "\(target) depends on a target of the project in \(folder), which is no project the workspace loaded"
             case .dependencyCycle(let target):
                 return "\(target) depends on itself through its dependencies"
+            case .noSuchConfiguration(let project, let configuration, let available):
+                return "project \(project) has no configuration \(configuration); it has \(available.joined(separator: ", "))"
             }
         }
     }
@@ -111,7 +127,7 @@ struct TuistFormulaEmitter {
         }
         let projectLevel = TuistBuildSettings.projectLevel(project: project, configuration: build.configuration).mapValues(\.text)
         let targetLevel  = TuistBuildSettings.targetLevel(target: target, project: project, configuration: build.configuration,
-                                                          infoPlistPath: infoPlistPath).mapValues(\.text)
+                                                          infoPlistPath: infoPlistPath, swiftVersion: build.swiftVersion).mapValues(\.text)
         let generator = ["TARGET_NAME": target.name,
                          "PROJECT_NAME": project.name,
                          "PLATFORM_NAME": build.sdk,
@@ -256,39 +272,50 @@ struct TuistFormulaEmitter {
         return result
     }
 
-    // MARK: - Dependencies
-
-    /// The static targets `target` reaches, depth first, each once: its own and theirs. An
-    /// application links them all, flattened; a static target compiles against them and
-    /// links none, as Tuist leaves a static target's static dependencies to whatever links it.
-    func staticDependencies(of target: TuistTarget, visiting: [String] = []) throws -> [TuistTarget] {
-        guard !visiting.contains(target.name) else {
-            throw Failure.dependencyCycle(target: target.name)
-        }
-        var result: [TuistTarget] = []
-        for dependency in target.dependencies {
-            guard case .target(let name) = dependency else {
-                continue
-            }
-            guard let dependedOn = project.targets.first(where: { $0.name == name }) else {
-                throw Failure.unknownDependency(target: target.name, dependency: name)
-            }
-            guard dependedOn.product.isStatic else {
-                continue
-            }
-            for found in [dependedOn] + (try staticDependencies(of: dependedOn, visiting: visiting + [target.name]))
-            where !result.contains(where: { $0.name == found.name }) {
-                result.append(found)
-            }
-        }
-        return result
-    }
-
     // MARK: - The targets
 
-    /// `target` as the layer builds it: its Swift sources from its globs, its settings, the
-    /// static targets it compiles against and — an application — links, the SDK's
-    /// frameworks and libraries they name, and an application's resources and Info.plist.
+    /// The folders the globs of the targets this formula builds start in: what the
+    /// converter walks before the targets can be resolved. A path with no wildcard may be a
+    /// file, and the tree of its folder holds it.
+    func globRoots() -> [String] {
+        var roots: [String] = []
+        for target in project.targets where isBuilt(target) {
+            var patterns = target.sources.map { relativePath($0.glob) }
+            for resource in target.resources {
+                guard case .glob(let pattern, _) = resource else {
+                    continue
+                }
+                patterns.append(relativePath(pattern))
+            }
+            for pattern in patterns {
+                let glob = TuistGlob(pattern: pattern)
+                let folder = glob.hasWildcard ? glob.fixedPrefix : (glob.fixedPrefix as NSString).deletingLastPathComponent
+                roots.appendIfAbsent(inputPath(folder))
+            }
+        }
+        return roots
+    }
+
+    /// What the SDK gives `target` — its frameworks, strongly or weakly as the manifest
+    /// marks them, and its libraries by the name `-l` takes — added to `appleTarget`, which
+    /// links it: the target's own, or a static target's whose objects it links in.
+    func addSDKLinks(of target: TuistTarget, to appleTarget: inout AppleTarget) {
+        for case .sdk(let sdkName, let kind, let isOptional) in target.dependencies {
+            let stem = (sdkName as NSString).deletingPathExtension
+            switch kind {
+            case .framework where isOptional:
+                appleTarget.weakSDKFrameworks.appendIfAbsent(stem)
+            case .framework:
+                appleTarget.sdkFrameworks.appendIfAbsent(stem)
+            case .library, .swiftLibrary:
+                appleTarget.sdkLibraries.appendIfAbsent(stem.hasPrefix("lib") ? String(stem.dropFirst("lib".count)) : stem)
+            }
+        }
+    }
+
+    /// `target` as the layer builds it: its Swift sources from its globs, its settings, what
+    /// the SDK gives it, and an application's resources and Info.plist. The static targets
+    /// it reaches, in this project or another, are the graph's to add (`TuistGraphEmitter`).
     mutating func appleTarget(for target: TuistTarget, product: AppleTarget.Product) throws -> AppleTarget {
         let settings = settings(of: target, product: product)
         let productName = settings["PRODUCT_NAME"] ?? target.resolvedProductName
@@ -312,26 +339,7 @@ struct TuistFormulaEmitter {
             notices.append("target \(target.name): sources Semel does not compile yet: \(otherSources.joined(separator: ", "))")
         }
         appleTarget.swiftSources = sources.filter { $0.hasSuffix(".swift") }.map { AppleTarget.File(key: $0, path: inputPath($0)) }
-
-        let dependencies = try staticDependencies(of: target)
-        appleTarget.staticDependencies = dependencies.map {
-            AppleTarget.StaticDependency(functionStem: FormulaIdentifier.sanitized($0.name), moduleName: moduleName(of: $0))
-        }
-        // What the SDK gives: the target's own, and for a target that links its static
-        // dependencies, theirs, which their objects need.
-        for linked in product.isStatic ? [target] : [target] + dependencies {
-            for case .sdk(let sdkName, let kind, let isOptional) in linked.dependencies {
-                let stem = (sdkName as NSString).deletingPathExtension
-                switch kind {
-                case .framework where isOptional:
-                    appleTarget.weakSDKFrameworks.appendIfAbsent(stem)
-                case .framework:
-                    appleTarget.sdkFrameworks.appendIfAbsent(stem)
-                case .library, .swiftLibrary:
-                    appleTarget.sdkLibraries.appendIfAbsent(stem.hasPrefix("lib") ? String(stem.dropFirst("lib".count)) : stem)
-                }
-            }
-        }
+        addSDKLinks(of: target, to: &appleTarget)
 
         guard product == .application else {
             if !target.resources.isEmpty {
@@ -358,48 +366,6 @@ struct TuistFormulaEmitter {
     static let compiledExtensions: Set<String> = ["m", "mm", "cpp", "c++", "cc", "c", "d", "s", "intentdefinition", "metal",
                                                   "mlmodel", "clp", "proto"]
 
-    // MARK: - The formula
-
-    mutating func formula() throws -> String {
-        let built = project.targets.filter(isBuilt)
-        guard !built.isEmpty else {
-            throw Failure.noTargetForSDK(sdk: build.sdk, targets: project.targets.map(\.name))
-        }
-        for target in project.targets where !isBuilt(target) {
-            notices.append("target \(target.name) (\(target.product.rawValue)) is not built for \(build.sdk) yet")
-        }
-        for target in built {
-            for dependency in target.dependencies {
-                guard case .target(let name) = dependency,
-                      let dependedOn = project.targets.first(where: { $0.name == name }),
-                      !dependedOn.product.isStatic else {
-                    continue
-                }
-                notices.append("target \(target.name): its dependency \(name) (\(dependedOn.product.rawValue)) is not linked yet")
-            }
-        }
-        if !project.disablesBundleAccessors || !project.disablesSynthesizedResourceAccessors,
-           built.contains(where: { !$0.resources.isEmpty }) {
-            notices.append("Tuist's synthesized accessors (TuistBundle+, TuistAssets+, TuistStrings+) are not generated yet")
-        }
-
-        let emitter = AppleTargetEmitter(build: .init(root: build.root, configuration: build.configuration.name, sdk: build.sdk))
-        var blocks = ["// Written by TuistProjectConverter: \(project.name), \(build.configuration.name), \(build.sdk)."]
-        for target in built {
-            guard let product = Self.product(of: target) else {
-                continue
-            }
-            let appleTarget = try appleTarget(for: target, product: product)
-            // A static target's archive is no product (decision 5): its module and objects
-            // reach what links it, and nothing else.
-            guard product.isStatic else {
-                blocks += try emitter.applicationBlocks(.init(application: appleTarget))
-                continue
-            }
-            blocks += try emitter.staticLibraryBlocks(for: appleTarget)
-        }
-        return blocks.joined(separator: "\n\n") + "\n"
-    }
 }
 
 extension Array where Element: Equatable {

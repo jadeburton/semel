@@ -270,14 +270,15 @@ enum TuistBuildSettings {
     }
 
     /// The target level for `configuration`, given the Info.plist path Tuist would point it
-    /// at, if any.
-    static func targetLevel(target: TuistTarget, project: TuistProjectDescription,
-                            configuration: TuistConfiguration, infoPlistPath: String?) -> [String: TuistSettingValue] {
+    /// at, if any. `swiftVersion` is the language mode a target that names none gets:
+    /// `Tuist.swift`'s `defaultSwiftVersion`, `defaultSwiftVersion` when it names none.
+    static func targetLevel(target: TuistTarget, project: TuistProjectDescription, configuration: TuistConfiguration,
+                            infoPlistPath: String?, swiftVersion: String) -> [String: TuistSettingValue] {
         let platform = platform(of: target)
         let defaultSettings = target.settings?.defaultSettings ?? project.resolvedSettings.defaultSettings
         var defaults = targetDefaults(platform: platform, product: target.product, isDebug: configuration.isDebug)
         if project.resolvedSettings.base["SWIFT_VERSION"] == nil {
-            defaults["SWIFT_VERSION"] = .string(defaultSwiftVersion)
+            defaults["SWIFT_VERSION"] = .string(swiftVersion)
         }
         var settings = filtered(defaults, by: defaultSettings, essential: essentialTargetKeys)
 

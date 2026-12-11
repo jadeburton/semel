@@ -111,6 +111,19 @@ final class PrepareTests: XCTestCase {
 
     /// A vendored dependency has a manifest of its own, and so does a checkout under
     /// `.build`; neither is a package of the tree.
+    /// A folder holding a Tuist workspace, and no project of its own, is a Tuist root, as a
+    /// folder holding a `Project.swift` is; the formula names no configuration, so the one
+    /// `Tuist.swift` names is built.
+    func test_aTuistWorkspaceIsATuistRootAndItsFormulaLeavesTheConfigurationToTuistSwift() throws {
+        try "import ProjectDescription\n".write(to: root.appendingPathComponent("Workspace.swift"), atomically: true, encoding: .utf8)
+
+        guard case .tuistProject = Preparation.RootKind(projectFile: nil, folder: root) else {
+            return XCTFail("a Workspace.swift makes a Tuist root")
+        }
+        let formula = GeneratedFiles.tuistFormula(platform: .iosSimulator)
+        XCTAssertTrue(formula.contains("include TuistProjectConverter(path: <.>, root: <.>, sdk: 'iphonesimulator').formula"), formula)
+    }
+
     func test_findsEveryManifestExceptUnderDependenciesAndHiddenFolders() throws {
         try write("Package.swift")
         try write("Packages/Timeline/Package.swift")

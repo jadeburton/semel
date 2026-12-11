@@ -121,6 +121,8 @@ enum TuistResource: Codable, Equatable {
 enum TuistDependency: Codable, Equatable {
     /// Another target of the same project.
     case target(name: String)
+    /// A target of another project, by its folder relative to this project's.
+    case project(target: String, path: TuistPath)
     /// A framework or library of the SDK, linked by name.
     case sdk(name: String, kind: SDKKind, isOptional: Bool)
 
@@ -209,5 +211,58 @@ struct TuistProjectDescription: Codable, Equatable {
 
     static func decode(json: String) throws -> TuistProjectDescription {
         try JSONDecoder().decode(TuistProjectDescription.self, from: Data(json.utf8))
+    }
+}
+
+/// What a `Workspace.swift` describes, as Semel reads it: its name and the folders of its
+/// projects, each a path or a glob relative to the manifest.
+struct TuistWorkspaceDescription: Codable, Equatable {
+    let name: String
+    let projects: [TuistPath]
+}
+
+/// What a `Tuist.swift` says that changes what a build makes: the Swift language mode a
+/// target that names none is compiled in, and the configuration a formula that names none
+/// builds. Every other option it sets — caching, plugins, generation warnings — changes
+/// nothing Semel builds and is named in `ignored`, for the converter to say.
+struct TuistConfigDescription: Codable, Equatable {
+    let defaultSwiftVersion: String
+    let defaultConfiguration: String?
+    let ignored: [String]
+
+    static let tuistDefault = TuistConfigDescription(defaultSwiftVersion: TuistBuildSettings.defaultSwiftVersion,
+                                                     defaultConfiguration: nil, ignored: [])
+}
+
+/// What one manifest describes, as `TuistManifestLoader` publishes it: the kind of manifest
+/// is the file's name, and each kind has a model of its own.
+enum TuistManifest: Codable, Equatable {
+    case project(TuistProjectDescription)
+    case workspace(TuistWorkspaceDescription)
+    case config(TuistConfigDescription)
+
+    /// The kind of manifest a file of this name is, nil for one that is none.
+    enum Kind: Equatable {
+        case project, workspace, config
+
+        init?(fileName: String) {
+            switch fileName {
+            case "Project.swift":   self = .project
+            case "Workspace.swift": self = .workspace
+            case "Tuist.swift":     self = .config
+            default:                return nil
+            }
+        }
+    }
+
+    /// The value as it is published: JSON with its keys sorted.
+    func canonicalJSON() throws -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return String(decoding: try encoder.encode(self), as: UTF8.self)
+    }
+
+    static func decode(json: String) throws -> TuistManifest {
+        try JSONDecoder().decode(TuistManifest.self, from: Data(json.utf8))
     }
 }

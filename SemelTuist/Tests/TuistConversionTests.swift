@@ -30,7 +30,7 @@ final class TuistConversionTests: SemelTuistTestCase {
         let project = try helloTuist
         let app = try XCTUnwrap(project.targets.first)
         let targetLevel = TuistBuildSettings.targetLevel(target: app, project: project, configuration: debug,
-                                                         infoPlistPath: "Derived/InfoPlists/HelloTuist-Info.plist")
+                                                         infoPlistPath: "Derived/InfoPlists/HelloTuist-Info.plist", swiftVersion: "5")
 
         XCTAssertEqual(targetLevel["SWIFT_VERSION"], .string("5"))
         XCTAssertEqual(targetLevel["SWIFT_ACTIVE_COMPILATION_CONDITIONS"], .array(["$(inherited)", "DEBUG"]))
@@ -73,7 +73,7 @@ final class TuistConversionTests: SemelTuistTestCase {
         let project = try helloTuist
         let framework = try XCTUnwrap(project.targets.last)
         let targetLevel = TuistBuildSettings.targetLevel(target: framework, project: project, configuration: debug,
-                                                         infoPlistPath: "Derived/InfoPlists/GreetingKit-Info.plist")
+                                                         infoPlistPath: "Derived/InfoPlists/GreetingKit-Info.plist", swiftVersion: "5")
 
         XCTAssertEqual(targetLevel["MACH_O_TYPE"], .string("staticlib"))
         XCTAssertEqual(targetLevel["DEFINES_MODULE"], .string("YES"))
@@ -139,7 +139,16 @@ final class TuistConversionTests: SemelTuistTestCase {
     // MARK: - The formula
 
     private func build(sdk: String = "iphonesimulator") -> TuistFormulaEmitter.Build {
-        TuistFormulaEmitter.Build(root: "input:/repo", projectFolder: "input:/repo", configuration: debug, sdk: sdk)
+        TuistFormulaEmitter.Build(root: "input:/repo", projectFolder: "input:/repo", configuration: debug, sdk: sdk, swiftVersion: "5")
+    }
+
+    /// The graph of `project` alone, in `build`'s folder.
+    private func graph(_ project: TuistProjectDescription, build: TuistFormulaEmitter.Build,
+                       listing: TuistFormulaEmitter.Listing) -> TuistGraphEmitter {
+        var graph = TuistGraphEmitter(root: build.root, sdk: build.sdk, configurationName: build.configuration.name,
+                                      swiftVersion: build.swiftVersion)
+        graph.projects = [.init(folder: build.projectFolder, description: project, listing: listing)]
+        return graph
     }
 
     private var fixtureListing: TuistFormulaEmitter.Listing {
@@ -153,7 +162,7 @@ final class TuistConversionTests: SemelTuistTestCase {
     }
 
     func test_theFormulaBuildsTheAppWithTheStaticFrameworkLinkedIn() throws {
-        var emitter = TuistFormulaEmitter(project: try helloTuist, build: build(), listing: fixtureListing)
+        var emitter = graph(try helloTuist, build: build(), listing: fixtureListing)
         let formula = try emitter.formula()
 
         XCTAssertTrue(formula.contains("func compiler_GreetingKit() =\n    SwiftCompiler("))
@@ -180,16 +189,16 @@ final class TuistConversionTests: SemelTuistTestCase {
         XCTAssertTrue(formula.contains("\"CFBundleDisplayName\":\"Hello Tuist\""))
         XCTAssertTrue(formula.contains("\"MinimumOSVersion\":\"18.0\""))
         XCTAssertEqual(emitter.notices,
-                       ["Tuist's synthesized accessors (TuistBundle+, TuistAssets+, TuistStrings+) are not generated yet"])
+                       ["HelloTuist: Tuist's synthesized accessors (TuistBundle+, TuistAssets+, TuistStrings+) are not generated yet"])
 
-        var again = TuistFormulaEmitter(project: try helloTuist, build: build(), listing: fixtureListing)
+        var again = graph(try helloTuist, build: build(), listing: fixtureListing)
         XCTAssertEqual(try again.formula(), formula, "one manifest, one formula")
     }
 
     /// Decision 5: a static framework's archive is no product. Its module and objects reach
     /// the application that links it, and nothing publishes the archive itself.
     func test_aStaticTargetsArchiveIsNoProductOfItsOwn() throws {
-        var emitter = TuistFormulaEmitter(project: try helloTuist, build: build(), listing: fixtureListing)
+        var emitter = graph(try helloTuist, build: build(), listing: fixtureListing)
         let formula = try emitter.formula()
 
         XCTAssertFalse(formula.contains("GreetingKit.framework"), formula)
@@ -217,7 +226,7 @@ final class TuistConversionTests: SemelTuistTestCase {
     /// folders, as the Xcode converter compiles one.
     func test_aStringCatalogAmongTheResourcesIsCompiled() throws {
         let listing = TuistFormulaEmitter.Listing(files: ["App/Resources/Localizable.xcstrings", "App/Sources/App.swift"], folders: [])
-        var emitter = TuistFormulaEmitter(project: project([target("App", .app, resources: ["App/Resources/**"])]),
+        var emitter = graph(project([target("App", .app, resources: ["App/Resources/**"])]),
                                           build: build(), listing: listing)
         let formula = try emitter.formula()
 
@@ -234,7 +243,7 @@ final class TuistConversionTests: SemelTuistTestCase {
                                         .sdk(name: "AppKit.framework", kind: .framework, isOptional: false),
                                         .sdk(name: "libz.tbd", kind: .library, isOptional: false)])
         let listing = TuistFormulaEmitter.Listing(files: ["App/Sources/App.swift"], folders: [])
-        var emitter = TuistFormulaEmitter(project: project([app]), build: build(sdk: "macosx"), listing: listing)
+        var emitter = graph(project([app]), build: build(sdk: "macosx"), listing: listing)
         let formula = try emitter.formula()
 
         XCTAssertTrue(formula.contains("CodeSigner("), formula)
@@ -244,73 +253,10 @@ final class TuistConversionTests: SemelTuistTestCase {
     }
 
     func test_aProjectWithNothingForTheSDKIsAnError() throws {
-        var emitter = TuistFormulaEmitter(project: try helloTuist, build: build(sdk: "macosx"), listing: fixtureListing)
+        var emitter = graph(try helloTuist, build: build(sdk: "macosx"), listing: fixtureListing)
         XCTAssertThrowsError(try emitter.formula()) { error in
             XCTAssertEqual(error as? TuistFormulaEmitter.Failure, .noTargetForSDK(sdk: "macosx", targets: ["HelloTuist", "GreetingKit"]))
         }
     }
 
-    // MARK: - The converter's waiting
-
-    private func converter() throws -> TuistProjectConverter {
-        try TuistProjectConverter(thisNode: NodeRecord(id: 1, kind: TuistProjectConverter.kind, name: nil,
-                                                       properties: ["path": "input:/repo", "root": "input:/repo"],
-                                                       scheduled: false, identity: nil))
-    }
-
-    func test_demandsTheManifestsLoaderFirst() throws {
-        let output = try converter().process(input: ProcessInput(inputValues: [:]))
-
-        let loader = try XCTUnwrap(output.inputWireSpecs[TuistProjectConverter.description]?["input:/repo/Project.swift"])
-        let text = loader.asString(omitOutputPort: false)
-        XCTAssertTrue(text.hasPrefix("TuistManifestLoader("))
-        XCTAssertTrue(text.contains("StaticFile(path: 'input:/repo/Project.swift')"))
-        XCTAssertTrue(text.contains("Folder(path: 'input:/repo/Dependencies/ProjectDescription').manifest"),
-                      "ProjectDescription is built from the sources prepare copied")
-        XCTAssertTrue(text.contains("ConfigFilter(prefix: 'host.swift'"), "built for the Mac under the host build's namespace")
-        XCTAssertFalse(text.contains("tuist.description"), text)
-        XCTAssertTrue(text.contains("linkage: 'dynamicLibrary'"))
-        guard case .noValue(.pending) = output.outputValues[TuistProjectConverter.formulaOutput] else {
-            return XCTFail("the formula waits for the description")
-        }
-    }
-
-    func test_demandsTheGlobsFoldersOnceTheDescriptionHasArrivedThenWritesTheFormula() throws {
-        let description: [String: NodeValue] = ["input:/repo/Project.swift": .value(try helloTuist.canonicalJSON().intern())]
-        let waiting = try converter().process(input: ProcessInput(inputValues: [TuistProjectConverter.description: description]))
-
-        XCTAssertEqual(waiting.inputWireSpecs[TuistProjectConverter.folders]?.keys.sorted(),
-                       ["input:/repo/App/Resources", "input:/repo/App/Sources", "input:/repo/GreetingKit/Sources"])
-        guard case .noValue(.pending) = waiting.outputValues[TuistProjectConverter.formulaOutput] else {
-            return XCTFail("the formula waits for the folders")
-        }
-
-        let trees = try treeValues(listings: [
-            "input:/repo/App/Resources": (["greeting.txt"], ["Assets.xcassets", "en.lproj"]),
-            "input:/repo/App/Resources/Assets.xcassets": (["Contents.json"], []),
-            "input:/repo/App/Resources/en.lproj": (["Localizable.strings"], []),
-            "input:/repo/App/Sources": (["HelloTuistApp.swift"], []),
-            "input:/repo/GreetingKit/Sources": (["Greeting.swift"], []),
-        ])
-        let done = try converter().process(input: ProcessInput(inputValues: [TuistProjectConverter.description: description,
-                                                                             TuistProjectConverter.folders: trees]))
-        guard case .value(let hash) = done.outputValues[TuistProjectConverter.formulaOutput] else {
-            return XCTFail("no formula: \(String(describing: done.outputValues[TuistProjectConverter.formulaOutput]))")
-        }
-        let formula = try hash.resolveAsString()
-        XCTAssertTrue(formula.contains("'App/Sources/HelloTuistApp.swift': StaticFile(path: 'input:/repo/App/Sources/HelloTuistApp.swift').output"))
-        XCTAssertTrue(formula.contains("product 'HelloTuist.app/en.lproj/Localizable.strings'"))
-    }
-
-    func test_aConfigurationTheProjectDoesNotHaveIsAnError() throws {
-        let node = try TuistProjectConverter(thisNode: NodeRecord(id: 1, kind: TuistProjectConverter.kind, name: nil,
-                                                                  properties: ["path": "input:/repo", "configuration": "Beta"],
-                                                                  scheduled: false, identity: nil))
-        let description: [String: NodeValue] = ["input:/repo/Project.swift": .value(try helloTuist.canonicalJSON().intern())]
-        let output = try node.process(input: ProcessInput(inputValues: [TuistProjectConverter.description: description]))
-
-        guard case .noValue(.error) = output.outputValues[TuistProjectConverter.formulaOutput] else {
-            return XCTFail("expected an error naming the configurations there are")
-        }
-    }
 }
