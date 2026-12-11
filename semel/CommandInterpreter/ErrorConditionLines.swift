@@ -393,6 +393,8 @@ struct ConditionLines {
             return Drawn(path: path(xcframework), headline: ": \(sentence(problem))")
         case .assetCatalogNotCanonical(let problem):
             return assetCatalog(problem)
+        case .assetCatalogVaries(let catalogs, let compiles, let variance):
+            return assetCatalog(catalogs: catalogs, compiles: compiles, variance: variance)
         case .nibNotCanonical(let file, let problem):
             return Drawn(path: path(file), headline: " has no canonical form that reads as the nib ibtool wrote",
                          details: [Detail(label: "problem", value: sentence(problem))])
@@ -600,6 +602,38 @@ struct ConditionLines {
         case .roundTripDiffers(let variable):
             return Drawn(headline: headline, details: [Detail(label: "reads back differently", value: variable)])
         }
+    }
+
+    /// One catalog leads with its path; several compiled into one `Assets.car` are counted
+    /// in the headline and each named below it, since the variance is in what they make
+    /// together.
+    private func assetCatalog(catalogs: [String], compiles: Int, variance: AssetCatalogVariance) -> Drawn {
+        let headline = " came out of actool differently on \(compiles) compiles of one input"
+        var drawn: Drawn
+        if catalogs.count == 1, let catalog = catalogs.first {
+            drawn = Drawn(path: path(catalog), headline: headline)
+        } else {
+            drawn = Drawn(headline: "\(catalogs.count) asset catalogs compiled together" + headline,
+                          details: [Detail(label: "catalogs", value: catalogs.map(path).joined(separator: ", "))])
+        }
+        switch variance {
+        case .file(let file):
+            drawn.details.append(Detail(label: "differs", value: file))
+        case .renditionCounts(let counts):
+            drawn.details.append(Detail(label: "renditions", value: counts.map(String.init).joined(separator: " or ")))
+        case .variable(let name):
+            drawn.details.append(Detail(label: "differs", value: "Assets.car's \(name)"))
+        case .rendition(let rendition, let fields, let packedFromVectors):
+            let facts = [rendition.renditionName.flatMap { $0 == rendition.name ? nil : $0 }, rendition.assetType,
+                         rendition.scale.map { "\($0)x" }, rendition.idiom, rendition.appearance].compactMap { $0 }
+            let named = "'\(rendition.name)'" + (facts.isEmpty ? "" : " (\(facts.joined(separator: ", ")))")
+            let differs = fields.isEmpty ? "" : ": \(fields.joined(separator: ", ")) \(fields.count == 1 ? "differs" : "differ")"
+            drawn.details.append(Detail(label: "rendition", value: named + differs))
+            if !packedFromVectors.isEmpty {
+                drawn.details.append(Detail(label: "packed from vectors", value: capped(packedFromVectors)))
+            }
+        }
+        return drawn
     }
 
     // MARK: - Nested problems

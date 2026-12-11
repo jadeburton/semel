@@ -22,6 +22,10 @@
 //  The facet part an icon's facet names is not in assetutil's report at all; the
 //  canonicaliser's own round trip is what checks it.
 //
+//  A catalog assembled from several compiles' renditions (`AssetCatalogAgreement`) is
+//  checked by the same reader against those compiles: each of its entries must read as at
+//  least two of theirs do.
+//
 
 import Foundation
 import SemelNodeKit
@@ -60,7 +64,10 @@ struct AssetCatalogGuard {
     /// How many differences a failure lists before it stops.
     static let differencesShown = 10
 
-    func check(originalHash: DataObjectHash, canonicalHash: DataObjectHash, canonical: CanonicalAssetCatalog) throws {
+    /// Returns the canonical file's report without its timestamp, which is how two compiles'
+    /// catalogs are compared entry by entry (`checkAgreed`).
+    @discardableResult
+    func check(originalHash: DataObjectHash, canonicalHash: DataObjectHash, canonical: CanonicalAssetCatalog) throws -> [NSDictionary] {
         let original  = try report(of: originalHash, copy: .actools)
         let rewritten = try report(of: canonicalHash, copy: .canonical)
         guard original.count == rewritten.count else {
@@ -90,6 +97,46 @@ struct AssetCatalogGuard {
             let more  = differences.count > shown.count ? ["and \(differences.count - shown.count) more"] : []
             throw AssetCatalogGuardError.entriesDiffer(shown + more)
         }
+        return Self.withoutTimestamp(rewritten)
+    }
+
+    /// A catalog assembled from the renditions several compiles agreed on
+    /// (`AssetCatalogAgreement`) must read, entry by entry, as at least two of those
+    /// compiles' canonical catalogs read: `reports` as `check` returned them. An entry is
+    /// looked for anywhere in a report, since nothing says assetutil lists renditions in an
+    /// order that does not follow their bytes.
+    func checkAgreed(hash: DataObjectHash, reports: [[NSDictionary]]) throws {
+        let assembled = Self.withoutTimestamp(try report(of: hash, copy: .canonical))
+        let expected  = reports.first?.count ?? 0
+        guard assembled.count == expected else {
+            throw AssetCatalogGuardError.entryCountDiffers(original: expected, canonical: assembled.count)
+        }
+        let readings = reports.map { Set($0.compactMap(Self.reading)) }
+        var differences: [String] = []
+        for (position, entry) in assembled.enumerated() {
+            let reading  = Self.reading(entry)
+            let agreeing = readings.filter { reading.map($0.contains) ?? false }.count
+            guard agreeing < 2 else {
+                continue
+            }
+            let label = (entry["Name"] as? String).map { "'\($0)'" } ?? "the catalog"
+            differences.append("entry \(position) (\(label)) reads as no two compiles read it")
+        }
+        guard differences.isEmpty else {
+            let shown = Array(differences.prefix(Self.differencesShown))
+            let more  = differences.count > shown.count ? ["and \(differences.count - shown.count) more"] : []
+            throw AssetCatalogGuardError.entriesDiffer(shown + more)
+        }
+    }
+
+    private static func withoutTimestamp(_ report: [[String: Any]]) -> [NSDictionary] {
+        report.enumerated().map { position, entry in expected(entry, isCatalog: position == 0, canonical: nil) as NSDictionary }
+    }
+
+    /// An entry as its JSON with sorted keys, which is what two readings are compared by in a
+    /// set: an `NSDictionary` hashes as its count, which would make every lookup a scan.
+    private static func reading(_ entry: NSDictionary) -> Data? {
+        try? JSONSerialization.data(withJSONObject: entry, options: [.sortedKeys])
     }
 
     /// An entry as the canonical file should report it: the catalog without its timestamp;

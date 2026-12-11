@@ -284,18 +284,24 @@ final class AssetCatalogCompilerTests: SemelAppleTestCase {
         XCTAssertEqual(published[0], try AssetCatalogCanonicaliser.canonicalise(try AssetCatalogCanonicaliserTests.widgetsCatalog(1)).bytes.intern())
     }
 
-    /// The widgets catalog with one byte of its first rendition changed: an image actool drew
+    /// The widgets catalog with the last byte of one rendition changed: an image actool drew
     /// differently on one compile, which no canonical form can undo.
-    private func catalogDrawnDifferently(_ variant: UInt8) throws -> [UInt8] {
+    private func catalogDrawnDifferently(_ variant: UInt8, rendition: Int = 0) throws -> [UInt8] {
         let original = try AssetCatalogCanonicaliserTests.widgetsCatalog(1)
         let store    = try BOMStore(bytes: original)
-        let entry    = try XCTUnwrap(try BOMTree.leafEntries(store: store, variable: XCTUnwrap(store.variable(named: "RENDITIONS"))).first)
+        let entries  = try BOMTree.leafEntries(store: store, variable: XCTUnwrap(store.variable(named: "RENDITIONS")))
+        let entry    = try XCTUnwrap(entries.dropFirst(rendition).first)
         let value    = try store.block(entry.valueOrChild, referredToBy: "test")
         let offset   = try XCTUnwrap(original.firstRange(of: value)).upperBound - 1
 
         var drawn = original
         drawn[offset] ^= variant
         return drawn
+    }
+
+    /// The canonical widgets catalog as it is published.
+    private func canonicalWidgetsCatalog() throws -> DataObjectHash {
+        try AssetCatalogCanonicaliser.canonicalise(try AssetCatalogCanonicaliserTests.widgetsCatalog(1)).bytes.intern()
     }
 
     /// A compile actool drew differently is not what is published: the catalog is compiled
@@ -316,22 +322,132 @@ final class AssetCatalogCompilerTests: SemelAppleTestCase {
         XCTAssertEqual(try output.outputValues[AssetCatalogCompiler.partialInfoPlist]?.expectValue().resolveAsString(), "<plist/>")
     }
 
-    /// A catalog no two compiles agree on is published nowhere, naming the file that
-    /// differed.
-    func test_aCatalogNoTwoCompilesAgreeOnIsRefused() throws {
-        executor.producedTreesByRun = try (1...AssetCatalogCompiler.maximumCompiles).map { variant in
-            ["out": ["Assets.car": try catalogDrawnDifferently(UInt8(variant))]]
+    /// A catalog with many vector images is rarely drawn alike as a whole twice, while each
+    /// rendition is drawn alike by most compiles: six compiles, each with one rendition drawn
+    /// in a way of its own, never two alike, agree rendition by rendition after three, on the
+    /// catalog actool draws when it draws nothing differently.
+    func test_compilesThatEachDrewOneRenditionDifferentlyAgreeRenditionByRendition() throws {
+        executor.producedTreesByRun = try (0..<AssetCatalogCompiler.maximumCompiles).map { compile in
+            ["out": ["Assets.car": try catalogDrawnDifferently(UInt8(1 + compile / 3), rendition: compile % 3)]]
         }
         executor.producedFiles["partial.plist"] = Array("<plist/>".utf8)
 
         let output = try processWholeCatalog()
 
+        XCTAssertEqual(executor.invocations.count, 3, "each rendition is drawn alike by two of the first three compiles")
+        let tree = try treeManifest(from: output.outputValues[AssetCatalogCompiler.output])
+        XCTAssertEqual(tree.entries.map(\.hash), [try canonicalWidgetsCatalog()])
+        XCTAssertEqual(try output.outputValues[AssetCatalogCompiler.partialInfoPlist]?.expectValue().resolveAsString(), "<plist/>")
+    }
+
+    /// Several catalogs compiled together into one `Assets.car`, as a target's formula wires
+    /// them, each with nothing but its `Contents.json`.
+    private func processCatalogs(_ catalogs: [String]) throws -> ProcessOutput {
+        let node = try AssetCatalogCompiler(thisNode: NodeRecord(id: 1, kind: AssetCatalogCompiler.kind))
+        var listings: [String: NodeValue] = [:]
+        var files: [String: NodeValue] = [:]
+        for catalog in catalogs {
+            listings[catalog] = try manifestValue(catalog, files: ["Contents.json"])
+            files["\(catalog)/Contents.json"] = .value(try "{}".intern())
+        }
+        return try node.process(input: ProcessInput(inputValues: [
+            AssetCatalogCompiler.configuration: ["configuration": try configuration()],
+            AssetCatalogCompiler.catalogs:      listings,
+            AssetCatalogCompiler.catalogTrees:  try treeValues(from: listings),
+            AssetCatalogCompiler.catalogFiles:  files,
+        ]))
+    }
+
+    /// Catalogs no two compiles agree on are published nowhere, naming every catalog by its
+    /// full path, that they were compiled together, and the rendition that differed and in
+    /// what.
+    func test_catalogsNoTwoCompilesAgreeOnAreRefusedNamingEachCatalogAndTheRendition() throws {
+        executor.producedTreesByRun = try (1...AssetCatalogCompiler.maximumCompiles).map { variant in
+            ["out": ["Assets.car": try catalogDrawnDifferently(UInt8(variant))]]
+        }
+        executor.producedFiles["partial.plist"] = Array("<plist/>".utf8)
+
+        let output = try processCatalogs(["input:/app/Widgets/Media.xcassets", "input:/app/Assets.xcassets"])
+
         XCTAssertEqual(executor.invocations.count, AssetCatalogCompiler.maximumCompiles)
+        let rendition = AssetCatalogRendition(name: "WidgetBackground", renditionName: nil, assetType: "Color",
+                                              scale: 1, idiom: "universal", appearance: nil)
         for port in [AssetCatalogCompiler.output, AssetCatalogCompiler.partialInfoPlist] {
             let document = try XCTUnwrap(output.outputValues[port]?.errorDocument, "\(port) must carry the error")
-            XCTAssertEqual(document.diagnostic, .engine(.toolOutputVaries(tool: "actool", path: "Assets.car")))
+            XCTAssertEqual(document.diagnostic,
+                           .engine(.assetCatalogVaries(catalogs: ["input:/app/Assets.xcassets", "input:/app/Widgets/Media.xcassets"],
+                                                       compiles: AssetCatalogCompiler.maximumCompiles,
+                                                       variance: .rendition(rendition: rendition, fields: ["Color components", "SHA1Digest"],
+                                                                            packedFromVectors: []))))
             XCTAssertEqual(document.subject, .resource(path: "input:/app/Assets.xcassets"))
         }
+    }
+
+    /// Two SVG image sets with Preserve Vector Data, synthetic, compiled by actool 27.2 for the
+    /// simulator: each scale's drawings of the two are packed into one atlas, and each image
+    /// is a link into it.
+    private func packedVectorsCatalog(drawingDifferently atlas: String, variant: UInt8) throws -> [UInt8] {
+        let original = [UInt8](try Data(contentsOf: AssetCatalogCanonicaliserTests.fixtures.appendingPathComponent("PackedVectors.car")))
+        let store    = try BOMStore(bytes: original)
+        let values   = try BOMTree.leafEntries(store: store, variable: XCTUnwrap(store.variable(named: "RENDITIONS")))
+            .map { try store.block($0.valueOrChild, referredToBy: "test") }
+        let value    = try XCTUnwrap(values.first { AssetCatalogCanonicaliser.renditionName(in: $0) == atlas })
+        let offset   = try XCTUnwrap(original.firstRange(of: value)).upperBound - 1
+
+        var drawn = original
+        drawn[offset] ^= variant
+        return drawn
+    }
+
+    /// Where the rendition no compiles agree on is a packed atlas, whose name says nothing
+    /// of what is in it, the refusal names the images in it that actool drew from vectors.
+    func test_anAtlasNoTwoCompilesAgreeOnIsNamedWithTheVectorImagesPackedIntoIt() throws {
+        executor.producedTreesByRun = try (1...AssetCatalogCompiler.maximumCompiles).map { variant in
+            ["out": ["Assets.car": try packedVectorsCatalog(drawingDifferently: "ZZZZPackedAsset-2.0.0-gamut0", variant: UInt8(variant))]]
+        }
+        executor.producedFiles["partial.plist"] = Array("<plist/>".utf8)
+
+        let output = try processWholeCatalog()
+
+        let atlas = AssetCatalogRendition(name: "ZZZZPackedAsset-2.0.0-gamut0", renditionName: "ZZZZPackedAsset-2.0.0-gamut0",
+                                          assetType: "PackedImage", scale: 2, idiom: "universal", appearance: nil)
+        let document = try XCTUnwrap(output.outputValues[AssetCatalogCompiler.output]?.errorDocument)
+        XCTAssertEqual(document.diagnostic,
+                       .engine(.assetCatalogVaries(catalogs: ["input:/app/Assets.xcassets"], compiles: AssetCatalogCompiler.maximumCompiles,
+                                                   variance: .rendition(rendition: atlas, fields: ["SHA1Digest"],
+                                                                        packedFromVectors: ["glyph0.svg", "glyph12.svg"]))))
+    }
+
+    /// The partial Info.plist is part of what two compiles must agree on: one that differs
+    /// is compiled again, and the plist published is the one the agreeing compiles wrote.
+    func test_compilesThatWriteDifferentPartialInfoPlistsDoNotAgree() throws {
+        executor.producedTrees = ["out": ["Assets.car": try AssetCatalogCanonicaliserTests.widgetsCatalog(1)]]
+        executor.producedFilesByRun = [["partial.plist": Array("<plist>first</plist>".utf8)],
+                                       ["partial.plist": Array("<plist>second</plist>".utf8)],
+                                       ["partial.plist": Array("<plist>first</plist>".utf8)]]
+
+        let output = try processWholeCatalog()
+
+        XCTAssertEqual(executor.invocations.count, 3, "the first two compiles wrote different plists")
+        XCTAssertEqual(try output.outputValues[AssetCatalogCompiler.partialInfoPlist]?.expectValue().resolveAsString(),
+                       "<plist>first</plist>")
+        XCTAssertEqual(try treeManifest(from: output.outputValues[AssetCatalogCompiler.output]).entries.map(\.hash),
+                       [try canonicalWidgetsCatalog()])
+    }
+
+    /// Compiles whose plists never agree are refused, naming the plist.
+    func test_compilesWhosePartialInfoPlistsNeverAgreeAreRefusedNamingThePlist() throws {
+        executor.producedTrees = ["out": ["Assets.car": try AssetCatalogCanonicaliserTests.widgetsCatalog(1)]]
+        executor.producedFilesByRun = (1...AssetCatalogCompiler.maximumCompiles).map { compile in
+            ["partial.plist": Array("<plist>\(compile)</plist>".utf8)]
+        }
+
+        let output = try processWholeCatalog()
+
+        let document = try XCTUnwrap(output.outputValues[AssetCatalogCompiler.output]?.errorDocument)
+        XCTAssertEqual(document.diagnostic,
+                       .engine(.assetCatalogVaries(catalogs: ["input:/app/Assets.xcassets"], compiles: AssetCatalogCompiler.maximumCompiles,
+                                                   variance: .file(path: "partial.plist"))))
     }
 
     /// An Assets.car the canonicaliser cannot read is published nowhere: the tree and the
