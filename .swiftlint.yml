@@ -63,6 +63,8 @@ included:
   - SemelClang/Tests
   - SemelApple/Sources
   - SemelApple/Tests
+  - SemelTuist/Sources
+  - SemelTuist/Tests
   - SemelExamples/Sources
   - SemelExamples/Tests
   - semel

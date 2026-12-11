@@ -1,0 +1,5 @@
+// A Tuist project, read by Semel itself: the converter runs Project.swift against the
+// ProjectDescription sources `semel-swift prepare` copies into Dependencies, expands its
+// globs, lays Tuist's default settings and generated Info.plist over the targets, and
+// builds the app and the static framework it links. No Tuist binary runs.
+include TuistProjectConverter(path: <.>, root: <.>, configuration: 'Debug', sdk: 'iphonesimulator').formula

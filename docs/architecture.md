@@ -130,6 +130,12 @@ SemelApple/      Apple platform node types — what an app bundle needs beyond c
   XcodeProjectConverter  Turns an .xcodeproj and its xcconfig into a formula for the app and its extensions
   TestBundleRunner       Runs a test bundle with xctest, confined, with its clock, seed, time zone
                          and locale declared
+SemelTuist/      Tuist projects, read without Tuist
+  TuistManifestLoader    A Project.swift run in the Swift driver's immediate mode against
+                         ProjectDescription, built in the graph for the Mac → its description
+  TuistProjectConverter  The description, with Tuist's settings, Info.plist and globs → a formula
+  ProjectDescription     Tuist's own, vendored from a pinned release and copied into a
+                         project by `semel-swift prepare` (Vendored/, never linked)
 SemelExamples/   Nodes that exist to be read
   LineCounter            One `name: count` line per input wire — the tutorial's reference copy
 SemelDatabaseModels/        GRDB schema models (NodeRecord, Wire, OutputPort, …)

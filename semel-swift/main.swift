@@ -92,6 +92,9 @@ do {
     for line in report.platformLines {
         print(line)
     }
+    if let copied = report.copiedProjectDescription {
+        print("Copied: \(copied.path) (Tuist's ProjectDescription, which the manifests are run against)")
+    }
     if let project = report.project {
         print("Project: \(project)")
         if let application = report.application, let buildsFor = report.buildsFor {

@@ -17,6 +17,7 @@ import SemelNodeKit
 import SemelProtocol
 import SemelRust
 import SemelSwift
+import SemelTuist
 /// What the machine has, as `prepare` reads it. A value type with closures so a test can
 /// hand in a machine of its own.
 public struct ToolchainFacts {
@@ -40,6 +41,7 @@ public struct ToolchainFacts {
         try SemelClang.register()
         try SemelApple.register()
         try SemelRust.register()
+        try SemelTuist.register()
         return ToolchainFacts(descriptors: try MachineFile.installedDescriptors(),
                               namespaces: ToolNamespaceRegistry.all,
                               sdkIdentity: SemelSwift.sdkIdentity(sdk:))
@@ -77,6 +79,17 @@ public enum GeneratedFiles {
         // Written by semel-swift prepare. The project is the root: its converter brings every
         // package it references and builds the application and the extensions it embeds.
         include XcodeProjectConverter(path: <\(project)>, root: <.>, configuration: 'Debug', sdk: '\(platform.sdkName)'\(named)).formula
+
+        """
+    }
+
+    /// A Tuist project as the root: its converter reads `Project.swift` in this folder, run
+    /// against the ProjectDescription sources prepare copies into `Dependencies`.
+    public static func tuistFormula(platform: Platform) -> String {
+        """
+        // Written by semel-swift prepare. The Tuist project is the root: its converter reads
+        // Project.swift, without Tuist, and builds the application and what it links.
+        include TuistProjectConverter(path: <.>, root: <.>, configuration: 'Debug', sdk: '\(platform.sdkName)').formula
 
         """
     }

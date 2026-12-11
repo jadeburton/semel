@@ -17,10 +17,15 @@ import SemelApple
 import SemelMachineFile
 import SemelNodeKit
 import SemelRust
+import SemelTuist
+import SemelTuistDescription
 
 public struct PrepareReport: Equatable {
     /// The `.xcodeproj` the folder holds, when it is a project rather than packages.
     public var project: String?
+    /// The ProjectDescription sources copied for a Tuist project, or nil when there are
+    /// none or the copy there already held them.
+    public var copiedProjectDescription: URL?
     /// The application target the build is for, which the platform picked or
     /// `--application` named (B-77).
     public var application: String?
@@ -402,7 +407,8 @@ public enum Preparation {
         // says which packages it reaches, and its application's deployment target is the
         // build's. A folder without one is a tree of packages. The config carries the
         // namespaces the formula's converters read, and no other.
-        if let project = projectFile {
+        switch RootKind(projectFile: projectFile, folder: folder) {
+        case .xcodeProject(let project):
             report.project = project.lastPathComponent
             // SwiftPM refuses to resolve a `path:` binary target with no artifact, and a
             // crate's has none until Semel builds it: a placeholder stands there while it
@@ -457,7 +463,15 @@ public enum Preparation {
                 report.signing = signing
                 facts.namespaces = facts.namespaces.map { $0.adding(signing) }
             }
-        } else {
+        case .tuistProject:
+            // A Tuist project (milestone 1): its converter reads `Project.swift`, run against the
+            // ProjectDescription sources copied beside it; it vendors no packages yet.
+            report.vendored = []
+            report.project = "Project.swift"
+            report.copiedProjectDescription = try copyProjectDescription(into: dependencies)
+            formula = GeneratedFiles.tuistFormula(platform: platform)
+            namespaces = TuistProjectConverter.configNamespaces
+        case .packages:
             let manifestFolders = try PackageScan.manifestFolders(under: folder)
             guard !manifestFolders.isEmpty else {
                 throw Vendoring.Failure(description: "no Package.swift and no .xcodeproj under \(folder.path)")
@@ -526,8 +540,11 @@ public enum Preparation {
             throw Vendoring.Failure(description: "no \(platform.sdkName) SDK on this machine (xcrun --sdk \(platform.sdkName))")
         }
         let deploymentVersion = declaredVersion ?? sdkVersion
-        let config = GeneratedFiles.projectConfig(platform: platform, deploymentVersion: deploymentVersion,
-                                                  facts: facts, namespaces: namespaces)
+        // A namespace built for the Mac whatever the platform — a Tuist manifest's run and
+        // its ProjectDescription — takes its triple from the machine file alone: the
+        // project's would lay the platform's over it.
+        let config = GeneratedFiles.projectConfig(platform: platform, deploymentVersion: deploymentVersion, facts: facts,
+                                                  namespaces: namespaces.filter { !TuistProjectConverter.hostNamespaces.contains($0) })
 
         func writeUnlessThere(_ contents: String, to file: URL) throws -> PrepareReport.FileOrigin {
             guard !FileManager.default.fileExists(atPath: file.path) else {
@@ -724,6 +741,50 @@ public enum Preparation {
             .filter { PackageScan.isManifest($0.appendingPathComponent("Package.swift")) }
             .map(\.standardizedFileURL)
             .sorted { $0.path < $1.path }
+    }
+
+    /// What the folder prepare is given is the root of: an Xcode project, a Tuist project —
+    /// a `Project.swift` and no `Package.swift` beside it — or a tree of packages.
+    enum RootKind {
+        case xcodeProject(URL)
+        case tuistProject
+        case packages
+
+        init(projectFile: URL?, folder: URL) {
+            if let projectFile {
+                self = .xcodeProject(projectFile)
+                return
+            }
+            let fileManager = FileManager.default
+            guard fileManager.fileExists(atPath: folder.appendingPathComponent("Project.swift").path),
+                  !fileManager.fileExists(atPath: folder.appendingPathComponent("Package.swift").path) else {
+                self = .packages
+                return
+            }
+            self = .tuistProject
+        }
+    }
+
+    /// The vendored ProjectDescription sources this Semel ships, copied into the project's
+    /// dependencies folder where its converter compiles them; nil when the copy there
+    /// already holds them. A copy that differs is replaced: the sources are the API this
+    /// Semel reads manifests against, not the project's to edit.
+    static func copyProjectDescription(into dependencies: URL) throws -> URL? {
+        guard let source = ProjectDescriptionSources.folder else {
+            throw Vendoring.Failure(description: "this Semel has no ProjectDescription sources beside it; "
+                                    + "build Semel with every product of its package")
+        }
+        let destination = dependencies.appendingPathComponent(ProjectDescriptionSources.folderName, isDirectory: true)
+        let fileManager = FileManager.default
+        if fileManager.contentsEqual(atPath: source.path, andPath: destination.path) {
+            return nil
+        }
+        try fileManager.createDirectory(at: dependencies, withIntermediateDirectories: true)
+        if fileManager.fileExists(atPath: destination.path) {
+            try fileManager.removeItem(at: destination)
+        }
+        try fileManager.copyItem(at: source, to: destination)
+        return destination
     }
 
     /// The one `.xcodeproj` directly in `folder`, if there is one; two is a question the
