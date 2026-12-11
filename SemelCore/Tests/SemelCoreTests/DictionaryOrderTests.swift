@@ -69,7 +69,7 @@ final class DictionaryOrderTests: XCTestCase {
     private static let scannedPaths = [
         "SemelNodeKit/Sources", "SemelDatabaseModels/Sources", "SemelCore/Sources",
         "SemelSwift/Sources", "SemelClang/Sources", "SemelApple/Sources",
-        "SemelProtocol/Sources", "SemelExamples/Sources", "SemelCache/Sources",
+        "SemelProtocol/Sources", "SemelExamples/Sources", "SemelCache/Sources", "SemelTuist/Sources",
         "semel/CommandInterpreter", "semel/Server", "semel/Transport", "semel-swift/Library",
         "semel-cache/Sources", "semel/main.swift", "semel-server/main.swift", "semel-swift/main.swift",
         "semel-cache/main.swift",

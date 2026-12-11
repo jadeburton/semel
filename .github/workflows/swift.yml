@@ -92,6 +92,10 @@ jobs:
         if: matrix.part == 'release build and small packages'
         run: scripts/build.sh test --package-path SemelRust
 
+      - name: Test SemelTuist
+        if: matrix.part == 'release build and small packages'
+        run: scripts/build.sh test --package-path SemelTuist
+
       - name: Test SemelExamples
         if: matrix.part == 'release build and small packages'
         run: scripts/build.sh test --package-path SemelExamples

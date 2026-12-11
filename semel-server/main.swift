@@ -18,6 +18,7 @@ import SemelProtocol
 import SemelRust
 import SemelServer
 import SemelSwift
+import SemelTuist
 
 // `print` writes through the C stream `stdout`, which glibc and Darwin's libc both
 // fully-buffer once it is not a terminal — a redirected log then holds back everything
@@ -94,6 +95,7 @@ do {
     try SemelClang.register()
     try SemelApple.register()
     try SemelRust.register()
+    try SemelTuist.register()
     try SemelExamples.register()
     try BuildEngine.start(cacheLimit: engineConfiguration.cacheLimit)
     engineStarted = true

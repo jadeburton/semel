@@ -32,6 +32,7 @@ let package = Package(
         .package(path: "SemelClang"),
         .package(path: "SemelRust"),
         .package(path: "SemelApple"),
+        .package(path: "SemelTuist"),
         .package(path: "SemelExamples"),
     ],
     targets: [
@@ -146,6 +147,7 @@ let package = Package(
                 .product(name: "SemelClang", package: "SemelClang"),
                 .product(name: "SemelApple", package: "SemelApple"),
                 .product(name: "SemelRust", package: "SemelRust"),
+                .product(name: "SemelTuist", package: "SemelTuist"),
                 .product(name: "SemelExamples", package: "SemelExamples"),
                 // Not linked: an executable product is built beside `semelserv`, where a
                 // confined tool's runner finds it (`ShippedBinary`).
@@ -178,6 +180,8 @@ let package = Package(
                 .product(name: "SemelClang", package: "SemelClang"),
                 .product(name: "SemelApple", package: "SemelApple"),
                 .product(name: "SemelRust", package: "SemelRust"),
+                .product(name: "SemelTuist", package: "SemelTuist"),
+                .product(name: "SemelTuistDescription", package: "SemelTuist"),
                 .product(name: "SemelProtocol", package: "SemelProtocol"),
             ],
             path: "semel-swift/Library"

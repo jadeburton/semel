@@ -100,6 +100,22 @@ enum Projects {
         onlyUnder: "Hello.app",
         executables: ["Hello.app/Hello"])
 
+    /// A Tuist project read without Tuist (milestone 1 of the Tuist design): prepare copies
+    /// ProjectDescription into `Dependencies`, the converter runs `Project.swift` against it
+    /// in the Swift driver's immediate mode, and builds the iOS app with the static
+    /// framework it links, its catalog, a plain resource copied to the bundle's root and a
+    /// localized one under its language folder, and the Info.plist Tuist generates.
+    static let tuistHelloApp = Project(
+        name: "tuist-hello-app",
+        source: .fixture(folder: "."),
+        buildFolder: "tuist/HelloTuist",
+        platform: "ios-simulator",
+        expectedProducts: ["HelloTuist.app/HelloTuist", "HelloTuist.app/Info.plist", "HelloTuist.app/PkgInfo",
+                           "HelloTuist.app/Assets.car", "HelloTuist.app/AppIcon60x60@2x.png", "HelloTuist.app/greeting.txt",
+                           "HelloTuist.app/en.lproj/Localizable.strings", "GreetingKit.framework/GreetingKit"],
+        buildTimeout: fixtureTimeout,
+        executables: ["HelloTuist.app/HelloTuist"])
+
     /// A Mac app from an Xcode project linking a local package's product that depends on a
     /// binary target by `path:` (B-77). The `.xcframework` is built by the run, not held by
     /// the repository (`BinaryTargetFixture`): a versioned `Tiny.framework`, links and all,
@@ -772,7 +788,7 @@ enum Projects {
     }
 
     static let fixtures: [Project] = [cHello, tutorial, cppEmu6502, swiftMyApp, swiftCPackage, swiftHelloApp, swiftBinaryTargetApp,
-                                      swiftMacroApp]
+                                      swiftMacroApp, tuistHelloApp]
     static let external: [Project] = [icecubes, icecubesApp, semel, lua, sqlite, simdjson, foodTruck, foodTruckMac, netNewsWireMac, netNewsWireIOS,
                                       codeEdit, sequelAce, swiftDependencies, swiftSyntax, backyardBirdsMac, backyardBirdsIOS]
     static let all: [Project] = fixtures + external
