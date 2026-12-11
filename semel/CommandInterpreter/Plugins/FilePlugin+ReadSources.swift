@@ -19,18 +19,25 @@ extension FilePlugin {
     /// and say nothing of what did not. A file by its bytes and mode against the child its
     /// folder holds, all the files' folders asked in one request; a folder by its root,
     /// folded from the disk as a push folds it. A source the disk no longer has is not a
-    /// change — a push only adds — and neither is one a build's export folder covers.
+    /// change — a push only adds — and neither is one a build's export folder covers, nor
+    /// one a `.semelignore` leaves out, which a push finds no more than a missing one.
     static func sourcesChangedOnDisk(_ sources: [ReadSource], context: any CommandContext) throws -> [ReadSource] {
         let exclusions = context.pushExclusions
         let isExcluded = { (path: Path) in
             exclusions.contains { path.string == $0 || path.string.hasPrefix($0 + "/") }
         }
+        let lister = ExternalFileSystemLister(rootDirectoryPath: context.baseDirectory)
         let onDisk = sources.filter { source in
             var isDirectory: ObjCBool = false
-            return !isExcluded(Path(source.path))
-                && FileManager.default.fileExists(atPath: absolutePath(of: source.path, context: context),
-                                                  isDirectory: &isDirectory)
-                && isDirectory.boolValue == (source.kind == .folder)
+            guard !isExcluded(Path(source.path)),
+                  FileManager.default.fileExists(atPath: absolutePath(of: source.path, context: context),
+                                                 isDirectory: &isDirectory),
+                  isDirectory.boolValue == (source.kind == .folder) else {
+                return false
+            }
+            // A `.semelignore` that does not read leaves the source in: its push says which line.
+            let leftOut = (try? lister.leftOut(Path(source.path), isFolder: source.kind == .folder)) ?? nil
+            return leftOut == nil
         }
 
         let files   = onDisk.filter { $0.kind == .file }
@@ -79,6 +86,10 @@ extension FilePlugin {
             hiddenFiles[held.path] = held.hiddenFiles
         }
         let onDisk = FolderOnDisk.read(path, under: context.baseDirectory, hiddenFiles: hiddenFiles, excluding: isExcluded)
+        // A `.semelignore` that does not read: the push of the folder says which line.
+        guard onDisk.ignoreFileProblem == nil else {
+            return true
+        }
         var decisions: [String: FolderComparison] = [:]
         Self.compare(onDisk, with: heldRoots, into: &decisions)
         return decisions[path.string] != .held

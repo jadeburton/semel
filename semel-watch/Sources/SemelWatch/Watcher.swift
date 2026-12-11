@@ -59,7 +59,8 @@ public final class Watcher {
     private let events: any FileEvents
     private let clock: any WatchClock
     private let connector: any WatchConnector
-    private let disk: any FileWildcardMatcherInput
+    /// The disk a test gives; nil for the real one, which each plan lists afresh.
+    private let injectedDisk: (any FileWildcardMatcherInput)?
 
     private var filter: WatchFilter
     private var coalescer: ChangeCoalescer
@@ -80,7 +81,7 @@ public final class Watcher {
         self.events        = events
         self.clock         = clock
         self.connector     = connector
-        self.disk          = disk ?? ExternalFileSystemLister(rootDirectoryPath: configuration.base)
+        self.injectedDisk  = disk
         self.filter        = configuration.filter
         self.coalescer     = ChangeCoalescer(quietInterval: configuration.quietInterval)
     }
@@ -289,6 +290,9 @@ public final class Watcher {
     private func plan(_ batch: ChangeBatch, mirroringEverything: Bool, session: WatchSession) throws -> MirrorPlan {
         let planner  = BatchPlanner(filter: filter)
         let holdings = InterpreterHoldings(interpreter: session.interpreter)
+        // A lister of its own per plan: it reads each `.semelignore` once, and an edit to
+        // one between two batches has to be seen by the second.
+        let disk     = injectedDisk ?? ExternalFileSystemLister(rootDirectoryPath: configuration.base)
         guard mirroringEverything else {
             return MirrorPlan(commands: try planner.plan(batch, disk: disk, holdings: holdings),
                               removedCount: 0, exceptedCount: 0)

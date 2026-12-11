@@ -45,23 +45,32 @@ extension BuildEngine {
     /// loop's write latency, and an object interned again is made young again (`touch`).
     public static let collectionAgeMargin: TimeInterval = 60
 
-    /// Runs at idle when the store has grown enough since the last collection, once at the
-    /// first idle after launch, and whenever `force` says the cache just let objects go.
-    /// Best effort, like every idle-time report: a failure loses one collection, and the
-    /// next settle gets another.
+    /// Runs at idle when the store has grown, or the sources have let go of, enough since
+    /// the last collection, once at the first idle after launch, and whenever `force` says
+    /// the cache just let objects go. Best effort, like every idle-time report: a failure
+    /// loses one collection, and the next settle gets another.
+    ///
+    /// What sources let go of counts as growth does (`DataObjectStore.bytesLetGo`): a
+    /// removal that takes gigabytes out of `input:` writes nothing, and without it the
+    /// bytes would stay until the store had grown by the threshold again or the engine
+    /// restarted.
     func collectObjectsIfDue(force: Bool = false) {
-        let stored = DataObjectStore.shared.bytesStored
+        let store  = DataObjectStore.shared
+        let stored = store.bytesStored
+        let letGo  = store.bytesLetGo
         guard !force, let since = bytesStoredAtLastCollection else {
-            return collectNow(storedBefore: stored)
+            return collectNow(storedBefore: stored, letGoBefore: letGo)
         }
-        guard stored - since >= Self.collectionThresholdBytes else {
+        let moved = (stored - since) + (letGo - bytesLetGoAtLastCollection)
+        guard moved >= Self.collectionThresholdBytes else {
             return
         }
-        collectNow(storedBefore: stored)
+        collectNow(storedBefore: stored, letGoBefore: letGo)
     }
 
-    private func collectNow(storedBefore stored: Int) {
+    private func collectNow(storedBefore stored: Int, letGoBefore letGo: Int) {
         bytesStoredAtLastCollection = stored
+        bytesLetGoAtLastCollection  = letGo
         guard let collection = FatalErrors.attempt({ try collectUnreferencedObjects() }) else {
             return
         }

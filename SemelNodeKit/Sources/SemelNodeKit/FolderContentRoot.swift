@@ -468,7 +468,8 @@ extension FolderContentRoot {
     /// so the two cannot differ in the format. They could still differ in *what* is folded,
     /// so this walks what a push pushes and nothing else: the listing is
     /// `ExternalFileSystemLister`'s, the one `push` matches with, which leaves out every
-    /// name starting with a dot — a checkout's `.github`, `.swiftpm`, `.gitignore` — folds a
+    /// name starting with a dot — a checkout's `.github`, `.swiftpm`, `.gitignore` — but a
+    /// `.semelignore`, and every path a `.semelignore` inside the folder names, folds a
     /// link that stays inside its folder as the link it is, without reading what it names,
     /// and follows any other link unless it points at a folder above it. And a subfolder
     /// holding no file at any depth is left out, because a push creates a folder only on
@@ -487,6 +488,9 @@ extension FolderContentRoot {
     /// which a push of the folder sends and so the engine folds (B-143).
     public static func root(ofFolderAt folder: URL, hiddenFiles: [String] = []) throws -> DataObjectHash {
         let onDisk = FolderOnDisk.read(folderAt: folder.path, hiddenFiles: hiddenFiles)
+        if let problem = onDisk.ignoreFileProblem {
+            throw problem
+        }
         if let unreadable = onDisk.firstUnreadable {
             throw unreadable
         }

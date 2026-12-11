@@ -494,7 +494,10 @@ reads (`NodeError.severalWiresOnOneWirePort`) (B-141). A port you forget to decl
   watcher's too: a push that brings a `<folder>.semel-lock` the server does not hold as
   the disk has it removes what the server holds below `<folder>` and the disk lacks, in
   the push's batch (B-162). A lock says what its whole folder holds, so the removal is
-  the lock's statement, a file the user put there, not the push's.
+  the lock's statement, a file the user put there, not the push's. A `.semelignore` is
+  the other: a push of a folder removes, in its batch, what the server holds there that
+  the file leaves out — which the disk still has — for the same reason. Not
+  `.gitignore`, which names exactly the files a build must not commit and often reads.
 
 ## Tests
 

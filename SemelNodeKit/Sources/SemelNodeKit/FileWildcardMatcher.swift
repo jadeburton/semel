@@ -246,8 +246,27 @@ public enum PassedOverByPush: Equatable, Sendable {
 public final class ExternalFileSystemLister: FileWildcardMatcherInput {
     public let rootDirectoryPath: String
 
+    /// The `.semelignore` rules in force in each folder this lister has listed, by its path
+    /// relative to the root, or the error reading one of them: each file is read once for
+    /// the lister's life. A reader that has to see an edit to one — `semel-watch`, between
+    /// two batches — makes a lister afresh.
+    private var rulesByFolder: [Path: Result<PushIgnoreRules, PushIgnoreError>] = [:]
+    private let rulesLock = NSLock()
+
     public init(rootDirectoryPath: String) {
         self.rootDirectoryPath = rootDirectoryPath
+    }
+
+    /// What one folder holds as a push lists it.
+    public struct Listing {
+        /// What a push walks, by name.
+        public let entries: [FileWildcardEntry]
+        /// Each name it passes over that is not dot-named, and why: what a push of the
+        /// folder leaves out without a word, and what `put` refuses to mirror.
+        public let passedOver: [(name: String, reason: PassedOverByPush)]
+        /// Each name a `.semelignore` leaves out, and the pattern that does: what a push
+        /// takes out of `input:` when the server holds it (`FolderOnDisk.leftOut`).
+        public let leftOut: [(name: String, match: PushIgnoreMatch)]
     }
 
     /// Read with `readdir`, whose entries say what each one is: an ordinary file or folder
@@ -255,15 +274,18 @@ public final class ExternalFileSystemLister: FileWildcardMatcherInput {
     /// not report — costs the calls `entry(named:)` makes. A push lists every folder of the
     /// tree on one thread, and `FileManager` with a `stat` and an `lstat` per entry was most
     /// of what a push of an unchanged tree cost (B-172).
-    public func allFiles(inDirectoryPath path: String) -> [FileWildcardEntry] {
-        listing(ofDirectoryAt: path)?.entries ?? []
+    ///
+    /// Throws when a `.semelignore` in force in the folder does not read.
+    public func allFiles(inDirectoryPath path: String) throws -> [FileWildcardEntry] {
+        try listing(ofDirectoryAt: path)?.entries ?? []
     }
 
-    /// What `allFiles` lists, and beside it each name it passes over that is not dot-named:
-    /// what a push of the folder leaves out without a word, and what `put` refuses to
-    /// mirror. Nil when the folder cannot be opened, which `allFiles` reads as empty.
-    public func listing(ofDirectoryAt path: String)
-        -> (entries: [FileWildcardEntry], passedOver: [(name: String, reason: PassedOverByPush)])? {
+    /// What `allFiles` lists, with what it passes over and what a `.semelignore` leaves out
+    /// beside it. Nil when the folder cannot be opened, which `allFiles` reads as empty.
+    ///
+    /// Every dot-name is left out but a `.semelignore`, which is pushed as any file is and
+    /// is never left out by a pattern of its own.
+    public func listing(ofDirectoryAt path: String) throws -> Listing? {
         guard let directory = opendir(path) else {
             return nil
         }
@@ -277,6 +299,12 @@ public final class ExternalFileSystemLister: FileWildcardMatcherInput {
                 String(decoding: raw.prefix(Int(pointer.pointee.d_namlen)), as: UTF8.self)
             }
             guard !name.hasPrefix(".") else {
+                let real = realDirectory ?? (path as NSString).resolvingSymlinksInPath
+                realDirectory = real
+                if name == PushIgnore.fileName,
+                   let entry = Self.entry(named: name, inDirectoryPath: path, realDirectory: real), entry.kind == .file {
+                    entries.append(entry)
+                }
                 continue
             }
             switch Int32(type) {
@@ -297,8 +325,115 @@ public final class ExternalFileSystemLister: FileWildcardMatcherInput {
                 passedOver.append((name, .notAFileOrFolder))
             }
         }
-        return (entries.sorted { $0.path.string < $1.path.string },
-                passedOver.sorted { $0.name < $1.name })
+        entries.sort { $0.path.string < $1.path.string }
+        passedOver.sort { $0.name < $1.name }
+
+        guard let folder = relativeFolder(ofDirectoryAt: path) else {
+            return Listing(entries: entries, passedOver: passedOver, leftOut: [])
+        }
+        let rules = try rules(in: folder)
+        guard !rules.files.isEmpty else {
+            return Listing(entries: entries, passedOver: passedOver, leftOut: [])
+        }
+        var leftOut: [(name: String, match: PushIgnoreMatch)] = []
+        entries.removeAll { entry in
+            guard let match = rules.match(folder / entry.path.string, isFolder: entry.kind == .folder) else {
+                return false
+            }
+            leftOut.append((entry.path.string, match))
+            return true
+        }
+        // Left out by name is left out whatever it is: `put` refuses only what a push
+        // cannot send and was not told to leave.
+        passedOver.removeAll { passed in
+            guard let match = rules.match(folder / passed.name, isFolder: passed.reason.isFolder) else {
+                return false
+            }
+            leftOut.append((passed.name, match))
+            return true
+        }
+        leftOut.sort { $0.name < $1.name }
+        return Listing(entries: entries, passedOver: passedOver, leftOut: leftOut)
+    }
+
+    // MARK: - What a .semelignore leaves out
+
+    /// The pattern that leaves `path` out, relative to the root, or nil when none does:
+    /// asked of each folder on the way, as a walk reaching the path would ask it, so a
+    /// path below a folder that is left out is left out with it. `isFolder` says what the
+    /// path itself is; everything above it is a folder.
+    public func leftOut(_ path: Path, isFolder: Bool) throws -> PushIgnoreMatch? {
+        var folder = Path.empty
+        for (index, segment) in path.segments.enumerated() {
+            let child = folder / segment
+            let childIsFolder = index < path.count - 1 || isFolder
+            if let match = try rules(in: folder).match(child, isFolder: childIsFolder) {
+                return match
+            }
+            folder = child
+        }
+        return nil
+    }
+
+    /// The rules in force in `folder`, relative to the root: its own `.semelignore` after
+    /// those above it, which stop at a locked folder (`PushIgnoreRules`).
+    func rules(in folder: Path) throws -> PushIgnoreRules {
+        if let known = rulesLock.withLock({ rulesByFolder[folder] }) {
+            return try known.get()
+        }
+        let result: Result<PushIgnoreRules, PushIgnoreError>
+        do {
+            var inherited = PushIgnoreRules.none
+            if !folder.isEmpty, !isLocked(folder) {
+                inherited = try rules(in: Path(segments: Array(folder.segments.dropLast())))
+            }
+            result = .success(try ignoreFile(in: folder).map(inherited.adding) ?? inherited)
+        } catch let error as PushIgnoreError {
+            result = .failure(error)
+        }
+        rulesLock.withLock { rulesByFolder[folder] = result }
+        return try result.get()
+    }
+
+    /// The folder `path` names, relative to the root; nil for one outside it, where no
+    /// `.semelignore` is in force.
+    private func relativeFolder(ofDirectoryAt path: String) -> Path? {
+        guard path != rootDirectoryPath else {
+            return .empty
+        }
+        let prefix = rootDirectoryPath.hasSuffix("/") ? rootDirectoryPath : rootDirectoryPath + "/"
+        guard path.hasPrefix(prefix) else {
+            return nil
+        }
+        return Path(String(path.dropFirst(prefix.count)))
+    }
+
+    private func absolutePath(of path: Path) -> String {
+        path.isEmpty ? rootDirectoryPath : (rootDirectoryPath as NSString).appendingPathComponent(path.string)
+    }
+
+    /// Whether `folder` is locked: `<folder>.semel-lock` beside it, a file, the rule a push
+    /// widens by and the barrier checks.
+    private func isLocked(_ folder: Path) -> Bool {
+        var status = stat()
+        let lockPath = DependencyLock.lockPath(forDependencyAt: absolutePath(of: folder))
+        return stat(lockPath, &status) == 0 && status.st_mode & S_IFMT != S_IFDIR
+    }
+
+    /// The `.semelignore` in `folder`, links followed, or nil when there is none.
+    private func ignoreFile(in folder: Path) throws -> PushIgnoreFile? {
+        let filePath = (absolutePath(of: folder) as NSString).appendingPathComponent(PushIgnore.fileName)
+        var status = stat()
+        guard stat(filePath, &status) == 0, status.st_mode & S_IFMT == S_IFREG else {
+            return nil
+        }
+        let bytes: Data
+        do {
+            bytes = try Data(contentsOf: URL(fileURLWithPath: filePath))
+        } catch {
+            throw PushIgnoreError.unreadable(file: (folder / PushIgnore.fileName).string, reason: error.localizedDescription)
+        }
+        return try PushIgnoreFile(text: String(decoding: bytes, as: UTF8.self), folder: folder)
     }
 
     /// The dot-named file `name` in the folder at `path`, as `allFiles` would list it were
@@ -318,6 +453,13 @@ public final class ExternalFileSystemLister: FileWildcardMatcherInput {
         let realDirectory = (path as NSString).resolvingSymlinksInPath
         guard let entry = Self.entry(named: name, inDirectoryPath: path, realDirectory: realDirectory),
               entry.kind == .file else {
+            return nil
+        }
+        // One a `.semelignore` leaves out is not there for a push. A file that does not read
+        // leaves nothing out here: the listing of the same folder, which every reader asks
+        // first, throws it.
+        if let folder = relativeFolder(ofDirectoryAt: path),
+           (try? rules(in: folder).match(folder / name, isFolder: false)) != nil {
             return nil
         }
         return entry

@@ -153,8 +153,23 @@ public final class DataObjectStore {
         bytesStoredLock.withLock { bytesStoredCount }
     }
 
+    /// Bytes of the objects the graph's sources stopped naming since the process started,
+    /// as a removal counts them: what a collection may now give back. The collector's
+    /// trigger reads it beside `bytesStored`, so taking a large tree out of `input:` — a
+    /// folder a `.semelignore` now leaves out — gives its bytes back at the next idle
+    /// rather than once the store has grown by as much again. An upper bound: an object
+    /// another node still names is counted and kept.
+    public var bytesLetGo: Int {
+        bytesStoredLock.withLock { bytesLetGoCount }
+    }
+
+    public func noteLetGo(bytes: Int) {
+        bytesStoredLock.withLock { bytesLetGoCount += bytes }
+    }
+
     private let bytesStoredLock = NSLock()
     private var bytesStoredCount = 0
+    private var bytesLetGoCount = 0
 
     private func noteStored(bytes: Int) {
         bytesStoredLock.withLock {

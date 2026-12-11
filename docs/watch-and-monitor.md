@@ -37,7 +37,11 @@ exported. `--verbose` adds the engine's facts under each error.
 ### What it watches
 
 What it watches is what `push` would push. `--only` and `--except` narrow that with the
-wildcards a for-each takes. The export folder and `semel-out` are never pushed.
+wildcards a for-each takes. The export folder and `semel-out` are never pushed, and neither
+is what a [`.semelignore`](commands.md#leaving-paths-out-semelignore) leaves out: a save
+below such a path is no batch. An edit to a `.semelignore` mirrors and pushes its folder,
+so what a new line names is removed from `input:` and what a removed line named is pushed.
+A `.semelignore` that does not read leaves the batch unplanned, and says which line.
 
 A [locked folder](dependencies.md#locked-folders) is not watched unless an `--only` names
 it. The launch line says which folders are locked, and that `semel-swift prepare` is how
