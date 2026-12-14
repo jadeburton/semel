@@ -46,11 +46,23 @@ jobs:
       # As one archive: the roots hold vendored dependencies whose documentation names
       # files with characters the artifact store refuses (`!=(_:_:).json` in Bodega), and
       # an upload that stops at one such name keeps nothing.
+      #
+      # Only when the disk has room for it. An archive that fills the disk stops the
+      # runner itself, which then cannot write its own log and never reaches the cleanup
+      # below, leaving both the roots and the half-written archive behind. The room asked
+      # for is the roots' full size, as if gzip saved nothing, plus 10 GB to spare.
       - name: Archive the run roots on failure
         if: failure()
         run: |
-          if [ -d /tmp/semel-e2e-${{ github.run_id }} ]; then
-            tar -czf /tmp/semel-e2e-roots.tgz -C /tmp semel-e2e-${{ github.run_id }}
+          roots=/tmp/semel-e2e-${{ github.run_id }}
+          if [ -d "$roots" ]; then
+            needed_kb=$(( $(du -sk "$roots" | cut -f1) + 10 * 1024 * 1024 ))
+            free_kb=$(df -k /tmp | awk 'NR == 2 { print $4 }')
+            if [ "$free_kb" -lt "$needed_kb" ]; then
+              echo "::warning::The run roots are not archived: $(( free_kb / 1048576 )) GB free, $(( needed_kb / 1048576 )) GB needed."
+              exit 0
+            fi
+            tar -czf /tmp/semel-e2e-roots.tgz -C /tmp "semel-e2e-${{ github.run_id }}"
           fi
 
       - name: Keep the run roots on failure
