@@ -50,7 +50,8 @@ enum TestGlobals {
         // name through the factory.
         try TypeRegistry.register(types: [SampleTool.self, OtherSampleTool.self, DemandingSampleTool.self,
                                                  UncachedSampleTool.self, LabellingSampleTool.self,
-                                                 CompilingSampleTool.self, StatefulSampleTool.self])
+                                                 CompilingSampleTool.self, StatefulSampleTool.self,
+                                                 SourceFollowingSampleTool.self])
     }
 
     private static func makeTemporaryStoreRoot() -> URL {

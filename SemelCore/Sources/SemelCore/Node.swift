@@ -366,11 +366,43 @@ extension Node {
 
     /// Every port a table's demands name, in port order, through one applier: a node the
     /// demands of two ports share is found or made once.
+    ///
+    /// The table is resolved against this node's own wires first (#276): a demand naming
+    /// the source of one of them is wired from the node that wire comes from, here, in this
+    /// graph. The table handed in is the one stored — by role — so a cache hit replayed in
+    /// another graph resolves to that graph's sources. Nothing about the resolution reaches
+    /// the node: what it demanded comes back as values on its dynamic port, in its key.
     private func applySpecTable(_ specTable: GraphSpecTable, rewiring: inout Rewiring) throws {
-        var applier = GraphSpecTableApplier(table: specTable, database: database)
-        for (inputPort, references) in specTable.inputWireSpecs.sorted(by: { $0.key < $1.key }) {
+        var sources: [String: NodeRecord] = [:]
+        let resolvedTable = try specTable.resolvingOwnWires { port, wire in
+            let source = try sourceOfOwnWire(port: port, wire: wire)
+            sources[source.reference.identity] = source.node
+            return source.reference
+        }
+        var applier = GraphSpecTableApplier(table: resolvedTable, database: database, found: sources)
+        for (inputPort, references) in resolvedTable.inputWireSpecs.sorted(by: { $0.key < $1.key }) {
             try applySpecs(inputPort: inputPort, references: references, applier: &applier, rewiring: &rewiring)
         }
+    }
+
+    /// Where this node's static wire `wire` on `port` comes from: the node, and a reference
+    /// to it by its identity and the port the wire reads. An error naming both when the
+    /// port is not one of this node's static inputs or holds no wire by that name.
+    private func sourceOfOwnWire(port: String, wire: String) throws -> (reference: GraphSpecTable.Reference, node: NodeRecord) {
+        let notWired = GraphSpecApplierError.ownWireNotWired(typeName: String(describing: type(of: self)),
+                                                             portName: port, wireName: wire)
+        guard descriptor.staticInputPorts.contains(port) else {
+            throw notWired
+        }
+        let wires = try database.wire.select(goingToNodeID: try requireID(), toSymbolID: port.asSymbolID())
+        guard let ownWire = wires.first(where: { $0.name.resolveSymbol() == wire }) else {
+            throw notWired
+        }
+        let source = try database.node.select(nodeID: ownWire.fromNodeID)
+        guard let identity = source.identity else {
+            throw NodeIdentityError.sourceWithoutIdentity(nodeID: ownWire.fromNodeID)
+        }
+        return (GraphSpecTable.Reference(identity: identity, outputPort: ownWire.fromSymbolID.resolveSymbol()), source)
     }
 
     private func applySpecs(inputPort: String,

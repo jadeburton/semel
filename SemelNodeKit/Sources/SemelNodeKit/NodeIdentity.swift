@@ -70,12 +70,17 @@ public enum NodeIdentity {
                 material += "wire \(framed(wire.name)) \(wire.sourceIdentity) \(framed(wire.sourcePort))\n"
             }
         }
-        return SHA256.hash(data: Data(material.utf8)).map { String(format: "%02x", $0) }.joined()
+        return hashed(material)
+    }
+
+    /// The SHA-256 of `material`, as 64 hex characters.
+    static func hashed(_ material: String) -> String {
+        SHA256.hash(data: Data(material.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
     /// A value preceded by its length in bytes, so a tab or a newline in a path changes
     /// the identity and never the shape of the material.
-    private static func framed(_ value: String) -> String {
+    static func framed(_ value: String) -> String {
         "\(value.utf8.count):\(value)"
     }
 
@@ -93,6 +98,9 @@ public enum GraphSpecIdentityError: Error, CustomStringConvertible {
     case unknownTypeName(String)
     /// A wire's source names no output port; a wire without one carries nothing.
     case wireWithoutOutputPort(wire: String, typeName: String)
+    /// The tree is, or reaches, a leaf naming the source of a demander's own wire, which
+    /// has an identity only once the demander's applier resolves it.
+    case ownWireSource
 
     public var description: String {
         switch self {
@@ -100,6 +108,8 @@ public enum GraphSpecIdentityError: Error, CustomStringConvertible {
             return "no node type is registered under the name '\(typeName)'"
         case .wireWithoutOutputPort(let wire, let typeName):
             return "the \(typeName) feeding the wire '\(wire)' names no output port to take a value from"
+        case .ownWireSource:
+            return "a tree naming the source of a demander's own wire has no identity until the demand is applied"
         }
     }
 }
@@ -110,11 +120,17 @@ extension GraphSpecNode {
     /// create for it — computed children first, with no database. A tree parsed from a
     /// formula names its type; the kind comes from the registry, as it does at creation.
     public func identity() throws -> String {
+        guard !isOwnWireSource else {
+            throw GraphSpecIdentityError.ownWireSource
+        }
         guard let kind = try? TypeRegistry.kind(forTypeName: typeName) else {
             throw GraphSpecIdentityError.unknownTypeName(typeName)
         }
         let ports = try inputs.map { port in
             NodeIdentity.Port(name: port.portName, wires: try port.wires.map { wire in
+                guard !wire.node.isOwnWireSource else {
+                    throw GraphSpecIdentityError.ownWireSource
+                }
                 guard let sourcePort = wire.node.outputPort else {
                     throw GraphSpecIdentityError.wireWithoutOutputPort(wire: wire.name, typeName: wire.node.typeName)
                 }

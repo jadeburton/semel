@@ -273,3 +273,45 @@ public struct StatefulSampleTool: Node {
                      reproducible: !carried)
     }
 }
+
+/// A node that demands, for each wire on its input, a `LabellingSampleTool` over whatever
+/// feeds that wire — named by role (`ProcessInput.source(ofWire:onPort:)`), never spelled
+/// out — and publishes what the labellers made once they are wired to it (#276). It holds
+/// the values of its input and nothing of where they came from, as a compile holds the
+/// trees it was handed.
+public struct SourceFollowingSampleTool: Node {
+    public static let kind: UInt = 987_145
+
+    static let input    = "input"
+    static let labelled = "labelled"
+    static let output   = "output"
+    /// The wire each labeller reads its source on: one name whatever the demander calls
+    /// its own wire, so two demanders over one source demand one labeller.
+    static let labellerWire = "source"
+
+    public var thisNode: NodeRecord
+
+    public init(thisNode: NodeRecord) throws {
+        self.thisNode = thisNode
+    }
+
+    public static let descriptor = NodeDescriptor(
+        inputPorts: [.required(input, .many), .dynamic(labelled)],
+        outputPorts: [output]
+    )
+
+    public func process(input: ProcessInput) throws -> ProcessOutput {
+        var demands: [String: GraphSpecNode] = [:]
+        for wireName in try input.wires(on: Self.input).keys {
+            demands[wireName] = GraphSpecNode(LabellingSampleTool.self, inputs: [
+                LabellingSampleTool.input: [Self.labellerWire: input.source(ofWire: wireName, onPort: Self.input)],
+            ]).port(LabellingSampleTool.output)
+        }
+        var lines: [String] = []
+        for (wireName, value) in try input.wires(on: Self.labelled).sorted(by: { $0.key < $1.key }) {
+            lines.append("\(wireName): \(try value.expectValue().resolveAsString())")
+        }
+        return .init(outputValues: [Self.output: .value(try lines.joined(separator: "\n").intern())],
+                     inputWireSpecs: [Self.labelled: demands])
+    }
+}

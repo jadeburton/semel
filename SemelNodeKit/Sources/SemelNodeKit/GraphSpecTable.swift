@@ -77,12 +77,48 @@ public struct GraphSpecTable: Equatable, Codable {
     public let inputWireSpecs: [String: [String: Reference]]
     /// Every distinct node the demands reach, by identity.
     public let rows: [String: Row]
+    /// The row kind of its own (#276): every leaf the demands reach, each naming one of
+    /// the demander's static wires, by `NodeIdentity.ownWireKey`. A reference to one names
+    /// no output port, since the wire's own port is the one read. A row with such a leaf
+    /// among its sources, at any depth, is filed under a key the graph does not carry; the
+    /// applier resolves the table against the demander's wires before it walks the rows
+    /// (`resolvingOwnWires`). Stored as it was folded, by role, so a cache entry replayed
+    /// in another graph resolves to that graph's sources.
+    let ownWires: [String: GraphSpecOwnWire]
 
     /// A table as it stands — what a decoder does, and what a test does to write an entry
     /// that no fold of this Semel's trees would produce.
     public init(inputWireSpecs: [String: [String: Reference]], rows: [String: Row]) {
+        self.init(inputWireSpecs: inputWireSpecs, rows: rows, ownWires: [:])
+    }
+
+    init(inputWireSpecs: [String: [String: Reference]], rows: [String: Row], ownWires: [String: GraphSpecOwnWire]) {
         self.inputWireSpecs = inputWireSpecs
         self.rows           = rows
+        self.ownWires       = ownWires
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case inputWireSpecs, rows, ownWires
+    }
+
+    /// The leaves are written only when there are any, so a table without them — every
+    /// table before #276, and still nearly all — is the bytes it always was, and the keys
+    /// and entries that hold one stay as they are.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(inputWireSpecs: try container.decode([String: [String: Reference]].self, forKey: .inputWireSpecs),
+                  rows:           try container.decode([String: Row].self, forKey: .rows),
+                  ownWires:       try container.decodeIfPresent([String: GraphSpecOwnWire].self, forKey: .ownWires) ?? [:])
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(inputWireSpecs, forKey: .inputWireSpecs)
+        try container.encode(rows, forKey: .rows)
+        if !ownWires.isEmpty {
+            try container.encode(ownWires, forKey: .ownWires)
+        }
     }
 }
 
@@ -92,6 +128,9 @@ public struct GraphSpecTable: Equatable, Codable {
 public enum GraphSpecTableError: Error, CustomStringConvertible {
     case missingRow(identity: String)
     case cycle(identity: String)
+    /// A tree applied on its own — a formula's product, a root — that names the source of
+    /// a demander's own wire: there is no demander whose wires could say what that is.
+    case ownWireSourceWithoutDemander
 
     public var description: String {
         switch self {
@@ -99,6 +138,8 @@ public enum GraphSpecTableError: Error, CustomStringConvertible {
             return "a stored spec table names the node \(NodeIdentity.shown(identity)) and holds no row for it"
         case .cycle(let identity):
             return "a stored spec table has the node \(NodeIdentity.shown(identity)) among its own sources"
+        case .ownWireSourceWithoutDemander:
+            return "a tree names the source of a demander's own wire, and is applied with no demander to resolve it against"
         }
     }
 }
@@ -127,15 +168,19 @@ extension GraphSpecTable {
             }
             references[portName] = portReferences
         }
-        self.init(inputWireSpecs: references, rows: folder.rows)
+        self.init(inputWireSpecs: references, rows: folder.rows, ownWires: folder.ownWires)
     }
 
     /// One tree folded on its own — a formula's product, a root the engine makes — as the
     /// rows it reaches and the reference to its root. The table demands nothing: there is
-    /// no port for the tree to be wired to, only a node to find or create.
+    /// no port for the tree to be wired to, only a node to find or create. Nor is there a
+    /// demander, so a tree naming the source of a demander's own wire does not fold.
     public static func folding(tree specNode: GraphSpecNode) throws -> (table: GraphSpecTable, root: Reference) {
         var folder = GraphSpecFolder()
         let root = Reference(identity: try folder.fold(specNode), outputPort: specNode.outputPort)
+        guard folder.ownWires.isEmpty else {
+            throw GraphSpecTableError.ownWireSourceWithoutDemander
+        }
         return (GraphSpecTable(inputWireSpecs: [:], rows: folder.rows), root)
     }
 
@@ -151,21 +196,23 @@ extension GraphSpecTable {
     /// with one lookup per reference and no hash, which is what lets a reader refuse a
     /// damaged table without unfolding it.
     public func referencesOnlyHeldRows() -> Bool {
+        let held = { (identity: String) in rows[identity] != nil || ownWires[identity] != nil }
         let demands = inputWireSpecs.values.allSatisfy { references in
-            references.values.allSatisfy { rows[$0.identity] != nil }
+            references.values.allSatisfy { held($0.identity) }
         }
         return demands && rows.values.allSatisfy { row in
             row.inputs.allSatisfy { port in
-                port.wires.allSatisfy { rows[$0.source.identity] != nil }
+                port.wires.allSatisfy { held($0.source.identity) }
             }
         }
     }
 }
 
-/// The fold's working state: the rows written so far, and the identity of every subtree
-/// already folded.
+/// The fold's working state: the rows written so far, the leaves met, and the identity of
+/// every subtree already folded.
 private struct GraphSpecFolder {
     var rows: [String: GraphSpecTable.Row] = [:]
+    var ownWires: [String: GraphSpecOwnWire] = [:]
     /// The identity of every subtree already folded (`GraphSpecSubtreeKey`), so a subtree
     /// met again is found without hashing all of it. A tree product's builder demands one
     /// wire per file of the tree, each over the whole expression behind it — a signed Mac
@@ -177,6 +224,11 @@ private struct GraphSpecFolder {
     /// hash `GraphSpecNode.identity()` takes, reached by the same recursion, so the key a
     /// row is filed under is the identity the graph stores for the node.
     mutating func fold(_ specNode: GraphSpecNode) throws -> String {
+        if let ownWire = specNode.ownWire {
+            let key = NodeIdentity.ownWireKey(ownWire)
+            ownWires[key] = ownWire
+            return key
+        }
         let key = GraphSpecSubtreeKey(node: specNode)
         if let identity = folded[key] {
             return identity
@@ -194,6 +246,13 @@ private struct GraphSpecFolder {
         for port in specNode.inputs {
             var rowWires: [GraphSpecTable.Wire] = []
             for wire in port.wires {
+                // A leaf is read at the port its wire reads, which the applier learns
+                // when it resolves it.
+                guard !wire.node.isOwnWireSource else {
+                    rowWires.append(GraphSpecTable.Wire(name: wire.name,
+                                                        source: .init(identity: try fold(wire.node), outputPort: nil)))
+                    continue
+                }
                 // Asked before the source is folded, so the error names the tree's own
                 // node rather than whatever lies below it.
                 guard let sourcePort = wire.node.outputPort else {
@@ -205,7 +264,8 @@ private struct GraphSpecFolder {
             rowPorts.append(GraphSpecTable.Port(portName: port.portName, wires: rowWires))
         }
         let row = GraphSpecTable.Row(typeName: specNode.typeName, properties: specNode.properties, inputs: rowPorts)
-        let identity = try row.identity(kind: kind, sourceTypeName: { rows[$0]?.typeName })
+        let identity = try row.identity(kind: kind, sourceTypeName: { rows[$0]?.typeName },
+                                        isOwnWire: { ownWires[$0] != nil })
         if rows[identity] == nil {
             rows[identity] = row
         }
@@ -235,7 +295,7 @@ extension GraphSpecTable {
         guard let kind = try? TypeRegistry.kind(forTypeName: row.typeName) else {
             throw GraphSpecIdentityError.unknownTypeName(row.typeName)
         }
-        return try row.identity(kind: kind, sourceTypeName: { rows[$0]?.typeName })
+        return try row.identity(kind: kind, sourceTypeName: { rows[$0]?.typeName }, isOwnWire: { ownWires[$0] != nil })
     }
 }
 
@@ -244,9 +304,17 @@ extension GraphSpecTable.Row {
     /// The hash itself, over a kind the caller has already looked up. A wire whose source
     /// names no port has nothing to hash, as in a tree; `sourceTypeName` names that source
     /// for the error, when the table holds it.
-    func identity(kind: UInt, sourceTypeName: (String) -> String?) throws -> String {
+    ///
+    /// A wire from a leaf (`isOwnWire`) names no port either, and is hashed with an empty
+    /// one: the key it gives is a table's own, under the leaf's key, which no node in the
+    /// graph carries, and the row is filed under its node's identity only once the applier
+    /// has resolved the leaf (`resolvingOwnWires`).
+    func identity(kind: UInt, sourceTypeName: (String) -> String?, isOwnWire: (String) -> Bool) throws -> String {
         let ports = try inputs.map { port in
             NodeIdentity.Port(name: port.portName, wires: try port.wires.map { wire in
+                if wire.source.outputPort == nil, isOwnWire(wire.source.identity) {
+                    return NodeIdentity.Wire(name: wire.name, sourceIdentity: wire.source.identity, sourcePort: "")
+                }
                 guard let sourcePort = wire.source.outputPort else {
                     throw GraphSpecIdentityError.wireWithoutOutputPort(
                         wire: wire.name,
@@ -256,6 +324,105 @@ extension GraphSpecTable.Row {
             })
         }
         return NodeIdentity.hash(kind: kind, properties: properties.map { ($0.key, $0.value) }, ports: ports)
+    }
+}
+
+// MARK: - Resolving the leaves
+
+extension GraphSpecTable {
+
+    /// The table the graph is to be given, for one demander: each leaf replaced by the
+    /// source of the demander's wire it names, which `sourceOfWire` gives by identity and
+    /// output port, and every row above a leaf filed again under the identity its node has
+    /// with that source — the identity the fully spelled tree would have had, because a
+    /// row's identity is taken over its sources' identities, one level (B-115). The table
+    /// that comes back holds no leaf; its references to the demander's sources name nodes
+    /// it holds no row for, which the applier is handed beside it.
+    ///
+    /// `sourceOfWire` is the engine's, and is handed each leaf's port and wire: the two
+    /// names the demander wrote. It throws, naming both, when the demander has no such
+    /// wire. A table with no leaf comes back as it is, without a call.
+    ///
+    /// Pure, like the fold: only the type registry, for the kind of a row hashed again. A
+    /// row with no leaf below it keeps the key it was filed under.
+    public func resolvingOwnWires(_ sourceOfWire: (_ port: String, _ wire: String) throws -> Reference) throws -> GraphSpecTable {
+        guard !ownWires.isEmpty else {
+            return self
+        }
+        var resolver = GraphSpecOwnWireResolver(table: self)
+        // In the order of the names, so the leaf an error names is the same in every process.
+        for (key, ownWire) in ownWires.sorted(by: { ($0.value.port, $0.value.wire) < ($1.value.port, $1.value.wire) }) {
+            resolver.sources[key] = try sourceOfWire(ownWire.port, ownWire.wire)
+        }
+        var references: [String: [String: Reference]] = [:]
+        for (portName, portReferences) in inputWireSpecs.sorted(by: { $0.key < $1.key }) {
+            var resolvedReferences: [String: Reference] = [:]
+            for (wireName, reference) in portReferences.sorted(by: { $0.key < $1.key }) {
+                resolvedReferences[wireName] = try resolver.resolved(reference)
+            }
+            references[portName] = resolvedReferences
+        }
+        for key in rows.keys.sorted() {
+            _ = try resolver.identity(ofRow: key)
+        }
+        return GraphSpecTable(inputWireSpecs: references, rows: resolver.rows)
+    }
+}
+
+/// The resolution's working state: each leaf's source, and each row's identity once known.
+private struct GraphSpecOwnWireResolver {
+    let table: GraphSpecTable
+    /// Per leaf key, the demander's source it stands for.
+    var sources: [String: GraphSpecTable.Reference] = [:]
+    /// Per key a row was filed under, the identity its node has.
+    var identities: [String: String] = [:]
+    /// The rows again, each under the identity its node has.
+    var rows: [String: GraphSpecTable.Row] = [:]
+    var resolving: Set<String> = []
+
+    init(table: GraphSpecTable) {
+        self.table = table
+    }
+
+    mutating func resolved(_ reference: GraphSpecTable.Reference) throws -> GraphSpecTable.Reference {
+        if let source = sources[reference.identity] {
+            return source
+        }
+        return GraphSpecTable.Reference(identity: try identity(ofRow: reference.identity), outputPort: reference.outputPort)
+    }
+
+    /// As deep as the demanded graph, as the fold was. A stored table is read as it stands,
+    /// so a damaged one with a cycle is an error and not a stack overflow.
+    mutating func identity(ofRow key: String) throws -> String {
+        if let identity = identities[key] {
+            return identity
+        }
+        let row = try table.row(identity: key)
+        guard resolving.insert(key).inserted else {
+            throw GraphSpecTableError.cycle(identity: key)
+        }
+        defer { resolving.remove(key) }
+        var reachesLeaf = false
+        let inputs = try row.inputs.map { port in
+            GraphSpecTable.Port(portName: port.portName, wires: try port.wires.map { wire in
+                let source = try resolved(wire.source)
+                if source != wire.source {
+                    reachesLeaf = true
+                }
+                return GraphSpecTable.Wire(name: wire.name, source: source)
+            })
+        }
+        var identity = key
+        var resolvedRow = row
+        if reachesLeaf {
+            resolvedRow = GraphSpecTable.Row(typeName: row.typeName, properties: row.properties, inputs: inputs)
+            identity = try table.identity(of: resolvedRow)
+        }
+        if rows[identity] == nil {
+            rows[identity] = resolvedRow
+        }
+        identities[key] = identity
+        return identity
     }
 }
 
@@ -273,7 +440,7 @@ extension GraphSpecTable {
     /// arrays are copy-on-write, so the thousand occurrences of one settings chain are one
     /// value in memory, as they are one row on disk.
     public func trees() throws -> [String: [String: GraphSpecNode]] {
-        var unfolder = GraphSpecUnfolder(rows: rows)
+        var unfolder = GraphSpecUnfolder(rows: rows, ownWires: ownWires)
         var trees: [String: [String: GraphSpecNode]] = [:]
         for (portName, references) in inputWireSpecs.sorted(by: { $0.key < $1.key }) {
             var portTrees: [String: GraphSpecNode] = [:]
@@ -289,14 +456,19 @@ extension GraphSpecTable {
 /// The unfold's working state: each identity's tree, in its node-identity form, once built.
 private struct GraphSpecUnfolder {
     let rows: [String: GraphSpecTable.Row]
+    let ownWires: [String: GraphSpecOwnWire]
     var built: [String: GraphSpecNode] = [:]
     var unfolding: Set<String> = []
 
-    init(rows: [String: GraphSpecTable.Row]) {
-        self.rows = rows
+    init(rows: [String: GraphSpecTable.Row], ownWires: [String: GraphSpecOwnWire]) {
+        self.rows     = rows
+        self.ownWires = ownWires
     }
 
     mutating func tree(for reference: GraphSpecTable.Reference) throws -> GraphSpecNode {
+        if let ownWire = ownWires[reference.identity] {
+            return GraphSpecNode(ownWire: ownWire)
+        }
         let specNode = try tree(identity: reference.identity)
         return GraphSpecNode(typeName: specNode.typeName, properties: specNode.properties,
                              inputs: specNode.inputs, outputPort: reference.outputPort)

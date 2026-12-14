@@ -24,6 +24,8 @@ extension GraphSpecApplierError: ErrorConditionConvertible {
             return .emptyWireName
         case .portNotDeclared(let typeName, let portName):
             return .portNotDeclared(type: typeName, port: portName)
+        case .ownWireNotWired(let typeName, let portName, let wireName):
+            return .ownWireNotWired(type: typeName, port: portName, wire: wireName)
         }
     }
 }

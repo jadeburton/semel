@@ -90,7 +90,7 @@ public struct GraphSpecOutputPort: Equatable, Codable {
 }
 
 /// A node in the graph-spec tree.
-public struct GraphSpecNode: Equatable, Codable {
+public struct GraphSpecNode: Equatable {
     /// Swift type name of the Node, e.g. `"StaticFile"`, `"ClangCompiler"`.
     public let typeName:   String
     /// Init-time key-value properties (e.g. `path: 'src/hello.c'`).  Ordered.
@@ -101,6 +101,11 @@ public struct GraphSpecNode: Equatable, Codable {
     public let outputs:    [GraphSpecOutputPort]
     /// Output port consumed downstream, or `nil` for the node-identity form.
     public let outputPort: String?
+    /// Set only on a leaf naming the source of the demander's own wire
+    /// (`ProcessInput.source(ofWire:onPort:)`), whose public fields are all blank. Internal:
+    /// nothing outside this module reads it, and the engine reaches it only through the
+    /// table a demand folds into (`GraphSpecTable.resolvingOwnWires`).
+    let ownWire: GraphSpecOwnWire?
 
     public init(typeName:   String,
          properties: [GraphSpecProperty]   = [],
@@ -112,6 +117,67 @@ public struct GraphSpecNode: Equatable, Codable {
         self.inputs     = inputs
         self.outputs    = outputs
         self.outputPort = outputPort
+        self.ownWire    = nil
+    }
+
+    /// A leaf: blank but for the role it names.
+    init(ownWire: GraphSpecOwnWire) {
+        self.typeName   = ""
+        self.properties = []
+        self.inputs     = []
+        self.outputs    = []
+        self.outputPort = nil
+        self.ownWire    = ownWire
+    }
+
+    /// Whether this is a leaf naming the source of the demander's own wire.
+    var isOwnWireSource: Bool {
+        ownWire != nil
+    }
+}
+
+// MARK: - Coding
+
+/// A tree that cannot be encoded: one holding a leaf (`ProcessInput.source(ofWire:onPort:)`).
+public enum GraphSpecEncodingError: Error, CustomStringConvertible {
+    case ownWireSource
+
+    public var description: String {
+        switch self {
+        case .ownWireSource:
+            return "a spec naming the source of a demander's own wire has no encoded form; it is only placed in a demand"
+        }
+    }
+}
+
+/// Written out so that a leaf has no encoded form: what a demand is stored as is its
+/// table (`GraphSpecTable`), never a tree, and a leaf encoded as a tree would be text a node
+/// could read back. Every other tree encodes as its five fields, as it always has.
+extension GraphSpecNode: Codable {
+
+    private enum CodingKeys: String, CodingKey {
+        case typeName, properties, inputs, outputs, outputPort
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(typeName:   try container.decode(String.self, forKey: .typeName),
+                  properties: try container.decode([GraphSpecProperty].self, forKey: .properties),
+                  inputs:     try container.decode([GraphSpecInputPort].self, forKey: .inputs),
+                  outputs:    try container.decode([GraphSpecOutputPort].self, forKey: .outputs),
+                  outputPort: try container.decodeIfPresent(String.self, forKey: .outputPort))
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        guard !isOwnWireSource else {
+            throw GraphSpecEncodingError.ownWireSource
+        }
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(typeName, forKey: .typeName)
+        try container.encode(properties, forKey: .properties)
+        try container.encode(inputs, forKey: .inputs)
+        try container.encode(outputs, forKey: .outputs)
+        try container.encodeIfPresent(outputPort, forKey: .outputPort)
     }
 }
 
@@ -131,7 +197,7 @@ extension GraphSpecNode {
     /// This node with `key: value` added when `include` admits it and it has no `key` of
     /// its own, its inputs as they are: one step of `adding(property:)`.
     public func addingToItself(property key: String, value: String, where include: (GraphSpecNode) -> Bool) -> GraphSpecNode {
-        guard include(self), !properties.contains(where: { $0.key == key }) else {
+        guard !isOwnWireSource, include(self), !properties.contains(where: { $0.key == key }) else {
             return self
         }
         return GraphSpecNode(typeName: typeName, properties: properties + [GraphSpecProperty(key: key, value: value)],
@@ -173,6 +239,11 @@ public struct GraphSpecRewriter {
     }
 
     public mutating func rewrite(_ specNode: GraphSpecNode) -> GraphSpecNode {
+        // A leaf is not a node: it has nothing to rewrite, and a copy rebuilt through the
+        // public initialiser would lose the role it names.
+        guard !specNode.isOwnWireSource else {
+            return specNode
+        }
         let key = GraphSpecSubtreeKey(node: specNode)
         if let done = rewritten[key] {
             return done
@@ -232,6 +303,9 @@ extension GraphSpecNode {
     /// `outputs` is not walked, for the same reason `adding(property:)` does not: nothing
     /// is matched or created through an output wire.
     public func namesOnlyRegisteredTypes() -> Bool {
+        guard !isOwnWireSource else {
+            return true
+        }
         guard (try? TypeRegistry.kind(forTypeName: typeName)) != nil else {
             return false
         }
@@ -253,7 +327,10 @@ extension GraphSpecNode {
     }
 
     private func asString(pretty: Bool, depth: Int, omitOutputPort: Bool) -> String {
-        let suffix    = omitOutputPort ? "" : (outputPort.map { ".\($0)" } ?? "")
+        guard !isOwnWireSource else {
+            return GraphSpecOwnWire.shown
+        }
+        let suffix   = omitOutputPort ? "" : (outputPort.map { ".\($0)" } ?? "")
         let indent    = pretty ? String(repeating: "  ", count: depth + 1) : ""
         let closing   = pretty ? "\n\(String(repeating: "  ", count: depth))" : ""
         let separator = pretty ? ",\n\(indent)" : ", "

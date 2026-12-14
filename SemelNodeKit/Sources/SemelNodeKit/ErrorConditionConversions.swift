@@ -77,8 +77,17 @@ extension FolderSubtreeManifest.ReadError: ErrorConditionConvertible {
 extension GraphSpecTableError: ErrorConditionConvertible {
     public var errorCondition: ErrorCondition {
         switch self {
-        case .missingRow(let identity): return .specTableMissingRow(identity: identity)
-        case .cycle(let identity):      return .specTableCycle(identity: identity)
+        case .missingRow(let identity):       return .specTableMissingRow(identity: identity)
+        case .cycle(let identity):            return .specTableCycle(identity: identity)
+        case .ownWireSourceWithoutDemander:   return .ownWireSourceOutsideDemand
+        }
+    }
+}
+
+extension GraphSpecEncodingError: ErrorConditionConvertible {
+    public var errorCondition: ErrorCondition {
+        switch self {
+        case .ownWireSource: return .ownWireSourceOutsideDemand
         }
     }
 }
@@ -102,6 +111,7 @@ extension GraphSpecIdentityError: ErrorConditionConvertible {
         switch self {
         case .unknownTypeName(let typeName):              return .unknownTypeName(name: typeName)
         case .wireWithoutOutputPort(let wire, let typeName): return .wireWithoutOutputPort(wire: wire, type: typeName)
+        case .ownWireSource:                              return .ownWireSourceOutsideDemand
         }
     }
 }

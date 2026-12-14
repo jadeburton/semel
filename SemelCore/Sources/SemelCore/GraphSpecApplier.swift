@@ -40,6 +40,10 @@ enum GraphSpecApplierError: Error, CustomStringConvertible {
     case emtpyStringWireName
     /// A formula or a demand wiring a port its type does not declare.
     case portNotDeclared(typeName: String, portName: String)
+    /// A demand naming the source of the demander's own wire (#276) — `wireName` on its
+    /// static input `portName` — where the demander, of type `typeName`, has no such wire:
+    /// the port is not one of its static inputs, or nothing by that name is wired to it.
+    case ownWireNotWired(typeName: String, portName: String, wireName: String)
 
     var description: String {
         switch self {
@@ -61,6 +65,9 @@ enum GraphSpecApplierError: Error, CustomStringConvertible {
             return "a wire was asked for under an empty name"
         case .portNotDeclared(let typeName, let portName):
             return "\(typeName) declares no input port '\(portName)'"
+        case .ownWireNotWired(let typeName, let portName, let wireName):
+            return "\(typeName) asks for what feeds its wire '\(wireName)' on '\(portName)', "
+                 + "and has no wire '\(wireName)' on a static input '\(portName)'"
         }
     }
 }
@@ -138,14 +145,20 @@ extension GraphSpecNode {
 /// made it remembers by identity, so a node reached by many rows is looked up once. The
 /// memory is sound only while nothing it holds is rolled back, and every roll-back here is
 /// a throw that ends the application with the applier discarded.
+///
+/// A table whose demands named the sources of the demander's own wires (#276) reaches the
+/// applier resolved (`GraphSpecTable.resolvingOwnWires`): its rows above those sources are
+/// filed under the identities their nodes have, and the sources themselves — nodes that
+/// exist, wired to the demander, with no row in the table — are handed in as `found`.
 struct GraphSpecTableApplier {
     let table:    GraphSpecTable
     let database: DatabaseLayer
-    private var resolved: [String: NodeRecord] = [:]
+    private var resolved: [String: NodeRecord]
 
-    init(table: GraphSpecTable, database: DatabaseLayer) {
+    init(table: GraphSpecTable, database: DatabaseLayer, found: [String: NodeRecord] = [:]) {
         self.table    = table
         self.database = database
+        self.resolved = found
     }
 
     /// The node filed under `identity`, found or created.
