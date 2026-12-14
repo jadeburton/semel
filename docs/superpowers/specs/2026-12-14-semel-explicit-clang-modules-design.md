@@ -384,6 +384,42 @@ options clang leaves out of its own context — warnings — so two targets diff
 those share it, and test that. Sharing SDK module entries between machines whose Xcode
 sits at different paths is out of scope: FUTURE.md's "sharing between machines" item.
 
+*Measured (2026-12-14, Xcode 27.2, clang-2100.4.1.1).* One cold build of each project with
+`explicitModules=true`, counting the `ClangModuleBuilder` nodes with no file wire (the
+SDK's) against the distinct `.pcm` objects they published:
+
+| Project | SDK builders | SDK module names | Distinct SDK `.pcm` | What separates two builders of one module |
+|---|---|---|---|---|
+| `ModuleChainApp` | 62 | 31 | 62 | `-D SWIFT_PACKAGE=1` (the package's targets against the app) |
+| `swiftCPackage` | 31 | 31 | 31 | — |
+| `netNewsWireMac` | 130 | 51 | 130 | defines only: `DEBUG=1`, `SWIFT_PACKAGE=1`, `SKIP_APP_GROUP_ACCESS=1`, a vendored library's four |
+| `codeEdit` | 49 | 49 | 49 | — |
+
+No two SDK builders published the same bytes: every split milestone 1 makes is one clang
+makes too. And the warnings this milestone was to take out are not there to take: the
+scanner already leaves `-W…` out of a system module's command (libclang's system-warnings
+optimisation, on by default; not under `-Wsystem-headers`), so a builder is neither keyed
+on them nor given them. What else an importer's flags put into an SDK module's command, and
+whether it moves the bytes, built for Foundation's closure of 31 modules from one source
+scanned with and without each flag:
+
+| Flag on the importer | In the SDK modules' commands | `.pcm` that differ |
+|---|---|---|
+| `-Wall -Wextra -Wshadow -Wno-unused-parameter`, `-Werror -Wall` | no | 0 of 31 |
+| the same appended to each module's `-cc1` by hand | (forced) | 31 of 31 |
+| `-g`, `-fno-color-diagnostics` | no | 0 of 31 |
+| `-ferror-limit=5`, `-fmessage-length=80`, `-fcolor-diagnostics`, `-fdiagnostics-show-note-include-stack`, `-fmacro-backtrace-limit=0`, `-ftemplate-backtrace-limit=0`, `-fdiagnostics-parseable-fixits`, `-fno-diagnostics-show-option`, `-pedantic` | yes | 31 of 31 each |
+| `-DFEATURE_X=1`, `-Os` | yes | 31 of 31 each |
+
+A `.pcm` records its diagnostic options, so every option the scanner keeps moves its bytes,
+and stays in the builder's identity. Nothing leaves it in this milestone. Two notes for
+later: clang's `-fmodules-skip-diagnostic-options` stops it recording them — with it the
+diagnostic-presentation flags above give 0 of 31 different, `-pedantic` still 31 — but no
+project in the roster varies those between targets, so it would share nothing today; and
+the large app with ~400 modules, which motivated this milestone, is not in the roster and
+was not measured here. `ClangModuleChainTests` holds the warnings' sharing: two warning sets
+give Foundation one builder and the same bytes, and the package's own module two.
+
 **Milestone 3.** A Swift-side scan (`swiftc -scan-dependencies`, a tool run like any other)
 and builders for the Swift importer's context; `SwiftCompiler` passes `-Xcc
 -fno-implicit-modules -Xcc -fmodule-file=…`. Tests as milestone 1's, on the Swift compile.
