@@ -119,7 +119,9 @@ public struct XcodeProjectConverter: Node {
     /// device bundle's requires `arm64`, as App Store Connect asks of an archive.
     /// 39: every package include carries `workspaceRoots`, the project's packages, so a package
     /// is built with the traits Xcode resolves for the workspace whichever include reaches it.
-    public static let implementationVersion = 39
+    /// 40: a C-family compile is wired to its preprocessor's `precompiledModules`, the modules
+    /// it built with `explicitModules` (#276).
+    public static let implementationVersion = 40
 
     // MARK: Ports
 

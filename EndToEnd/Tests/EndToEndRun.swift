@@ -217,6 +217,24 @@ final class EndToEndRun {
             }
             try Self.run("semel-swift", arguments: arguments, timeout: project.buildTimeout, step: "prepare")
         }
+        if EndToEndEnvironment.buildsModulesExplicitly {
+            try Self.turnOnExplicitModules(in: base.appendingPathComponent(project.buildFolder, isDirectory: true))
+        }
+    }
+
+    /// The line that builds a project's Objective-C modules explicitly (#276), added to the
+    /// `semel.config` the build folder has once it is configured; a project with none — a
+    /// C fixture's formula reads its settings from elsewhere — is left as it is.
+    static func turnOnExplicitModules(in buildFolder: URL) throws {
+        let config = buildFolder.appendingPathComponent("semel.config")
+        guard let text = try? String(contentsOf: config, encoding: .utf8) else {
+            return
+        }
+        let line = "clang.preprocessor.explicitModules=true"
+        guard !text.contains(line) else {
+            return
+        }
+        try Data((text + (text.hasSuffix("\n") ? "" : "\n") + line + "\n").utf8).write(to: config)
     }
 
     static let machineFileName = "semel.machine.config"

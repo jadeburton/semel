@@ -2,7 +2,7 @@
 //  EndToEndEnvironment.swift
 //  SemelEndToEndTests
 //
-//  The three environment variables this target reads, and where things are. Nothing
+//  The environment variables this target reads, and where things are. Nothing
 //  else in the repository reads these.
 //
 
@@ -18,6 +18,11 @@ enum EndToEndEnvironment {
 
     /// `SEMEL_E2E_KEEP=1`: keep a run's root and print its path.
     static var keepsRoots: Bool { environment["SEMEL_E2E_KEEP"] == "1" }
+
+    /// `SEMEL_E2E_EXPLICIT_MODULES=1`: build every project with explicit clang modules, a
+    /// line the run adds to the project's `semel.config` once it is configured (#276) — the
+    /// roster with the setting on, before it is on by default.
+    static var buildsModulesExplicitly: Bool { environment["SEMEL_E2E_EXPLICIT_MODULES"] == "1" }
 
     /// `SEMEL_E2E_CACHE`: where pinned checkouts are kept between runs.
     static var cacheDirectory: URL {

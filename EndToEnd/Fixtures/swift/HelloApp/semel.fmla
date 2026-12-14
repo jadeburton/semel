@@ -27,14 +27,19 @@ func settings() = swift.settings(project: <semel.config>, machine: <semel.machin
 func objectiveC(prefix) = ConfigMerger(base: ['settings': swift.selected(settings: settings(), prefix: prefix)], override: ['literals': SettingsLiteral(modules: 'true', objectiveCARC: 'true').output]).output
 
 // The app's Objective-C: each file preprocessed over its folder, as Xcode's header map
-// finds a quoted import, and compiled.
+// finds a quoted import, and compiled, loading the modules the preprocess loaded — the
+// `.pcm` files it had built with `explicitModules`, which a project may turn on in its
+// `semel.config` (#276).
+func objectiveCPreprocessed(file) = ClangPreprocessor(
+    configuration: ['config': objectiveC(prefix: 'clang.preprocessor')],
+    input: [file: StaticFile(path: file)],
+    headerFolders: ['ObjC': Folder(path: <ObjC>).manifest]
+)
+
 func objectiveCObject(file) = ClangCompiler(
     configuration: ['config': objectiveC(prefix: 'clang.compiler')],
-    input: ["%%file%%.p": ClangPreprocessor(
-        configuration: ['config': objectiveC(prefix: 'clang.preprocessor')],
-        input: [file: StaticFile(path: file)],
-        headerFolders: ['ObjC': Folder(path: <ObjC>).manifest]
-    ).output]
+    input: ["%%file%%.p": objectiveCPreprocessed(file: file).output],
+    precompiledModules: ['modules': objectiveCPreprocessed(file: file).precompiledModules]
 ).output
 
 // The Swift, importing the package's modules and, through the bridging header, the

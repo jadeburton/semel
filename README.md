@@ -96,7 +96,8 @@ it a build step in a script or CI.
 
 The build also places what the test runner uses: `semel-confine`, the launcher a confined
 tool runs under, and `libSemelTestConditions.dylib`, which holds a test run's clock,
-randomness, file times and locale.
+randomness, file times and locale; and `semel-clang-scan`, which runs clang's dependency
+scanner for a build with explicit modules.
 
 ## How a build is described
 

@@ -72,11 +72,15 @@ struct ClangPreprocessorConfiguration {
     /// When set, `-isysroot <sdkPath>` is passed so clang can find system headers.
     /// A machine setting, written by `semel-clang` as `clang.preprocessor.sdkPath`.
     let sdkPath: String?
+    /// `sdkFingerprint`, the machine line beside `sdkPath`: carried onto the module builds
+    /// this preprocess asks for, so a changed SDK makes new ones rather than waking old ones
+    /// (#276).
+    let sdkFingerprint: String?
     /// `cStandard` and `cxxStandard`; the one the source file's language needs is required,
     /// which `ClangLanguageStandards.standard(forLanguage:namespace:)` decides once the
     /// file itself is known.
     let standards: ClangLanguageStandards
-    /// `modules`, `objectiveCARC` and `moduleName` (B-77).
+    /// `modules`, `explicitModules`, `objectiveCARC` and `moduleName` (B-77, #276).
     let features: ClangLanguageFeatures
     let target: String  // e.g. "arm64-apple-macos14.0"
     /// `headerMapProduct`: the product a target's headers on `quoteHeaderTrees` are also
@@ -105,6 +109,7 @@ struct ClangPreprocessorConfiguration {
         arguments = clangArguments(properties)
         environment = [:]
         sdkPath   = properties["sdkPath"]
+        sdkFingerprint = properties[sdkFingerprintMachineSettingKey]
         standards = .init(properties: properties)
         features  = try .init(properties: properties, namespace: Self.settingNamespace, readsModuleName: true)
     }
@@ -134,7 +139,11 @@ public struct ClangPreprocessor: Node {
     /// reads as text are written back around their text (`ClangAuditedRegions`, B-77 item 4).
     /// 12: an import of the target's own module is taken out of its text with the module's
     /// begin and end, and a headers-only folder places only its headers (B-77 item 4).
-    public static let implementationVersion = 12
+    /// 13: with `explicitModules`, an Objective-C source is scanned, the modules it imports
+    /// are built by nodes of their own and handed to `clang -E` as `.pcm` files, and the
+    /// closure of them is published on `precompiledModules`, which holds the empty file
+    /// otherwise (#276).
+    public static let implementationVersion = 13
 
     /// `preprocessed` with the `#pragma clang module begin`/`end` lines around the target's
     /// own module taken out, and everything between them kept.
@@ -245,9 +254,24 @@ public struct ClangPreprocessor: Node {
     static let frameworksFolder = "frameworks"
     /// The module trees of the package products the target links (`ClangModuleTrees`).
     static let moduleTrees = "moduleTrees"
+    /// With `explicitModules`, the scan of the source (`ClangModuleScanner`), one wire,
+    /// asked for once every header is in (#276).
+    static let moduleScan = "moduleScan"
+    /// The one wire on `moduleScan`.
+    static let moduleScanWire = "scan"
+    /// As an input, with `explicitModules`: the closure of each module the source imports,
+    /// by the module's name, from the `ClangModuleBuilder` its scan describes. As an output,
+    /// the closures merged, which the compiler loads the same modules from; the empty file
+    /// when the source's modules are implicit, or it has none (#276).
+    static let precompiledModules = "precompiledModules"
     static let output = "output"
     static let errorLog = "errorLog"
     static let infoLog = "infoLog"
+
+    /// The static ports whose wires a module scan reads as this node does, each by the
+    /// source of the same wire here (`ProcessInput.source(ofWire:onPort:)`).
+    static let portsAScanReads = [configuration, sourceFileInput, headerFolders, prefixHeader, quoteHeaderTrees,
+                                  headerTrees, frameworkTrees, moduleTrees]
 
     /// A header nobody pushed is tolerated on `headerInputFiles` (see `absentHeaderPaths`),
     /// so a report does not name it: whether it is needed is clang's to say, and it says so
@@ -267,8 +291,10 @@ public struct ClangPreprocessor: Node {
             .optional(frameworkTrees, .many),
             .optional(moduleTrees, .many),
             .dynamic(headerFolderTrees),
+            .dynamic(moduleScan),
+            .dynamic(precompiledModules),
         ],
-        outputPorts: [output, errorLog, infoLog],
+        outputPorts: [output, precompiledModules, errorLog, infoLog],
         inputPortsToleratingAbsentValue: [headerInputFiles]
     )
 
@@ -304,7 +330,22 @@ public struct ClangPreprocessor: Node {
         /// What the prefix header and the header and framework trees place in the sandbox.
         let placed: PlacedHeaders
 
+        /// The input as it came: a module scan reads this node's static wires by their
+        /// sources, which only the input can name (`ProcessInput.source(ofWire:onPort:)`).
+        let processInput: ProcessInput
+
+        /// What has arrived on `moduleScan`, nil when nothing is wired there yet.
+        var moduleScanValue: NodeValue? {
+            processInput.inputValues[ClangPreprocessor.moduleScan]?[ClangPreprocessor.moduleScanWire]
+        }
+
+        /// What has arrived on `precompiledModules`, by module name.
+        var precompiledModuleValues: [String: NodeValue] {
+            processInput.inputValues[ClangPreprocessor.precompiledModules] ?? [:]
+        }
+
         init(input: ProcessInput) throws {
+            processInput = input
             headerFolderManifests = FolderTreeWalk.manifests(in: input, port: ClangPreprocessor.headerFolders)
                 .map { ($0.key, $0.manifest) }
             headerFolderTrees = FolderTreeWalk.trees(in: input, port: ClangPreprocessor.headerFolderTrees)
@@ -442,19 +483,54 @@ public struct ClangPreprocessor: Node {
         let output: NodeValue
         let errorLog: NodeValue
         let infoLog: NodeValue
+        /// The merged closures of the modules the source imports, or the empty file when
+        /// its modules are implicit; on a run that stops short, what stopped it.
+        let precompiledModules: NodeValue
 
         let headerInputFilesWireSpecs: [String: GraphSpecNode]
         let includeFileListWireSpecs: [String: GraphSpecNode]
-        var headerFolderTreeWireSpecs: [String: GraphSpecNode] = [:]
+        let headerFolderTreeWireSpecs: [String: GraphSpecNode]
+        let moduleScanWireSpecs: [String: GraphSpecNode]
+        let precompiledModuleWireSpecs: [String: GraphSpecNode]
+
+        /// Every output port carrying `state`: a run that waits or fails says so on each.
+        init(state: NodeValue, demands: Demands) {
+            self.init(output: state, errorLog: state, infoLog: state, precompiledModules: state, demands: demands)
+        }
+
+        init(output: NodeValue, errorLog: NodeValue, infoLog: NodeValue, precompiledModules: NodeValue, demands: Demands) {
+            self.output                     = output
+            self.errorLog                   = errorLog
+            self.infoLog                    = infoLog
+            self.precompiledModules         = precompiledModules
+            headerInputFilesWireSpecs       = demands.headerInputFiles
+            includeFileListWireSpecs        = demands.includeFileLists
+            headerFolderTreeWireSpecs       = demands.headerFolderTrees
+            moduleScanWireSpecs             = demands.moduleScan
+            precompiledModuleWireSpecs      = demands.precompiledModules
+        }
 
         func asProcessOutput() -> ProcessOutput {
             return .init(outputValues: [ClangPreprocessor.output: output,
-                                 ClangPreprocessor.errorLog: errorLog,
-                                 ClangPreprocessor.infoLog: infoLog],
-                  inputWireSpecs: [ClangPreprocessor.headerInputFiles: headerInputFilesWireSpecs,
+                                        ClangPreprocessor.precompiledModules: precompiledModules,
+                                        ClangPreprocessor.errorLog: errorLog,
+                                        ClangPreprocessor.infoLog: infoLog],
+                         inputWireSpecs: [ClangPreprocessor.headerInputFiles: headerInputFilesWireSpecs,
                                           ClangPreprocessor.includeFileLists: includeFileListWireSpecs,
-                                          ClangPreprocessor.headerFolderTrees: headerFolderTreeWireSpecs])
+                                          ClangPreprocessor.headerFolderTrees: headerFolderTreeWireSpecs,
+                                          ClangPreprocessor.moduleScan: moduleScanWireSpecs,
+                                          ClangPreprocessor.precompiledModules: precompiledModuleWireSpecs])
         }
+    }
+
+    /// What a run asks for on each dynamic port: every run names all five, so a demand a
+    /// run no longer makes — a scan, once the setting is off — is let go.
+    struct Demands {
+        var headerInputFiles: [String: GraphSpecNode] = [:]
+        var includeFileLists: [String: GraphSpecNode] = [:]
+        var headerFolderTrees: [String: GraphSpecNode] = [:]
+        var moduleScan: [String: GraphSpecNode] = [:]
+        var precompiledModules: [String: GraphSpecNode] = [:]
     }
 
     /// A preprocess's failure belongs to the source it reads, by the wire's key.
@@ -516,46 +592,59 @@ public struct ClangPreprocessor: Node {
         return cxxSuffixes.contains(where: { lower.hasSuffix($0) }) ? "c++" : "c"
     }
 
-    private func runPreprocessor(inputs: ClangPreprocessorInputs,
-                                 headerInputFilesWireSpecs: [String: GraphSpecNode],
-                                 includeFileListWireSpecs: [String: GraphSpecNode],
-                                 headerFolderTreeWireSpecs: [String: GraphSpecNode] = [:]) throws -> ClangPreprocessorOutputs {
+    /// A preprocess's command and what its sandbox holds, built once for the preprocessor and
+    /// for the scan of its source, which has to read what the preprocessor reads.
+    struct Command {
+        let language: String
+        let outputFilename: String
+        let arguments: [String]
+        /// The arguments built from settings, so a clang diagnostic about one of them can
+        /// name the key behind it (B-98).
+        let settings: [SettingArgument]
+        let inputFiles: [FileNameAndContent]
+    }
 
-        let outputFilename = inputs.inputSourceFile.filePath + ".p"
+    /// The command that preprocesses `sourceFile` with the headers given, its modules found
+    /// as `loading` says.
+    static func command(configuration: ClangPreprocessorConfiguration,
+                        sourceFile: FileNameAndContent,
+                        headerFiles: [FileNameAndContent],
+                        headerFolderPaths: [String],
+                        placed: PlacedHeaders,
+                        loading: ClangLanguageFeatures.ModuleLoading) throws -> Command {
+        let outputFilename = sourceFile.filePath + ".p"
 
         var arguments = [String]()
-        // The arguments built from settings, collected as they are appended so a clang
-        // diagnostic about one of them can name the key behind it (B-98).
         var settings = [SettingArgument]()
         let namespace = ClangPreprocessorConfiguration.settingNamespace
 
         // Preprocess only.
-        let language = Self.language(for: inputs.inputSourceFile.filePath)
+        let language = Self.language(for: sourceFile.filePath)
         arguments.append("-E")
         arguments.append("-x"); arguments.append(language)
         // The level the source is compiled at defines `__OPTIMIZE__` and `__OPTIMIZE_SIZE__`,
         // which code branches on, so the preprocessing is told it too.
-        if let level = inputs.configuration.optimisationLevel {
+        if let level = configuration.optimisationLevel {
             arguments.append("-O\(level)")
         }
-        arguments.append(contentsOf: inputs.placed.searchArguments)
+        arguments.append(contentsOf: placed.searchArguments)
         arguments.append("-I"); arguments.append(".")
         // Each header folder is a search path: files are placed in the sandbox at their
         // input-file-system path, so the folder's path is its sandbox-relative directory.
-        for (_, manifest) in inputs.headerFolderManifests {
-            arguments.append("-I"); arguments.append(manifest.baseFolderPath)
+        for folderPath in headerFolderPaths {
+            arguments.append("-I"); arguments.append(folderPath)
         }
-        if let prefixHeader = inputs.placed.prefixHeader {
+        if let prefixHeader = placed.prefixHeader {
             arguments.append("-include"); arguments.append(prefixHeader)
         }
 
-        if let standard = try inputs.configuration.standards.standard(
+        if let standard = try configuration.standards.standard(
             forLanguage: language,
             namespace: ClangPreprocessorConfiguration.settingNamespace) {
             arguments.append("-std=\(standard)")
         }
 
-        if let sdkPath = inputs.configuration.sdkPath {
+        if let sdkPath = configuration.sdkPath {
             // -isysroot locates the SDK without stripping the compiler's own include
             // paths (-nostdinc would do that, breaking C++ standard-library headers
             // which live in the toolchain, not the SDK).
@@ -563,32 +652,118 @@ public struct ClangPreprocessor: Node {
             settings.append(.clangSysroot(key: "\(namespace).sdkPath", value: sdkPath))
         }
 
-        arguments.append("-target"); arguments.append(inputs.configuration.target)
-        settings.append(.clangTarget(key: "\(namespace).target", value: inputs.configuration.target))
-        arguments.append(contentsOf: inputs.configuration.features.arguments(forLanguage: language))
-        arguments.append(inputs.inputSourceFile.filePath)
+        arguments.append("-target"); arguments.append(configuration.target)
+        settings.append(.clangTarget(key: "\(namespace).target", value: configuration.target))
+        arguments.append(contentsOf: configuration.features.arguments(forLanguage: language, loading: loading))
+        arguments.append(sourceFile.filePath)
         arguments.append("-o"); arguments.append(outputFilename)
         // Before `arguments`, so a project's own flags can still undefine or redefine one.
-        arguments.append(contentsOf: inputs.configuration.defines.map { "-D\($0)" })
-        arguments.append(contentsOf: inputs.configuration.arguments)
+        arguments.append(contentsOf: configuration.defines.map { "-D\($0)" })
+        arguments.append(contentsOf: configuration.arguments)
+
+        var inputFiles: [FileNameAndContent] = [.init(filePath: sourceFile.filePath, hash: sourceFile.hash)]
+
+        inputFiles.append(contentsOf: headerFiles)
+        // A header a tree places at a path a header folder already fills is that file.
+        let placedPaths = Set(inputFiles.map(\.filePath))
+        inputFiles.append(contentsOf: placed.files.filter { !placedPaths.contains($0.filePath) })
+
+        return Command(language: language, outputFilename: outputFilename, arguments: arguments, settings: settings,
+                       inputFiles: inputFiles)
+    }
+
+    /// The run once every header is in. With `explicitModules` and a source that loads
+    /// modules, it takes up to three passes (#276): the scan of the source is asked for;
+    /// with the scan in, a build of each module the source imports, whose own dependencies'
+    /// builds are inside its spec; with every build in, `clang -E` loads the `.pcm` files
+    /// they made, and the closure of them is published for the compiler. Each pass before
+    /// the last publishes what it waits for, as the header walk does.
+    private func runPreprocessor(inputs: ClangPreprocessorInputs, demands: Demands) throws -> ClangPreprocessorOutputs {
+        let language = Self.language(for: inputs.inputSourceFile.filePath)
+        guard inputs.configuration.features.buildsModulesExplicitly(forLanguage: language) else {
+            return try preprocess(inputs: inputs, loading: .implicit, precompiled: nil, demands: demands)
+        }
+        var demands = demands
+        let source = inputs.inputSourceFile.filePath
+        demands.moduleScan = [Self.moduleScanWire: ClangModuleScanner.spec(demandedBy: inputs.processInput,
+                                                                           headerFiles: demands.headerInputFiles)]
+        guard let scanHash = try Self.arrived(inputs.moduleScanValue) else {
+            let waiting = try ErrorDocument.engine(.inputsWithoutValue(kind: .moduleScan, paths: [source]),
+                                                   subject: .source(path: source)).published()
+            return .init(state: waiting, demands: demands)
+        }
+        let scan: ClangModuleScan = try TypeRegistry.decodeAndCast(encodedJSON: try scanHash.resolveAsString())
+
+        var builders = try ClangModuleBuilderSpecs(scan: scan, inputs: inputs)
+        var closureSpecs: [String: GraphSpecNode] = [:]
+        for name in scan.imports {
+            closureSpecs[name] = try builders.spec(of: name).port(ClangModuleBuilder.closure)
+        }
+        demands.precompiledModules = closureSpecs
+
+        var merge = TreeMerge()
+        var awaited: [String] = []
+        for name in scan.imports {
+            guard let closureHash = try Self.arrived(inputs.precompiledModuleValues[name]) else {
+                awaited.append(name)
+                continue
+            }
+            let closure: TreeManifest = try TypeRegistry.decodeAndCast(encodedJSON: try closureHash.resolveAsString())
+            if let collision = merge.add(closure.entries, from: name) {
+                throw collision
+            }
+        }
+        guard awaited.isEmpty else {
+            let waiting = try ErrorDocument.engine(.inputsWithoutValue(kind: .precompiledModules, paths: awaited),
+                                                   subject: .source(path: source)).published()
+            return .init(state: waiting, demands: demands)
+        }
+        let moduleFiles = Dictionary(uniqueKeysWithValues: scan.imports.map { ($0, ClangModuleScan.modulePath(of: $0)) })
+        // Every module's map, so that a module the text loads resolves what its map says
+        // relative to the map's folder: a `.pcm` is built with `-fmodule-file-home-is-cwd`,
+        // and without its map a relative `umbrella "."` — the SDK's `libDER` has one — names
+        // this sandbox, and claims each header the source reads as text.
+        let moduleMaps = Set(scan.modules.map(\.moduleMap).filter { !$0.isEmpty }).sorted()
+        return try preprocess(inputs: inputs, loading: .explicit(moduleFiles: moduleFiles, moduleMaps: moduleMaps),
+                              precompiled: merge.manifest, demands: demands)
+    }
+
+    /// The hash a wire carries once it has arrived; nil for a wire not there or not yet
+    /// produced, and what stopped it, thrown, for one that failed.
+    static func arrived(_ value: NodeValue?) throws -> DataObjectHash? {
+        switch value {
+        case nil, .noValue(.pending)?, .noValue(.initializing)?, .noValue(.inputNotProduced)?:
+            return nil
+        case .value(let hash)?:
+            return hash
+        case .noValue?:
+            return try value?.expectValue()
+        }
+    }
+
+    /// `clang -E`, with the `.pcm` files of `precompiled` placed when the modules are
+    /// explicit, and the text made what the compiler is to read.
+    private func preprocess(inputs: ClangPreprocessorInputs, loading: ClangLanguageFeatures.ModuleLoading,
+                            precompiled: TreeManifest?, demands: Demands) throws -> ClangPreprocessorOutputs {
+        let command = try Self.command(configuration: inputs.configuration,
+                                       sourceFile: inputs.inputSourceFile,
+                                       headerFiles: inputs.headerFiles,
+                                       headerFolderPaths: inputs.headerFolderManifests.map(\.1.baseFolderPath),
+                                       placed: inputs.placed,
+                                       loading: loading)
+        let language = command.language
+        let inputFiles = command.inputFiles + (precompiled?.entries.map(\.asInputFile) ?? [])
 
         let tool = try ToolRunnerRegistry.instance.tool(descriptor: inputs.configuration.toolDescriptor,
                                                         namespace:  ClangPreprocessorConfiguration.settingNamespace)
 
-        var inputFiles: [FileNameAndContent] = [.init(filePath: inputs.inputSourceFile.filePath, hash: inputs.inputSourceFile.hash)]
-
-        inputFiles.append(contentsOf: inputs.headerFiles)
-        // A header a tree places at a path a header folder already fills is that file.
-        let placedPaths = Set(inputFiles.map(\.filePath))
-        inputFiles.append(contentsOf: inputs.placed.files.filter { !placedPaths.contains($0.filePath) })
-
-        let result = try tool.execute(arguments: arguments,
+        let result = try tool.execute(arguments: command.arguments,
                                       environment: inputs.configuration.environment,
                                       inputFiles: inputFiles,
-                                      expectedOutputFileNames: [outputFilename])
+                                      expectedOutputFileNames: [command.outputFilename])
 
         var output = try result.asOutputNodeValue(tool: "clang", subject: .source(path: inputs.inputSourceFile.filePath),
-                                                  settings: settings)
+                                                  settings: command.settings)
         if let moduleName = inputs.configuration.features.moduleName,
            inputs.configuration.features.loadsModules(forLanguage: language),
            case .value(let preprocessed) = output {
@@ -604,12 +779,22 @@ public struct ClangPreprocessor: Node {
             }
         }
 
+        // The compiler is told by this port's value whether the text's modules are explicit:
+        // the closure when they are, the empty file when not.
+        let precompiledModules: NodeValue
+        switch (output, precompiled) {
+        case (.value, let precompiled?):
+            precompiledModules = .value(try precompiled.toJSON().intern())
+        case (.value, nil):
+            precompiledModules = .value(try [UInt8]().intern())
+        case (.noValue, _):
+            precompiledModules = output
+        }
         return .init(output: output,
                      errorLog: .value(try result.errorOutput.intern()),
                      infoLog: .value(try result.infoOutput.intern()),
-                     headerInputFilesWireSpecs: headerInputFilesWireSpecs,
-                     includeFileListWireSpecs: includeFileListWireSpecs,
-                     headerFolderTreeWireSpecs: headerFolderTreeWireSpecs)
+                     precompiledModules: precompiledModules,
+                     demands: demands)
     }
 
     /// What a header the preprocessed text names says about its audited regions: an input
@@ -672,23 +857,16 @@ public struct ClangPreprocessor: Node {
                 return Self.headerExtensions.contains((path as NSString).pathExtension.lowercased())
             }
 
+            let demands = Demands(headerInputFiles: folderFileSpecs, headerFolderTrees: treeSpecs)
             let treesArrived = treeSpecs.keys.allSatisfy { inputs.headerFolderTrees[$0] != nil }
             guard treesArrived, inputs.wiredHeaderPaths == Set(folderFileSpecs.keys) else {
                 let awaited = treeSpecs.keys.sorted().filter { inputs.headerFolderTrees[$0] == nil }
                     + Set(folderFileSpecs.keys).subtracting(inputs.wiredHeaderPaths)
                 let error = try ErrorDocument.engine(.inputsWithoutValue(kind: .headerFolders, paths: Array(Set(awaited)).sorted()),
                                                      subject: .source(path: inputs.inputSourceFile.filePath)).published()
-                return .init(output: error,
-                             errorLog: error,
-                             infoLog: error,
-                             headerInputFilesWireSpecs: folderFileSpecs,
-                             includeFileListWireSpecs: [:],
-                             headerFolderTreeWireSpecs: treeSpecs)
+                return .init(state: error, demands: demands)
             }
-            return try runPreprocessor(inputs: inputs,
-                                       headerInputFilesWireSpecs: folderFileSpecs,
-                                       includeFileListWireSpecs: [:],
-                                       headerFolderTreeWireSpecs: treeSpecs)
+            return try runPreprocessor(inputs: inputs, demands: demands)
         }
 
         var headerInputFilesWireSpecs = [String: GraphSpecNode]()
@@ -712,14 +890,11 @@ public struct ClangPreprocessor: Node {
 
         // There must be one ClangIncludeFinder attached to the .c file.
 
+        let demands = Demands(headerInputFiles: headerInputFilesWireSpecs, includeFileLists: includeFileListWireSpecs)
         if inputs.includePathLists[inputs.inputSourceFile.filePath] == nil {
             let error = try ErrorDocument.engine(.inputsWithoutValue(kind: .includeFiles, paths: [inputs.inputSourceFile.filePath]),
                                                  subject: .source(path: inputs.inputSourceFile.filePath)).published()
-            return .init(output: error,
-                         errorLog: error,
-                         infoLog: error,
-                         headerInputFilesWireSpecs: headerInputFilesWireSpecs,
-                         includeFileListWireSpecs: includeFileListWireSpecs)
+            return .init(state: error, demands: demands)
         }
 
         // do we have input wires for each of the Headers mentioned in the aggregated Include list?
@@ -730,15 +905,9 @@ public struct ClangPreprocessor: Node {
         guard inputs.wiredHeaderCount == aggregatedIncludePathList.count else {
             let error = try ErrorDocument.engine(.inputsWithoutValue(kind: .includeFiles, paths: aggregatedIncludePathList.sorted()),
                                                  subject: .source(path: inputs.inputSourceFile.filePath)).published()
-            return .init(output: error,
-                         errorLog: error,
-                         infoLog: error,
-                         headerInputFilesWireSpecs: headerInputFilesWireSpecs,
-                         includeFileListWireSpecs: includeFileListWireSpecs)
+            return .init(state: error, demands: demands)
         }
 
-        return try runPreprocessor(inputs: inputs,
-                                   headerInputFilesWireSpecs: headerInputFilesWireSpecs,
-                                   includeFileListWireSpecs: includeFileListWireSpecs)
+        return try runPreprocessor(inputs: inputs, demands: demands)
     }
 }

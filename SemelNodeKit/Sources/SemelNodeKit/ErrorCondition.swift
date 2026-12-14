@@ -432,6 +432,11 @@ public enum AwaitedInput: String, Codable, Hashable, Sendable {
     /// The `Package@swift-<version>.swift` files beside a package's `Package.swift`, which
     /// its reader lays beside it (B-80).
     case versionSpecificManifests
+    /// The scan of a source's clang modules, which the preprocessor asks for once its
+    /// headers are in (#276).
+    case moduleScan
+    /// The precompiled modules a source imports, built from its scan (#276).
+    case precompiledModules
 }
 
 /// Where a vendored package comes from.

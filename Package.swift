@@ -152,6 +152,8 @@ let package = Package(
                 // Not linked: an executable product is built beside `semelserv`, where a
                 // confined tool's runner finds it (`ShippedBinary`).
                 .product(name: "semel-confine", package: "SemelNodeKit"),
+                // The same for the module scanner a clang preprocess runs (#276).
+                .product(name: "semel-clang-scan", package: "SemelClang"),
             ],
             path: "semel-server",
             sources: ["main.swift"]
