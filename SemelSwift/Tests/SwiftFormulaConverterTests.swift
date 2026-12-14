@@ -586,6 +586,27 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
         XCTAssertTrue(result.contains("excludedPaths: 'Fixtures,notes.md'"), "got:\n\(result)")
     }
 
+    /// SwiftPM compiles nothing a target's `resources:` declare: a copied folder of `.swift`
+    /// files (vendored sources a tool compiles later) is data. Compiled as sources, a file
+    /// there writing `internal import Foundation` broke every other file's plain import.
+    func test_excludesWhatTheResourcesDeclareFromTheCompile() throws {
+        let result = try formula(json: """
+            {
+              "name": "lib",
+              "dependencies": [],
+              "products": [{"name": "lib", "targets": ["Helper"], "type": {"library": ["automatic"]}}],
+              "targets": [
+                {"name": "Helper", "type": "regular", "path": "Sources/Helper",
+                 "exclude": ["notes.md"], "dependencies": [],
+                 "resources": [{"path": "Vendored", "rule": {"copy": {}}},
+                               {"path": "Data/table.json", "rule": {"process": {}}}]}
+              ]
+            }
+            """)
+
+        XCTAssertTrue(result.contains("excludedPaths: 'notes.md,Vendored,Data/table.json'"), "got:\n\(result)")
+    }
+
     /// A target with neither list must add neither key to the compiler's configuration,
     /// or every cached node in every existing project is invalidated for nothing.
     func test_omitsBothListsWhenTheTargetDeclaresNeither() throws {

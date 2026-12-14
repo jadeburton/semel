@@ -205,7 +205,9 @@ struct SwiftFormulaConverter: Node {
     /// a compilation condition of its Swift targets (SE-0450).
     /// 43: an Objective-C target's compiles are wired to their preprocessor's
     /// `precompiledModules`, the modules it built with `explicitModules` (#276).
-    public static let implementationVersion = 43
+    /// 44: the paths a target's `resources:` declare are among its compiles' exclusions,
+    /// so a copied folder of `.swift` files is not compiled into the target.
+    public static let implementationVersion = 44
 
     /// The config namespaces a formula this converter emits selects from. `prepare`
     /// writes a block for each of these and no other, because a block nothing reads is
@@ -1770,8 +1772,16 @@ struct SwiftFormulaConverter: Node {
 
         /// What reading the target as a C target needs of the manifest.
         var clangRules: PackageClangTarget.Rules {
-            .init(sources: sources, exclude: exclude, publicHeadersPath: publicHeadersPath,
+            .init(sources: sources, exclude: sourceExclusions, publicHeadersPath: publicHeadersPath,
                   headerSearchPaths: cHeaderSearchPaths)
+        }
+
+        /// What the target's compiles leave out: its `exclude:` and, as SwiftPM does, every
+        /// path its `resources:` declare. A declared resource is never a source whatever its
+        /// type, so a copied folder of `.swift` files is data the target ships, not code it
+        /// compiles.
+        var sourceExclusions: [String] {
+            exclude + declaredResources.map(\.path).filter { !exclude.contains($0) }
         }
 
         var isClangTarget: Bool { clangInfo != nil }
@@ -3875,8 +3885,8 @@ struct SwiftFormulaConverter: Node {
         if !target.sources.isEmpty {
             derived["sourcePaths"] = target.sources.joined(separator: ",")
         }
-        if !(target.exclude + generatedSwift.excluded).isEmpty {
-            derived["excludedPaths"] = (target.exclude + generatedSwift.excluded).joined(separator: ",")
+        if !(target.sourceExclusions + generatedSwift.excluded).isEmpty {
+            derived["excludedPaths"] = (target.sourceExclusions + generatedSwift.excluded).joined(separator: ",")
         }
         if try isReleaseBuild {
             derived.merge(Self.releaseCodeGeneration) { _, release in release }
