@@ -153,6 +153,12 @@ public enum ErrorCondition: Codable, Hashable, Sendable, Error, ErrorConditionCo
     case specTableMissingRow(identity: String)
     /// A spec table with a node among its own sources.
     case specTableCycle(identity: String)
+    /// A demand naming the source of the demander's own wire (#276) where the demander has
+    /// no such wire: its type, the static port and the wire the demand names.
+    case ownWireNotWired(type: String, port: String, wire: String)
+    /// A tree naming the source of a demander's own wire used outside a demand — applied
+    /// on its own, hashed, or encoded — where there is no demander to say what that is.
+    case ownWireSourceOutsideDemand
     /// A spec text that cannot be read back: what was met, and where.
     case specUnreadable(found: String?, context: String)
     /// A wire name an input port already holds, for a different source.

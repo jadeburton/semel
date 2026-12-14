@@ -354,6 +354,16 @@ final class ErrorRenderingTests: XCTestCase {
                        ["a spec table has the node 01234567… among its own sources"])
     }
 
+    func test_ownWireNotWired() {
+        XCTAssertEqual(block(.ownWireNotWired(type: "SampleTool", port: "input", wire: "a.txt")),
+                       ["SampleTool asks for what feeds its wire 'a.txt' on 'input', and has no wire 'a.txt' on a static input 'input'"])
+    }
+
+    func test_ownWireSourceOutsideDemand() {
+        XCTAssertEqual(block(.ownWireSourceOutsideDemand),
+                       ["the source of a demander's own wire is named outside a demand, where no demander's wires say what it is"])
+    }
+
     func test_specUnreadable() {
         XCTAssertEqual(block(.specUnreadable(found: nil, context: "in a port")), ["a graph spec ends early — in a port"])
         XCTAssertEqual(block(.specUnreadable(found: "", context: "")).first,
@@ -1054,7 +1064,8 @@ final class ErrorRenderingTests: XCTestCase {
                  .outputPortMissing, .nodePropertyMissing, .propertyMissing, .propertiesExclusive, .propertyNotOfForm,
                  .inputNotOfForm, .inputHasNoContent, .sourceCannotProcess, .processNotSupported, .cannotHaveProperties,
                  .cannotDeleteNodeWithOutputs, .nodeNotFound, .nameCollision, .graphSpecBadIntegrity, .wireWithoutOutputPort,
-                 .identityMismatch, .emptyWireName, .specTableMissingRow, .specTableCycle, .specUnreadable, .duplicateWireName,
+                 .identityMismatch, .emptyWireName, .specTableMissingRow, .specTableCycle, .ownWireNotWired,
+                 .ownWireSourceOutsideDemand, .specUnreadable, .duplicateWireName,
                  .wireNotDisconnected, .circularWiring, .staticPortWiredAfterCreation, .demandsDoNotConverge,
                  .sourceWithoutIdentity, .nodeNotPersisted,
                  .nodeHasNoName, .noSuchFolder, .unexpectedNodeKind, .folderNotDeletable, .unexpectedValueType,

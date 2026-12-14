@@ -179,6 +179,12 @@ struct ConditionLines {
             return Drawn(headline: "a spec table names the node \(NodeIdentity.shown(identity))… and holds no row for it")
         case .specTableCycle(let identity):
             return Drawn(headline: "a spec table has the node \(NodeIdentity.shown(identity))… among its own sources")
+        case .ownWireNotWired(let type, let port, let wire):
+            return Drawn(headline: "\(type) asks for what feeds its wire '\(wire)' on '\(port)', "
+                                 + "and has no wire '\(wire)' on a static input '\(port)'")
+        case .ownWireSourceOutsideDemand:
+            return Drawn(headline: "the source of a demander's own wire is named outside a demand, "
+                                 + "where no demander's wires say what it is")
         case .specUnreadable(let found, let context):
             guard let found else {
                 return Drawn(headline: "a graph spec ends early — \(context)")
