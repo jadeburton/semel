@@ -136,6 +136,31 @@ One engine addition, in SemelNodeKit and SemelCore:
   source nodes. `GraphSpecTable` gains the leaf as a row kind of its own; a leaf naming a
   port or wire the demander does not have is an error naming both.
 
+**The invariant (the owner's first requirement).** A node's output is never influenced by
+the graph's structure except through its inputs, and everything it reads is in its cache
+key. The leaf lets a node *name* a structural position; it must never let the node *see*
+one. So:
+
+- The leaf is opaque to the demander: it can be placed in a demanded spec and nothing
+  else. No identity, node id, kind, name, path or property of the source is readable from
+  it, and it has no textual form a node could parse or compare.
+- What a demand returns reaches the demander only as wire values on its dynamic port,
+  which are in its key like every other input wire. Nothing about how the leaf was
+  resolved — which node, how many demanders share it — is visible to any node.
+- A demanded node's properties are made only from the demander's keyed inputs (for
+  milestone 1: the scan's fields), never from anything the applier learned while
+  resolving.
+
+Tests that hold milestone 0 to it:
+
+- Two graphs whose demanders see equal input values, where the wires come from sources of
+  different kinds and shapes, give byte-identical outputs and the same cache keys; the
+  second build is a cache hit.
+- A cached entry replayed in a graph with other source nodes resolves its leaves to that
+  graph's sources, and gives what a cold run there gives.
+- The leaf type exposes no accessor beyond being placed in a spec (checked by its public
+  API surface, as `SpecTextScanTests` checks for text between components).
+
 Nothing else changes, and no node uses it until milestone 1.
 
 ### `ClangModuleScan`, a typed value
