@@ -249,9 +249,17 @@ struct ClangModuleBuilderSpecs {
         properties[ClangModuleBuilder.moduleProperty]    = module.name
         properties[ClangModuleBuilder.argumentsProperty] = try module.arguments.toJSON()
 
+        // The module's own files and those of each module it imports: a header naming a
+        // dependency by its path — `#import <FirebaseCore/FIRApp.h>` — is looked up on the
+        // search paths before clang knows it for the module whose `.pcm` it loads, so the
+        // file has to be there, though the scan records it as the dependency's alone.
+        var paths = Set(module.inputFiles)
+        for dependency in module.dependencies {
+            paths.formUnion(modulesByName[dependency]?.inputFiles ?? [])
+        }
         var files: [String: GraphSpecNode] = [:]
         var treePaths: [String: (port: String, wire: String, under: String, paths: [String])] = [:]
-        for path in module.inputFiles {
+        for path in paths.sorted() {
             switch sources.source(of: path) {
             case nil:
                 throw ClangModuleError.moduleReadsAFileWithoutASource(module: name, path: path)

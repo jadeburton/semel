@@ -298,8 +298,9 @@ final class ClangExplicitModulesTests: SemelClangTestCase {
         XCTAssertEqual(files.inputs.first?.wires.first?.node, input.source(ofWire: "Chain", onPort: ClangPreprocessor.moduleTrees))
         let filesProperties = Dictionary(uniqueKeysWithValues: files.properties.map { ($0.key, $0.value) })
         XCTAssertEqual(filesProperties["under"], "modules")
+        // A's files and B's, which A's headers may name by path; Foundation's are the SDK's.
         XCTAssertEqual(try [String].fromJSON(try XCTUnwrap(filesProperties["paths"])),
-                       ["modules/A/A.h", "modules/A/module.modulemap", "modules/B/module.modulemap"])
+                       ["modules/A/A.h", "modules/A/module.modulemap", "modules/B/B.h", "modules/B/module.modulemap"])
 
         // An SDK module reads nothing of the importer's: no wire but its dependencies'.
         XCTAssertEqual(try XCTUnwrap(builders["Foundation"]).inputs, [])

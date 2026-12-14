@@ -52,7 +52,7 @@ final class ClangModuleChainTests: SemelClangTestCase {
             "C/module.modulemap": "module C { header \"C.h\" export * }\n",
             "C/C.h": "#import <Foundation/Foundation.h>\nstatic inline int c_value(void) { return 3; }\n",
             "B/module.modulemap": "module B { header \"B.h\" export * }\n",
-            "B/B.h": "@import C;\nstatic inline int b_value(void) { return c_value() + 2; }\n",
+            "B/B.h": "#import <C.h>\n#import <Foundation/Foundation.h>\n// C by its header, which a build of B finds on its search paths.\n\nstatic inline int b_value(void) { return c_value() + 2; }\n",
             "A/module.modulemap": "module A { header \"A.h\" export * }\n",
             // `a_old` is deprecated, so a compile calling it warns with a note pointing into
             // this header — whose text the compile must then have.
