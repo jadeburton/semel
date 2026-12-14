@@ -462,6 +462,14 @@ beside the `.pcm` files, and a compile whose scan names a Swift module with an i
 no compiled module stays implicit, its log saying which (`ISSUE:` B-160). The scan and the
 explicit compile pass `-disable-bridging-pch`, and each module's command names the SDK map
 of every module below it.
+
+What the scan accepts of the machine is in the keys of what it reaches. The SDK is the SDK's
+fingerprint; of the platform's `Developer` folder, only the plugins and testing modules
+swiftc's own fingerprint walks (`SwiftCompilerPlugins`), which the scanner's key and every
+builder's carry through the swiftc they name — any other file there fails the scan, naming
+it; and the toolchain's `prebuilt-modules/<sdk>`, which decides what an explicit compile
+loads and which modules a scan finds compiled, is fingerprinted by the SDK's walk and memo
+(`machineFolderFingerprint`) into the scanner's key and an explicit compile's.
 `swift.compiler.explicitModules` is its setting, as `clang.preprocessor.explicitModules` is
 the Objective-C's. Kinds 66–69: `SwiftModuleScanner`, `SwiftClangModuleBuilder`,
 `SwiftModuleFiles`, `SwiftModuleScan` — the Swift package's own, since a toolchain package
