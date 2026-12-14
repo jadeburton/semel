@@ -29,7 +29,7 @@ final class ClangModuleChainTests: SemelClangTestCase {
         ToolRunnerRegistry.instance.registerTool(descriptor: descriptor, toolExecutor: try LocalFileSystemTool(localPath: clang))
     }
 
-    private func settings(defines: String) -> String {
+    private func settings(defines: String, arguments: String = "") -> String {
         """
         toolDescriptor.name=clang
         toolDescriptor.version=real-clang
@@ -43,6 +43,7 @@ final class ClangModuleChainTests: SemelClangTestCase {
         objectiveCARC=true
         moduleName=App
         defines=\(defines)
+        arguments=\(arguments)
         """
     }
 
@@ -64,12 +65,12 @@ final class ClangModuleChainTests: SemelClangTestCase {
         return .value(try TreeManifest(entries: entries).toJSON().intern())
     }
 
-    private func preprocessorInput(source: String, defines: String) throws -> [String: [String: NodeValue]] {
+    private func preprocessorInput(source: String, defines: String, arguments: String) throws -> [String: [String: NodeValue]] {
         guard source != kitSource else {
             // A prefix header that imports Foundation, then a header of the source's own
             // read as text: the shape of a package's Objective-C with a resource bundle.
             return [
-                ClangPreprocessor.configuration:    ["config": .value(try settings(defines: defines).intern())],
+                ClangPreprocessor.configuration:    ["config": .value(try settings(defines: defines, arguments: arguments).intern())],
                 ClangPreprocessor.sourceFileInput:  [source: .value(try "#import \"Kit.h\"\n@implementation Kit\n@end\n".intern())],
                 ClangPreprocessor.prefixHeader:     ["src/Prefix.h": .value(try "#import <Foundation/Foundation.h>\n".intern())],
                 ClangPreprocessor.includeFileLists: [source: .value(try "src/Kit.h".intern()), "src/Kit.h": .value(try "".intern())],
@@ -78,7 +79,7 @@ final class ClangModuleChainTests: SemelClangTestCase {
             ]
         }
         return [
-            ClangPreprocessor.configuration:    ["config": .value(try settings(defines: defines).intern())],
+            ClangPreprocessor.configuration:    ["config": .value(try settings(defines: defines, arguments: arguments).intern())],
             ClangPreprocessor.sourceFileInput:  [source: .value(try "@import A;\n#import <Foundation/Foundation.h>\nint main(void) { NSLog(@\"%d\", a_value()); return a_old(); }\n".intern())],
             ClangPreprocessor.includeFileLists: [source: .value(try "".intern())],
             ClangPreprocessor.headerInputFiles: [:],
@@ -140,9 +141,9 @@ final class ClangModuleChainTests: SemelClangTestCase {
 
     /// The source through every pass, as the engine settles it: the preprocessor's outputs
     /// at the end, and the walk.
-    private func settle(source: String, defines: String) throws -> (ProcessOutput, Walk) {
+    private func settle(source: String, defines: String, arguments: String = "") throws -> (ProcessOutput, Walk) {
         let preprocessor = try ClangPreprocessor(thisNode: NodeRecord(id: 1, kind: ClangPreprocessor.kind))
-        var inputValues = try preprocessorInput(source: source, defines: defines)
+        var inputValues = try preprocessorInput(source: source, defines: defines, arguments: arguments)
         var walk = Walk(demander: ProcessInput(inputValues: inputValues))
         for _ in 0..<4 {
             let output = try preprocessor.process(input: ProcessInput(inputValues: inputValues))
@@ -210,6 +211,31 @@ final class ClangModuleChainTests: SemelClangTestCase {
         XCTAssertEqual(Set(firstIdentities.keys), Set(otherIdentities.keys))
         for name in firstIdentities.keys {
             XCTAssertNotEqual(firstIdentities[name], otherIdentities[name], "\(name) under other defines is another builder")
+        }
+    }
+
+    /// Two targets whose settings differ only in their warnings share every SDK module: the
+    /// scanner leaves warnings out of a system module's command (unless `-Wsystem-headers`),
+    /// so the builder neither is keyed on them nor receives them, and builds the same bytes
+    /// for either importer. A module of the package keeps them, and clang writes them into
+    /// its `.pcm`, so it is a builder per warning set. A libclang that stopped leaving them
+    /// out would split every SDK module per warning set, and fail here.
+    func test_twoWarningSetsShareTheSDKsModulesAndNotThePackagesOwn() throws {
+        let warnings = "-Wall,-Wextra,-Wshadow,-Wno-unused-parameter"
+        let (quiet, quietWalk) = try settle(source: "src/main.m", defines: "FEATURE_X")
+        let (loud, loudWalk) = try settle(source: "src/main.m", defines: "FEATURE_X", arguments: warnings)
+        let quietIdentities = try identities(quiet.inputWireSpecs[ClangPreprocessor.precompiledModules])
+        let loudIdentities = try identities(loud.inputWireSpecs[ClangPreprocessor.precompiledModules])
+
+        XCTAssertEqual(Set(quietIdentities.keys), ["A", "Foundation"])
+        XCTAssertEqual(quietIdentities["Foundation"], loudIdentities["Foundation"], "Foundation is one builder for both warning sets")
+        XCTAssertNotEqual(quietIdentities["A"], loudIdentities["A"], "the package's A keeps its importer's warnings")
+        XCTAssertNotEqual(quietWalk.built["A"], loudWalk.built["A"], "A's .pcm records the warnings it was built with")
+
+        let sdkModules = Set(quietWalk.built.keys).subtracting(["A", "B", "C"])
+        XCTAssertGreaterThan(sdkModules.count, 20, "Foundation's closure: \(sdkModules.sorted())")
+        for name in sdkModules.sorted() {
+            XCTAssertEqual(quietWalk.built[name], loudWalk.built[name], "\(name)'s .pcm under the warnings")
         }
     }
 
