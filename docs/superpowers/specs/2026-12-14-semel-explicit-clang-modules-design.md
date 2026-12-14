@@ -424,6 +424,50 @@ give Foundation one builder and the same bytes, and the package's own module two
 and builders for the Swift importer's context; `SwiftCompiler` passes `-Xcc
 -fno-implicit-modules -Xcc -fmodule-file=…`. Tests as milestone 1's, on the Swift compile.
 
+Measured first (open question 3), on Xcode 27.2 with a scratch module importing clang
+modules B → C and Foundation:
+
+11. **The SDK's Swift modules are not built from their interfaces.** An implicit compile
+    with its module cache in the sandbox writes there only forwarding modules — a few lines
+    of YAML each — that point into the toolchain's `prebuilt-modules/27.2`, which holds
+    every Swift module of the SDK, for the Mac and for each simulator; it builds 36 clang
+    modules beside them (1.6–3.4 s).
+12. **With those, swiftc takes explicit clang modules cleanly.** The scan's 36 clang
+    modules built from its commands (`swift-frontend -emit-pcm`, 2.7 s one after another),
+    and the compile given `-Xcc -fno-implicit-modules` and a `-Xcc -fmodule-file=` for every
+    one of them — the source's own imports are not enough: the standard library needs
+    `SwiftShims` — compiles in 0.2 s and leaves no `.pcm` in its module cache, for the Mac
+    and for the iOS simulator. With the scanner's paths made relative and
+    `-fmodule-file-home-is-cwd`, every `.pcm` and the object are the same bytes in two
+    folders. The object differs from the implicit build's only in `__swift_modhash`, which
+    hashes the importer's options. No `.pcm` appeared in the user's clang module cache.
+13. **A module built from a textual interface goes implicit again.** Forced — an empty
+    prebuilt cache, or a library shipped as a `.swiftinterface` alone, as a binary
+    framework may be — swiftc builds the module in its module cache and, for it, 52 and 35
+    clang modules implicitly, whatever the compile's `-fno-implicit-modules` says; the
+    compile succeeds. `-Xfrontend -disable-building-interface` turns that into an error
+    naming the module (`no such module 'Lib'`) and leaves the prebuilt SDK modules loading.
+
+14. **Two things the fixtures found.** swiftc 6.4.2's scanner crashes (signal 11,
+    resolving Foundation's overlay) on any bridging header that imports a module, unless
+    the bridging header is not to be precompiled; `-disable-bridging-pch` scans it, and
+    without it the scan gives every module `-fmodule-related-to-pch`. And a module whose
+    build loads `libDER` below Foundation needs `libDER`'s map, as the preprocessor's
+    command does: the relative `umbrella "."` of a `.pcm` built with
+    `-fmodule-file-home-is-cwd` otherwise claims the sandbox's headers, and a package
+    module's `#import "../OKOwner.h"` fails asking for a `libDER` it was not given.
+
+So milestone 3 stands without B-160: the compile passes `-disable-building-interface`
+beside the `.pcm` files, and a compile whose scan names a Swift module with an interface and
+no compiled module stays implicit, its log saying which (`ISSUE:` B-160). The scan and the
+explicit compile pass `-disable-bridging-pch`, and each module's command names the SDK map
+of every module below it.
+`swift.compiler.explicitModules` is its setting, as `clang.preprocessor.explicitModules` is
+the Objective-C's. Kinds 66–69: `SwiftModuleScanner`, `SwiftClangModuleBuilder`,
+`SwiftModuleFiles`, `SwiftModuleScan` — the Swift package's own, since a toolchain package
+sees no other's types; the tree subset both `*ModuleFiles` take is
+`TreeManifest.entries(reaching:under:)` in SemelNodeKit.
+
 **Milestone 4.** `semel-swift prepare` and `semel-clang` write `explicitModules=true`; the
 converters stop wiring module and framework trees to the compiler; the whole roster with
 the setting on.
@@ -454,7 +498,8 @@ the setting on.
 3. **Milestone 3's reach.** If `swiftc` cannot take explicit clang modules while it still
    builds the SDK's Swift modules from their interfaces in the sandbox, milestone 3 has to
    take B-160's Swift modules with it. Proceed that way if so? *Decided: find out in
-   milestone 3 and ask then, with the measurements.*
+   milestone 3 and ask then, with the measurements.* *Found (findings 11–13): it can, the
+   SDK's Swift modules being the toolchain's prebuilt ones; B-160 is not needed.*
 
 ## Rejected
 

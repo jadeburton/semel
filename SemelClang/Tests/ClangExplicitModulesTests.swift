@@ -194,13 +194,13 @@ final class ClangExplicitModulesTests: SemelClangTestCase {
             TreeManifestEntry(path: "Kit.framework/Versions/A/Headers/Other.h", hash: "other", mode: FileMetadata.defaultMode),
             TreeManifestEntry(path: "Kit.framework/Modules/module.modulemap", hash: "map", mode: FileMetadata.defaultMode),
         ])
-        let entries = try ClangModuleFiles.entries(at: ["frameworks/Kit.framework/Headers/Kit.h",
-                                                        "frameworks/Kit.framework/Modules/module.modulemap"],
-                                                   of: manifest, under: "frameworks")
+        let entries = try manifest.entries(reaching: ["frameworks/Kit.framework/Headers/Kit.h",
+                                                      "frameworks/Kit.framework/Modules/module.modulemap"],
+                                           under: "frameworks")
         XCTAssertEqual(entries.map(\.path), ["frameworks/Kit.framework/Headers", "frameworks/Kit.framework/Modules/module.modulemap",
                                              "frameworks/Kit.framework/Versions/A/Headers/Kit.h",
                                              "frameworks/Kit.framework/Versions/Current"])
-        XCTAssertThrowsError(try ClangModuleFiles.entries(at: ["frameworks/Kit.framework/Gone.h"], of: manifest, under: "frameworks"))
+        XCTAssertThrowsError(try manifest.entries(reaching: ["frameworks/Kit.framework/Gone.h"], under: "frameworks"))
     }
 
     // MARK: - The preprocessor's passes
@@ -401,11 +401,10 @@ final class ClangExplicitModulesTests: SemelClangTestCase {
             TreeManifestEntry(path: "Kit.framework/Headers", symbolicLinkTarget: "Other"),
             TreeManifestEntry(path: "Kit.framework/Other", symbolicLinkTarget: "Headers"),
         ])
-        XCTAssertThrowsError(try ClangModuleFiles.entries(at: ["frameworks/Kit.framework/Headers/Kit.h"], of: manifest,
-                                                          under: "frameworks")) { error in
-            XCTAssertEqual(error as? ClangModuleError,
+        XCTAssertThrowsError(try manifest.entries(reaching: ["frameworks/Kit.framework/Headers/Kit.h"], under: "frameworks")) { error in
+            XCTAssertEqual(error as? TreeManifest.SubsetError,
                            .linksDoNotEnd(path: "frameworks/Kit.framework/Headers/Kit.h", under: "frameworks",
-                                          steps: ClangModuleFiles.linkStepLimit))
+                                          steps: TreeManifest.subsetLinkStepLimit))
         }
     }
 

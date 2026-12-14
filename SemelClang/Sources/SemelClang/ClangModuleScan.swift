@@ -246,19 +246,7 @@ public struct ClangModuleScan: PolySerializable, Equatable {
     /// (`ClangModuleScanner.machineRootsCacheKeyMaterial`): which paths a scan accepts, and
     /// which it publishes, is then a function of what the key holds.
     static func machineRoots(sdkPath: String?, clangPath: String) -> [String] {
-        var roots: [String] = []
-        if let sdkPath, !sdkPath.isEmpty {
-            let resolved = URL(fileURLWithPath: sdkPath).resolvingSymlinksInPath().path
-            roots += [sdkPath, resolved]
-            let parent = URL(fileURLWithPath: sdkPath).deletingLastPathComponent()
-            let siblings = (try? FileManager.default.contentsOfDirectory(atPath: parent.path)) ?? []
-            for sibling in siblings.sorted() {
-                let siblingPath = parent.appendingPathComponent(sibling).path
-                if URL(fileURLWithPath: siblingPath).resolvingSymlinksInPath().path == resolved {
-                    roots.append(siblingPath)
-                }
-            }
-        }
+        var roots = sdkPathNames(sdkPath: sdkPath ?? "")
         // `<toolchain>/usr/bin/clang`: three folders up is the toolchain.
         let toolchain = URL(fileURLWithPath: clangPath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -283,10 +271,6 @@ enum ClangModuleError: Error, CustomStringConvertible, Equatable {
     /// A file a module reads that the preprocessor placed without a source it can name —
     /// a link of the header map, which the preprocessor makes itself.
     case moduleReadsAFileWithoutASource(module: String, path: String)
-    /// A file a module reads that the tree it was placed from no longer holds.
-    case fileNotInTree(path: String, under: String)
-    /// A path whose links lead on past `steps` of them without reaching a file: a cycle.
-    case linksDoNotEnd(path: String, under: String, steps: Int)
     /// A module the scan says imports itself, through `chain`.
     case dependencyCycle(chain: [String])
     /// What the scanner wrote could not be read.
@@ -312,10 +296,6 @@ enum ClangModuleError: Error, CustomStringConvertible, Equatable {
         case .moduleReadsAFileWithoutASource(let module, let path):
             return "the module \(module) reads \(path), which the preprocessor makes itself and cannot hand to a module build "
                  + "(ISSUE: a header-map link read by a module)"
-        case .fileNotInTree(let path, let under):
-            return "a module reads \(path), which the tree laid under '\(under)' does not hold"
-        case .linksDoNotEnd(let path, let under, let steps):
-            return "a module reads \(path), whose links in the tree laid under '\(under)' reach no file within \(steps) steps"
         case .dependencyCycle(let chain):
             return "the scan has a module importing itself: \(chain.joined(separator: " → "))"
         case .scanUnreadable(let reason):

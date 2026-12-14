@@ -171,7 +171,8 @@ enum Projects {
     /// Explicit clang modules (#276): a Mac app whose Swift subclasses a class of a local
     /// package's Objective-C module A, so the `ModuleChainApp-Swift.h` its Objective-C sources
     /// import reaches A, B below it, the C module at the bottom and Foundation's closure. Its
-    /// `semel.config` turns `explicitModules` on: each module is built once by a node of its
+    /// `semel.config` turns `explicitModules` on for the Objective-C and for the Swift's
+    /// importer, which imports A too: each module is built once per context by a node of its
     /// own, and the four builds compare what was compiled against the `.pcm` files.
     /// `ExplicitModulesEndToEndTests` counts the builds and compares the `.pcm` bytes. The
     /// exported app is run.

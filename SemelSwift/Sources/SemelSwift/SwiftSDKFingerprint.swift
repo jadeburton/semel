@@ -53,6 +53,16 @@ extension SwiftCompiler {
     }
 }
 
+extension SwiftModuleScanner {
+    /// The Swift tools' lines, and the folders the scan accepts absolute paths in, which
+    /// what it publishes names (#276).
+    public func cacheKeyMaterial(input: ProcessInput) throws -> String? {
+        let properties = try configurationProperties(input: input, configurationPort: SwiftCompiler.configuration)
+        return swiftToolCacheKeyMaterial(configuration: properties,
+                                         extraLines: [Self.machineRootsCacheKeyMaterial(configuration: properties)])
+    }
+}
+
 extension SwiftLinker {
     public func cacheKeyMaterial(input: ProcessInput) throws -> String? {
         try swiftToolCacheKeyMaterial(input: input, configurationPort: Self.configuration)
