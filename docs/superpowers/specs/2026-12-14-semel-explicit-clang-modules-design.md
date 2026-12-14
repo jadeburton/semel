@@ -315,7 +315,7 @@ macros.
 |---|---|---|
 | 0 | Engine: a demand may name the source of the demander's own wire | — |
 | 1 | Objective-C compiles (preprocessor + compiler): scanner, builder, every module the scan names, behind `explicitModules` | 0 |
-| 2 | SDK modules shared across the build and machines: properties that do not change a `.pcm` kept out of their identity | 1 |
+| 2 | SDK modules shared across the build's targets and configurations: properties that do not change a `.pcm` kept out of their identity | 1 |
 | 3 | Swift's clang importer consumes `.pcm` files built for its context (`-Xcc -fmodule-file=`) | 1 |
 | 4 | On by default once every roster project builds byte-identically with it | 1–3 |
 
@@ -356,8 +356,8 @@ C-family targets), `XcodeProjectConverter` through `AppleTargetEmitter`, the han
 **Milestone 2.** Measure first: how many SDK module nodes the roster and the large app
 make, against how many distinct `.pcm` bytes. Then take out of an SDK module's identity the
 options clang leaves out of its own context — warnings — so two targets differing only in
-those share it, and test that. Whether SDK module entries are shared between machines whose
-Xcode sits at different paths is FUTURE.md's "sharing between machines" item, not this one.
+those share it, and test that. Sharing SDK module entries between machines whose Xcode
+sits at different paths is out of scope: FUTURE.md's "sharing between machines" item.
 
 **Milestone 3.** A Swift-side scan (`swiftc -scan-dependencies`, a tool run like any other)
 and builders for the Swift importer's context; `SwiftCompiler` passes `-Xcc
@@ -373,7 +373,9 @@ the setting on.
   and change between releases. The helper looks each up by name and fails naming the
   missing one; libclang's fingerprint keys the scan.
 - **Graph size.** Each `.m` of the large app demands one scanner and its direct imports;
-  the builders are shared. Measure the node and wire counts on that app in milestone 1.
+  the builders are shared. The scans still grow with the number of sources (about 0.27 s
+  each, finding 2); only the module builds stop doing so. Measure the node and wire counts
+  on that app in milestone 1.
 - **A consumer whose settings drift from the scan's.** The compiler and the preprocessor
   read separate namespaces; a deployment target or ARC that differs between them is now a
   hard `configuration mismatch` (finding 8), where the implicit build quietly built a second
@@ -384,12 +386,14 @@ the setting on.
 
 1. **Milestone 0's engine addition** — a demand naming "what feeds my port X, wire W". Is
    that the shape you want, or would you rather the graph express this another way?
+   *Open: the owner is reviewing it.*
 2. **Shipping `semel-clang-scan`.** Xcode 27.2 has no `clang-scan-deps`; the scanner is in
    libclang. A shipped helper that loads the toolchain's libclang, or load libclang in
-   `semelserv` as the call graph loads libIndexStore?
+   `semelserv` as the call graph loads libIndexStore? *Decided: the shipped helper.*
 3. **Milestone 3's reach.** If `swiftc` cannot take explicit clang modules while it still
    builds the SDK's Swift modules from their interfaces in the sandbox, milestone 3 has to
-   take B-160's Swift modules with it. Proceed that way if so?
+   take B-160's Swift modules with it. Proceed that way if so? *Decided: find out in
+   milestone 3 and ask then, with the measurements.*
 
 ## Rejected
 
