@@ -140,7 +140,9 @@ final class XcodeFormulaEmitterTests: XCTestCase {
                                        + "'Food Truck/Food_Truck-Swift.h': compiler_Food_Truck().objectiveCHeader]).files]"), formula)
         XCTAssertTrue(formula.contains("'input:/repo/Shared/Sources/Util.m.o': ClangCompiler("), formula)
         XCTAssertTrue(formula.contains("input: ['input:/repo/Shared/Sources/Util.m.p': preprocess_Food_Truck(path: 'input:/repo/Shared/Sources/Util.m')], "
-                                       + "frameworkTrees: ['FoodKit': frameworks_FoodKit().files], moduleTrees: ['FoodKit': modules_FoodKit().files]).output"),
+                                       + "frameworkTrees: ['FoodKit': frameworks_FoodKit().files], moduleTrees: ['FoodKit': modules_FoodKit().files], "
+                                       + "precompiledModules: ['modules': preprocess_Food_Truck(path: 'input:/repo/Shared/Sources/Util.m').precompiledModules])"
+                                       + ".output"),
                       formula)
     }
 
@@ -1240,7 +1242,8 @@ final class XcodeFormulaEmitterTests: XCTestCase {
         XCTAssertTrue(formula.contains("'input:/probe/App/Helper.c.o': ClangCompiler(configuration: ['config': ConfigMerger(base: ['settings': "
                                        + "ConfigFilter(prefix: 'clang.compiler', "), formula)
         XCTAssertTrue(formula.contains("SettingsLiteral(arguments: '-DPROBE_OTHER_C,-DPROBE_FLAG=7', modules: 'true', target: 'arm64-apple-macosx15.0')"
-                                       + ".output]).output], input: ['input:/probe/App/Helper.c.p': preprocess_Probe_0(path: 'input:/probe/App/Helper.c')]).output"),
+                                       + ".output]).output], input: ['input:/probe/App/Helper.c.p': preprocess_Probe_0(path: 'input:/probe/App/Helper.c')], "
+                                       + "precompiledModules: ['modules': preprocess_Probe_0(path: 'input:/probe/App/Helper.c').precompiledModules]).output"),
                       formula)
         XCTAssertFalse(formula.contains("PROBE_SWIFT_FILE_FLAG"), formula)
     }

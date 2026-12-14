@@ -130,8 +130,10 @@ extension AppleTargetEmitter {
                     sourceCompilerConfiguration = configuration(namespace: Self.clangCompilerNamespace,
                                                                 literals: objectiveC.compilerLiterals(adding: fileFlags))
                 }
+                let preprocessed = "\(preprocessorFunction)(path: \(Self.quoted(source)))"
                 objectEntries.append("\(Self.quoted(source + ".o")): ClangCompiler(configuration: ['config': \(sourceCompilerConfiguration)], "
-                                     + "input: [\(Self.quoted(source + ".p")): \(preprocessorFunction)(path: \(Self.quoted(source)))]).output")
+                                     + "input: [\(Self.quoted(source + ".p")): \(preprocessed)]"
+                                     + "\(Self.precompiledModulesWire(preprocessed))).output")
             }
         }
 

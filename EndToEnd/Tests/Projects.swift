@@ -168,6 +168,30 @@ enum Projects {
         materialised: BinaryTargetFixture.buildXCFramework(in:),
         exported: BinaryTargetFixture.checkApp(in:))
 
+    /// Explicit clang modules (#276): a Mac app whose Swift subclasses a class of a local
+    /// package's Objective-C module A, so the `ModuleChainApp-Swift.h` its Objective-C sources
+    /// import reaches A, B below it, the C module at the bottom and Foundation's closure. Its
+    /// `semel.config` turns `explicitModules` on: each module is built once by a node of its
+    /// own, and the four builds compare what was compiled against the `.pcm` files.
+    /// `ExplicitModulesEndToEndTests` counts the builds and compares the `.pcm` bytes. The
+    /// exported app is run.
+    static let swiftModuleChainApp = Project(
+        name: "swift-module-chain-app",
+        source: .fixture(folder: "."),
+        buildFolder: "swift/ModuleChainApp",
+        platform: "macos",
+        expectedProducts: ["ModuleChainApp.app/Contents/MacOS/ModuleChainApp", "ModuleChainApp.app/Contents/Info.plist"],
+        buildTimeout: fixtureTimeout,
+        onlyUnder: "ModuleChainApp.app",
+        executables: ["ModuleChainApp.app/Contents/MacOS/ModuleChainApp"],
+        exported: { out in
+            let executable = out.appendingPathComponent("ModuleChainApp.app/Contents/MacOS/ModuleChainApp")
+            let printed = try AppInspection.run([executable.path], viaXcrun: false)
+            guard printed == "first 6\nsecond 5\n" else {
+                throw EndToEndFailure(step: "run the app", message: "ModuleChainApp printed:\n\(printed)")
+            }
+        })
+
     /// Macros (B-80): a package's own, `#stringify`, built as an executable and loaded by
     /// the compile of the library declaring it and of the app expanding it through that
     /// library; and the toolchain's `@Observable` and the macOS platform's `@Model`, which
@@ -807,6 +831,7 @@ enum Projects {
     }
 
     static let fixtures: [Project] = [cHello, tutorial, cppEmu6502, swiftMyApp, swiftCPackage, swiftHelloApp, swiftBinaryTargetApp,
+                                      swiftModuleChainApp,
                                       swiftMacroApp, tuistHelloApp, tuistShopApp]
     static let external: [Project] = [icecubes, icecubesApp, semel, lua, sqlite, simdjson, foodTruck, foodTruckMac, netNewsWireMac, netNewsWireIOS,
                                       codeEdit, sequelAce, swiftDependencies, swiftSyntax, backyardBirdsMac, backyardBirdsIOS]

@@ -526,6 +526,8 @@ struct ConditionLines {
         case .headerFolders:          noun = "header folders"
         case .includeFiles:           noun = "include files"
         case .versionSpecificManifests: noun = "version-specific package manifests"
+        case .moduleScan:             noun = "module scans"
+        case .precompiledModules:     noun = "precompiled modules"
         }
         return paths.isEmpty ? "\(noun) are \(pending)" : "\(noun) \(pending): \(capped(paths))"
     }

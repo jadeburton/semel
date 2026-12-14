@@ -27,7 +27,8 @@ public struct TuistProjectConverter: Node {
     /// is — Xcode's evaluation of the settings, its Swift settings, string catalogs, a
     /// signed Mac bundle — a static target's archive is no product (decision 5), and
     /// ProjectDescription is built under the host build's namespace, `host.swift`.
-    public static let implementationVersion = 3
+    /// 4: a C-family compile is wired to its preprocessor's `precompiledModules` (#276).
+    public static let implementationVersion = 4
 
     // MARK: Ports
 

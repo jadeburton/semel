@@ -35,6 +35,13 @@ public enum ShippedBinary: String, CaseIterable, Sendable {
     /// before any test runs.
     case testConditionsLibrary = "libSemelTestConditions.dylib"
 
+    /// `semel-clang-scan`: loads the toolchain's `libclang.dylib` and runs clang's
+    /// dependency scanner over one command line, writing the modules it reaches and the
+    /// command that builds each (#276). A program of its own rather than the library
+    /// loaded into the server: the scanner is an experimental API, and a crash in it
+    /// fails one node. Built by SemelClang, beside whatever depends on it.
+    case clangScanner = "semel-clang-scan"
+
     /// The folders searched, in order. Process-global and swappable, like the registries: a
     /// test points it at a folder of its own.
     public static var searchFolders: [URL] = defaultSearchFolders

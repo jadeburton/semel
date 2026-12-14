@@ -33,6 +33,12 @@ import SemelNodeKit
 struct ClangLanguageFeatures {
     /// `modules=true`: `-fmodules` for Objective-C, with the module cache inside the sandbox.
     let modules: Bool
+    /// `explicitModules=true`, with `modules`: each module a source imports is built once, by
+    /// a node of its own, and handed to the source's preprocess and compile as a `.pcm`,
+    /// where otherwise both build every module again in a cache of their own sandbox
+    /// (#276). The preprocessor reads it: it scans the source and asks for the builds, and
+    /// the compiler takes what the preprocessor hands it. Off unless stated.
+    let explicitModules: Bool
     /// `objectiveCARC=true`: `-fobjc-arc` for Objective-C and Objective-C++.
     let objectiveCARC: Bool
     /// `moduleName`: the module the source belongs to, `-fmodule-name` with `modules`, so
@@ -42,9 +48,10 @@ struct ClangLanguageFeatures {
     let moduleName: String?
 
     init(properties: [String: String], namespace: String, readsModuleName: Bool) throws {
-        modules       = try Self.flag("modules", in: properties, namespace: namespace)
-        objectiveCARC = try Self.flag("objectiveCARC", in: properties, namespace: namespace)
-        moduleName    = readsModuleName ? properties["moduleName"] : nil
+        modules         = try Self.flag("modules", in: properties, namespace: namespace)
+        explicitModules = try Self.flag("explicitModules", in: properties, namespace: namespace)
+        objectiveCARC   = try Self.flag("objectiveCARC", in: properties, namespace: namespace)
+        moduleName      = readsModuleName ? properties["moduleName"] : nil
     }
 
     /// The module cache, a folder of the sandbox: the modules a run builds are derived from
@@ -54,8 +61,22 @@ struct ClangLanguageFeatures {
     /// here; clang does not record it in the object.
     static let moduleCachePath = "\(ToolSandbox.derivedStateFolderName)/clang-module-cache"
 
-    /// The flags for a source in `language`, clang's `-x` spelling.
-    func arguments(forLanguage language: String) -> [String] {
+    /// How a source finds the modules it imports.
+    enum ModuleLoading: Equatable {
+        /// clang builds each into the module cache inside the sandbox, as it meets it.
+        case implicit
+        /// The command the dependency scanner is given: the implicit one without the cache,
+        /// which the scanner never builds into (`ClangModuleScanner`).
+        case scanned
+        /// Each from a `.pcm` built for it, by name: `-fno-implicit-modules` and one
+        /// `-fmodule-file=<Name>=<path>` per module, sorted by name — a file clang loads
+        /// when the text imports that module, and not otherwise.
+        case explicit(moduleFiles: [String: String])
+    }
+
+    /// The flags for a source in `language`, clang's `-x` spelling, its modules found as
+    /// `loading` says.
+    func arguments(forLanguage language: String, loading: ModuleLoading) -> [String] {
         var arguments: [String] = []
         let isObjectiveC = language == "objective-c" || language == "objective-c++"
         if objectiveCARC, isObjectiveC {
@@ -63,7 +84,20 @@ struct ClangLanguageFeatures {
         }
         if loadsModules(forLanguage: language) {
             arguments.append("-fmodules")
-            arguments.append("-fmodules-cache-path=\(Self.moduleCachePath)")
+            switch loading {
+            case .implicit:
+                arguments.append("-fmodules-cache-path=\(Self.moduleCachePath)")
+            case .scanned:
+                break
+            case .explicit(let moduleFiles):
+                arguments.append("-fno-implicit-modules")
+                for name in moduleFiles.keys.sorted() {
+                    guard let path = moduleFiles[name] else {
+                        continue
+                    }
+                    arguments.append("-fmodule-file=\(name)=\(path)")
+                }
+            }
             if let moduleName {
                 arguments.append("-fmodule-name=\(moduleName)")
             }
@@ -74,6 +108,11 @@ struct ClangLanguageFeatures {
     /// Whether a source in `language` loads modules, and so needs the SDK they come from.
     func loadsModules(forLanguage language: String) -> Bool {
         modules && language == "objective-c"
+    }
+
+    /// Whether the modules a source in `language` loads are built by nodes of their own.
+    func buildsModulesExplicitly(forLanguage language: String) -> Bool {
+        explicitModules && loadsModules(forLanguage: language)
     }
 
     /// `true` or `false`, or absent for off. Anything else is a mistake worth naming: a

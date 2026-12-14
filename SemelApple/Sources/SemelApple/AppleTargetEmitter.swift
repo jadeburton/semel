@@ -1092,9 +1092,10 @@ public struct AppleTargetEmitter {
                     sourceCompilerConfiguration = configuration(namespace: Self.clangCompilerNamespace,
                                                                 literals: objectiveC.compilerLiterals(adding: fileFlags))
                 }
+                let preprocessed = "\(preprocessorFunction)(path: \(Self.quoted(source)))"
                 objectEntries.append("\(Self.quoted(source + ".o")): ClangCompiler(configuration: ['config': \(sourceCompilerConfiguration)], "
-                                     + "input: [\(Self.quoted(source + ".p")): \(preprocessorFunction)(path: \(Self.quoted(source)))]"
-                                     + "\(compilerFrameworkWires)).output")
+                                     + "input: [\(Self.quoted(source + ".p")): \(preprocessed)]"
+                                     + "\(compilerFrameworkWires)\(Self.precompiledModulesWire(preprocessed))).output")
             }
             // Each lexer description run through lex, `LEXFLAGS` its arguments, and the scanner
             // it writes built with the target's settings as Xcode builds it (B-77 item 4).
@@ -1111,10 +1112,10 @@ public struct AppleTargetEmitter {
                         "        configuration: ['config': \(lexConfiguration)],\n" +
                         "        input: [\(Self.quoted(generated.description)): StaticFile(path: \(Self.quoted(generated.description))).output]\n" +
                         "    )")
+                    let preprocessed = "preprocessGenerated_\(name)(path: \(Self.quoted(generated.path)), source: lex_\(name)_\(index)().output)"
                     objectEntries.append("\(Self.quoted(generated.path + ".o")): ClangCompiler(configuration: ['config': \(compilerConfiguration)], "
-                                         + "input: [\(Self.quoted(generated.path + ".p")): preprocessGenerated_\(name)(path: "
-                                         + "\(Self.quoted(generated.path)), source: lex_\(name)_\(index)().output)]"
-                                         + "\(compilerFrameworkWires)).output")
+                                         + "input: [\(Self.quoted(generated.path + ".p")): \(preprocessed)]"
+                                         + "\(compilerFrameworkWires)\(Self.precompiledModulesWire(preprocessed))).output")
                 }
             }
         }
@@ -1363,6 +1364,12 @@ public struct AppleTargetEmitter {
     /// laid out as the emitter lays them, each item already indented.
     static func wires(_ port: String, _ items: [String]) -> String {
         items.isEmpty ? "" : ",\n        \(port): [\n" + items.joined(separator: ",\n") + "\n        ]"
+    }
+
+    /// A compile's wire to what its preprocess made of the source's modules: the `.pcm` files
+    /// built with `explicitModules`, which the compile loads again, or the empty file (#276).
+    static func precompiledModulesWire(_ preprocessed: String) -> String {
+        ", precompiledModules: ['modules': \(preprocessed).precompiledModules]"
     }
 
     /// `func <name>() = TreeBuilder(…).files` over files by their key in the tree and their

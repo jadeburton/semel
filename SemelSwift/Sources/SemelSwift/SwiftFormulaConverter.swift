@@ -203,7 +203,9 @@ struct SwiftFormulaConverter: Node {
     /// 42: a package is built with the traits its dependents ask for, `.package(…, traits:)`,
     /// computed over `workspaceRoots` when given, and each trait a package is built with is
     /// a compilation condition of its Swift targets (SE-0450).
-    public static let implementationVersion = 42
+    /// 43: an Objective-C target's compiles are wired to their preprocessor's
+    /// `precompiledModules`, the modules it built with `explicitModules` (#276).
+    public static let implementationVersion = 43
 
     /// The config namespaces a formula this converter emits selects from. `prepare`
     /// writes a block for each of these and no other, because a block nothing reads is
@@ -3775,11 +3777,17 @@ struct SwiftFormulaConverter: Node {
                 }
             moduleTrees = modules.isEmpty ? "" : ", moduleTrees: [" + modules.joined(separator: ", ") + "]"
         }
+        // What the preprocessor made of the source's modules, which the compile loads again:
+        // the `.pcm` files it built with `explicitModules`, the empty file otherwise (#276).
+        func precompiledModules(_ preprocessor: String) -> String {
+            clangInfo.hasObjectiveC ? ", precompiledModules: ['modules': \(preprocessor).precompiledModules]" : ""
+        }
         var entries: [String] = []
         if !clangInfo.sourcePatterns.isEmpty {
+            let preprocessor = "\(preprocessorFuncName(for: target.name))(path: f)"
             entries.append("        {f: \(items(clangInfo.sourcePatterns))} \"%%f%%.o\": ClangCompiler(" +
                            "configuration: ['config': \(configExpr)], " +
-                           "input: [\"%%f%%.p\": \(preprocessorFuncName(for: target.name))(path: f)]\(moduleTrees))")
+                           "input: [\"%%f%%.p\": \(preprocessor)]\(moduleTrees)\(precompiledModules(preprocessor)))")
         }
         // A `.s` has no preprocessing phase, so the compiler takes the file itself (B-55).
         if !clangInfo.assemblyPatterns.isEmpty {
@@ -3789,9 +3797,10 @@ struct SwiftFormulaConverter: Node {
         }
         // The bundle accessor SwiftPM generates is one more Objective-C source of the target.
         if let accessor = resourceBundleAccessor(of: target, packageFolder: packageFolder) {
+            let preprocessor = "\(accessorPreprocessorFuncName(for: target.name))()"
             entries.append("        '\(accessor.sourcePath).o': ClangCompiler(" +
                            "configuration: ['config': \(configExpr)], " +
-                           "input: ['\(accessor.sourcePath).p': \(accessorPreprocessorFuncName(for: target.name))()]\(moduleTrees))")
+                           "input: ['\(accessor.sourcePath).p': \(preprocessor)]\(moduleTrees)\(precompiledModules(preprocessor)))")
         }
         return entries
     }

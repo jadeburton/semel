@@ -2878,9 +2878,29 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
 
         let product = try productBlock("App", in: result)
         let extEntry = try XCTUnwrap(product.components(separatedBy: "\n").first { $0.contains("preprocessCExt") })
-        XCTAssertTrue(extEntry.contains(", moduleTrees: ['CLib': headersCLib().files])"), "got:\n\(extEntry)")
+        XCTAssertTrue(extEntry.contains(", moduleTrees: ['CLib': headersCLib().files]"), "got:\n\(extEntry)")
         let libEntry = try XCTUnwrap(product.components(separatedBy: "\n").first { $0.contains("preprocessCLib") })
         XCTAssertFalse(libEntry.contains("moduleTrees"), "got:\n\(libEntry)")
+    }
+
+    /// An Objective-C target's compile loads what its preprocess made of the modules — the
+    /// `.pcm` files it built with `explicitModules`, or the empty file — from the same
+    /// preprocessor node (#276); a plain C target, which loads no module, is not wired.
+    func test_anObjectiveCTargetsCompileIsWiredToItsPreprocessorsPrecompiledModules() throws {
+        let json = appOverCLib.replacingOccurrences(of: #""path": "Sources/App", "dependencies": [{"byName": ["CLib", null]}]}"#,
+                                                    with: #""path": "Sources/App", "dependencies": [{"byName": ["CExt", null]}]}"#)
+        var tree = cFolders
+        tree["input:/pkg/src/include"] = [file("module.modulemap"), file("CLib.h")]
+        tree["input:/pkg/extensions"] = [file("Table.m"), folder("include")]
+        let result = try formula(json: json, folderContents: tree)
+
+        let product = try productBlock("App", in: result)
+        let extEntry = try XCTUnwrap(product.components(separatedBy: "\n").first { $0.contains("preprocessCExt") })
+        XCTAssertTrue(extEntry.contains("input: [\"%%f%%.p\": preprocessCExt(path: f)]"), "got:\n\(extEntry)")
+        XCTAssertTrue(extEntry.contains(", precompiledModules: ['modules': preprocessCExt(path: f).precompiledModules])"),
+                      "got:\n\(extEntry)")
+        let libEntry = try XCTUnwrap(product.components(separatedBy: "\n").first { $0.contains("preprocessCLib") })
+        XCTAssertFalse(libEntry.contains("precompiledModules"), "got:\n\(libEntry)")
     }
 
     /// Firebase's shape (B-77 item 4): the app links an Objective-C target, `CLib`, which

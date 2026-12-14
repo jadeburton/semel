@@ -87,8 +87,6 @@ final class DictionaryOrderTests: XCTestCase {
     /// sequence whose order nothing downstream can tell.
     private static let classifiedWalks: [String: String] = [
         // ── arrays of pairs: ordered already, by whoever built them ──────────────
-        "SemelClang/Sources/SemelClang/ClangPreprocessor.swift: inputs.headerFolderManifests":
-            "an array, sorted by wire key where it is decoded",
         "SemelSwift/Sources/SemelSwift/SwiftCompiler.swift: moduleMapFolderManifests":
             "an array, sorted by wire key where it is decoded",
         "SemelSwift/Sources/SemelSwift/SwiftLinker.swift: libraryFolderManifests":

@@ -86,7 +86,10 @@ public struct ClangCompiler: Node {
     /// where it was a sentence (B-145).
     /// 6: the fingerprint of the SDK tree at `sdkPath` is in the key (B-47).
     /// 7: `defines` reach a source that loads modules, which build under them (B-77 item 4).
-    public static let implementationVersion = 7
+    /// 8: a tree on `precompiledModules` makes the compile explicit: the `.pcm` files placed,
+    /// `-fno-implicit-modules` and a `-fmodule-file=` for each, no module cache and no
+    /// `defines` (#276).
+    public static let implementationVersion = 8
 
     // MARK: Ports
 
@@ -99,6 +102,12 @@ public struct ClangCompiler: Node {
     static let frameworkTrees = "frameworkTrees"
     /// The module trees of the package products the target links (`ClangModuleTrees`).
     static let moduleTrees = "moduleTrees"
+    /// What the preprocessor publishes on its port of the same name (#276): a tree of `.pcm`
+    /// files — empty or not — when the source's modules were built explicitly, which this
+    /// compile then loads, `-fno-implicit-modules`, with no module cache, no module or
+    /// framework trees placed and no `defines`, the modules having been built under them
+    /// already; the empty file, or no wire, for today's compile.
+    static let precompiledModules = "precompiledModules"
     static let output = "output"
     static let errorLog = "errorLog"
     static let infoLog = "infoLog"
@@ -110,7 +119,8 @@ public struct ClangCompiler: Node {
     }
 
     public static let descriptor = NodeDescriptor(
-        inputPorts: [.required(configuration), .required(input), .optional(frameworkTrees, .many), .optional(moduleTrees, .many)],
+        inputPorts: [.required(configuration), .required(input), .optional(frameworkTrees, .many), .optional(moduleTrees, .many),
+                     .optional(precompiledModules)],
         outputPorts: [output, errorLog, infoLog]
     )
 
@@ -122,16 +132,32 @@ public struct ClangCompiler: Node {
         /// Every file of every framework tree, merged under `frameworks`.
         let frameworkFiles: [FileNameAndContent]
         let modules: ClangModuleTrees
+        /// The `.pcm` files the preprocessor loaded, nil when its modules were implicit.
+        let precompiledModules: TreeManifest?
 
         init(input: ProcessInput) throws {
             frameworkFiles = try TreeManifest.mergedInputFiles(in: input, port: ClangCompiler.frameworkTrees,
                                                                under: ClangPreprocessor.frameworksFolder)
             modules = try ClangModuleTrees(input: input, port: ClangCompiler.moduleTrees)
+            precompiledModules = try Self.precompiledModules(in: input)
             let configurationString = try input.onlyWire(onRequiredPort: ClangCompiler.configuration).value.expectValue().resolveAsString()
             configuration = try .init(properties: [String: String](plainText: configurationString))
 
             let input = try input.onlyWire(onRequiredPort: ClangCompiler.input)
             inputSourceFile = .init(filePath: input.key, hash: try input.value.expectValue())
+        }
+
+        /// The tree on `precompiledModules`; nil for no wire or the empty file.
+        private static func precompiledModules(in input: ProcessInput) throws -> TreeManifest? {
+            guard input.inputValues[ClangCompiler.precompiledModules] != nil,
+                  let wire = try input.onlyWire(onOptionalPort: ClangCompiler.precompiledModules) else {
+                return nil
+            }
+            let bytes = try wire.value.expectValue().resolve()
+            guard !bytes.isEmpty else {
+                return nil
+            }
+            return try TypeRegistry.decodeAndCast(encodedJSON: String(decoding: bytes, as: UTF8.self))
         }
     }
 
@@ -197,13 +223,30 @@ public struct ClangCompiler: Node {
             arguments.append("-isysroot"); arguments.append(sdkPath)
             settings.append(.clangSysroot(key: "\(ClangCompilerConfiguration.settingNamespace).sdkPath", value: sdkPath))
         }
-        arguments.append(contentsOf: inputs.configuration.features.arguments(forLanguage: language))
-        if inputs.configuration.features.loadsModules(forLanguage: language) {
-            arguments.append(contentsOf: inputs.configuration.defines.map { "-D\($0)" })
-        }
-        arguments.append(contentsOf: inputs.modules.arguments)
-        if !inputs.frameworkFiles.isEmpty {
-            arguments.append("-F"); arguments.append(ClangPreprocessor.frameworksFolder)
+        let sourceFile = FileNameAndContent(filePath: inputs.inputSourceFile.filePath, hash: inputs.inputSourceFile.hash)
+        let inputFiles: [FileNameAndContent]
+        if let precompiled = inputs.precompiledModules {
+            // Every module of the closure is a file to load if the text imports it; the
+            // modules below are found at the relative paths their importers recorded.
+            var moduleFiles: [String: String] = [:]
+            for entry in precompiled.entries {
+                if let name = ClangModuleScan.moduleName(ofPath: entry.path) {
+                    moduleFiles[name] = entry.path
+                }
+            }
+            arguments.append(contentsOf: inputs.configuration.features.arguments(forLanguage: language,
+                                                                                 loading: .explicit(moduleFiles: moduleFiles)))
+            inputFiles = [sourceFile] + precompiled.entries.map(\.asInputFile)
+        } else {
+            arguments.append(contentsOf: inputs.configuration.features.arguments(forLanguage: language, loading: .implicit))
+            if inputs.configuration.features.loadsModules(forLanguage: language) {
+                arguments.append(contentsOf: inputs.configuration.defines.map { "-D\($0)" })
+            }
+            arguments.append(contentsOf: inputs.modules.arguments)
+            if !inputs.frameworkFiles.isEmpty {
+                arguments.append("-F"); arguments.append(ClangPreprocessor.frameworksFolder)
+            }
+            inputFiles = [sourceFile] + inputs.frameworkFiles + inputs.modules.files
         }
 
         arguments.append(contentsOf: inputs.configuration.arguments)
@@ -214,8 +257,7 @@ public struct ClangCompiler: Node {
         let result = try tool.execute(
             arguments: arguments,
             environment: inputs.configuration.environment,
-            inputFiles: [.init(filePath: inputs.inputSourceFile.filePath, hash: inputs.inputSourceFile.hash)]
-                      + inputs.frameworkFiles + inputs.modules.files,
+            inputFiles: inputFiles,
             expectedOutputFileNames: [outputFilename])
 
         let subject = ErrorDocument.Subject.source(path: ClangPreprocessor.sourcePath(ofPreprocessed: inputs.inputSourceFile.filePath))

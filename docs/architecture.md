@@ -123,6 +123,10 @@ SemelClang/      Clang toolchain node types
   ClangArchiver          libtool over Clang object files → a static archive
   ClangPreprocessor      Preprocesses headers
   ClangIncludeFinder     Tracks #include dependencies
+  ClangModuleScanner     clang's dependency scanner over a preprocess's command (semel-clang-scan)
+                         → the modules a source reaches and the command that builds each
+  ClangModuleBuilder     One clang module under one command → its .pcm and those below it
+  ClangModuleFiles       The files one module reads out of one of its importer's trees
   LexGenerator           lex over a .l → the scanner as C (.yy.c)
 SemelApple/      Apple platform node types — what an app bundle needs beyond code
   AssetCatalogCompiler   actool over .xcassets and .icon folders → Assets.car + icons (a tree)

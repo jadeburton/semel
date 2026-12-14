@@ -47,6 +47,10 @@ public enum SemelClang {
             ClangIncludeFinder.self,
             ClangArchiver.self,
             LexGenerator.self,
+            ClangModuleScanner.self,
+            ClangModuleBuilder.self,
+            ClangModuleFiles.self,
+            ClangModuleScan.self,
         ])
 
         // How clang and libtool are found on this machine and versioned. Declared here,

@@ -13,6 +13,11 @@ let package = Package(
     ],
     products: [
         .library(name: "SemelClang", targets: ["SemelClang"]),
+        // What a module scan runs in its sandbox: clang's dependency scanner, loaded from
+        // the toolchain's libclang (`ShippedBinary.clangScanner`, #276). Built beside the
+        // executables of whatever package depends on it — `semelserv` — and beside this
+        // package's own test bundle, where the scanner's tests find it.
+        .executable(name: "semel-clang-scan", targets: ["semel-clang-scan"]),
     ],
     dependencies: [
         .package(path: "../SemelNodeKit"),
@@ -27,9 +32,14 @@ let package = Package(
             ],
             path: "Sources/SemelClang"
         ),
+        .executableTarget(
+            name: "semel-clang-scan",
+            path: "Sources/semel-clang-scan"
+        ),
         .testTarget(
             name: "SemelClangTests",
-            dependencies: ["SemelClang"],
+            // The scanner is built beside the test bundle, where a real scan finds it.
+            dependencies: ["SemelClang", "semel-clang-scan"],
             path: "Tests"
         ),
     ]
