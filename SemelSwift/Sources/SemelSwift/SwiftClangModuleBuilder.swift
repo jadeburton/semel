@@ -196,7 +196,12 @@ public struct SwiftModuleFiles: Node {
         }
         let treeValue = try input.onlyWire(onRequiredPort: Self.tree).value
         let manifest: TreeManifest = try TypeRegistry.decodeAndCast(encodedJSON: try treeValue.expectValue().resolveAsString())
-        let subset = try manifest.entries(reaching: paths, under: under)
+        let subset: [TreeManifestEntry]
+        do {
+            subset = try manifest.entries(reaching: paths, under: under)
+        } catch let error as TreeManifest.SubsetError {
+            throw SwiftModuleError(error)
+        }
         return .init(outputValues: [Self.files: .value(try TreeManifest(entries: subset).toJSON().intern())],
                      inputWireSpecs: [:])
     }

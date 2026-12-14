@@ -150,11 +150,133 @@ final class SwiftExplicitModulesTests: SemelSwiftTestCase {
 
     /// The SDK by every name, the platform's folder it is in, and the toolchain.
     func test_theMachineRootsAreTheSDKThePlatformAndTheToolchain() {
-        let roots = SwiftModuleScan.machineRoots(sdkPath: "/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk",
-                                                 swiftcPath: "/Toolchain/usr/bin/swiftc")
-        XCTAssertTrue(roots.contains("/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"), "\(roots)")
-        XCTAssertTrue(roots.contains("/Platforms/MacOSX.platform/Developer"), "\(roots)")
-        XCTAssertTrue(roots.contains("/Toolchain"), "\(roots)")
+        let roots = SwiftModuleScan.machineRoots(sdkPath: "/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk",
+                                                 swiftcPath: "/Developer/Toolchains/Default.xctoolchain/usr/bin/swiftc")
+        XCTAssertTrue(roots.contains("/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"), "\(roots)")
+        XCTAssertTrue(roots.contains("/Developer/Platforms/MacOSX.platform/Developer/Library/Frameworks"), "\(roots)")
+        XCTAssertFalse(roots.contains("/Developer/Platforms/MacOSX.platform/Developer"), "\(roots)")
+        XCTAssertTrue(roots.contains("/Developer/Toolchains/Default.xctoolchain"), "\(roots)")
+        // A platform the toolchain's fingerprint does not walk gives nothing of its own.
+        let elsewhere = SwiftModuleScan.machineRoots(sdkPath: "/Other/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk",
+                                                     swiftcPath: "/Developer/Toolchains/Default.xctoolchain/usr/bin/swiftc")
+        XCTAssertFalse(elsewhere.contains { $0.hasPrefix("/Other/Platforms/MacOSX.platform/Developer/Library") }, "\(elsewhere)")
+    }
+
+    // MARK: - What the keys cover of the machine
+
+    /// A fixture developer folder: a toolchain with a swiftc, its prebuilt modules for the
+    /// Mac, and the Mac platform with its SDK and its testing frameworks.
+    private struct DeveloperFixture {
+        let root: URL
+        var swiftc: URL { root.appendingPathComponent("Toolchains/Default.xctoolchain/usr/bin/swiftc") }
+        var sdk: URL { root.appendingPathComponent("Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk") }
+        var prebuilt: URL { root.appendingPathComponent("Toolchains/Default.xctoolchain/usr/lib/swift/macosx/prebuilt-modules") }
+
+        init() throws {
+            root = FileManager.default.temporaryDirectory.appendingPathComponent("semel-developer-\(UUID().uuidString)/Developer")
+            try write("#!/bin/sh\n", to: swiftc)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: swiftc.path)
+            try write("{}", to: sdk.appendingPathComponent("SDKSettings.json"))
+            try write("module XCTest {}", to: root.appendingPathComponent(
+                "Platforms/MacOSX.platform/Developer/Library/Frameworks/XCTest.framework/Modules/module.modulemap"))
+            try write("swiftmodule", to: prebuilt.appendingPathComponent("27.2/Foundation.swiftmodule/arm64e-apple-macos.swiftmodule"))
+        }
+
+        func write(_ text: String, to file: URL) throws {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: file)
+        }
+
+        func remove() {
+            try? FileManager.default.removeItem(at: root.deletingLastPathComponent())
+        }
+    }
+
+    /// Of the platform's `Developer` folder, a scan accepts only what swiftc's fingerprint
+    /// walks — which both the scanner's key and every builder's carry, through the swiftc
+    /// they name — so a file it accepts there that changes moves both keys. A file it does
+    /// not accept fails the scan, naming it.
+    func test_whatAScanAcceptsOfThePlatformIsInSwiftcsFingerprint() throws {
+        let fixture = try DeveloperFixture()
+        defer { fixture.remove() }
+        let platform = fixture.root.appendingPathComponent("Platforms/MacOSX.platform").path
+        let roots = SwiftModuleScan.machineRoots(sdkPath: fixture.sdk.path, swiftcPath: fixture.swiftc.path)
+        let platformRoots = roots.filter { $0.hasPrefix(platform + "/") && !$0.hasPrefix(fixture.sdk.path) }
+        XCTAssertFalse(platformRoots.isEmpty, "\(roots)")
+        for (index, folder) in platformRoots.enumerated() {
+            let before = SwiftCompilerPlugins.fingerprint(ofToolAt: fixture.swiftc.path)
+            let file = URL(fileURLWithPath: folder).appendingPathComponent("Added\(index).h")
+            try fixture.write("int added\(index);", to: file)
+            XCTAssertNotEqual(SwiftCompilerPlugins.fingerprint(ofToolAt: fixture.swiftc.path), before,
+                              "a file added under \(folder), which a scan accepts, moves no fingerprint")
+        }
+
+        let raw = try JSONDecoder().decode(SwiftModuleScan.Raw.self, from: Data(recordedScan.replacingOccurrences(of: "LIB", with: "")
+            .replacingOccurrences(of: "\"/private/tmp/box/modules/C/C.h\"",
+                                  with: "\"\(platform)/Developer/usr/include/Elsewhere.h\"").utf8))
+        XCTAssertThrowsError(try SwiftModuleScan(raw: raw, sdkPath: fixture.sdk.path, sandboxPaths: ["/private/tmp/box", "/tmp/box"],
+                                                 machineRoots: roots + ["/SDK/MacOSX.sdk", "/Toolchain"])) { error in
+            XCTAssertEqual(error as? SwiftModuleError,
+                           .pathOutsideSandbox(path: "\(platform)/Developer/usr/include/Elsewhere.h", module: "C"))
+        }
+    }
+
+    /// The toolchain's prebuilt modules for the SDK are in the scanner's key and in an
+    /// explicit compile's: a module there that changes moves both. An implicit compile keys
+    /// as it did.
+    func test_thePrebuiltModulesAreInTheScannersKeyAndTheExplicitCompiles() throws {
+        let fixture = try DeveloperFixture()
+        defer { fixture.remove() }
+        let located = ToolDescriptor(name: "swiftc", version: "located-swiftc", platform: "macOS", architecture: "arm64",
+                                     recursiveHash: nil)
+        ToolRunnerRegistry.instance.registerTool(descriptor: located, toolExecutor: try LocalFileSystemTool(localPath: fixture.swiftc.path))
+        // The SDK's walk without its memo, so an edit is seen within one process; the real
+        // SDK the configuration resolves to is left out of it.
+        let saved = sdkFingerprintProvider
+        defer { sdkFingerprintProvider = saved }
+        let fixturePath = fixture.root.path
+        sdkFingerprintProvider = { path in
+            path.hasPrefix(fixturePath) ? sdkContentFingerprint(ofDirectory: URL(fileURLWithPath: path)) : "the-sdk"
+        }
+        func keys(explicit: Bool) throws -> (scanner: String, compile: String) {
+            let configuration = ["toolDescriptor.name=swiftc", "toolDescriptor.version=located-swiftc", "toolDescriptor.platform=macOS",
+                                 "toolDescriptor.architecture=arm64", "moduleName=App", "sdk=macosx",
+                                 "explicitModules=\(explicit)"].joined(separator: "\n")
+            let input = ProcessInput(inputValues: [SwiftCompiler.configuration: ["config": .value(try configuration.intern())]])
+            let scanner = try SwiftModuleScanner(thisNode: NodeRecord(id: 4, kind: SwiftModuleScanner.kind))
+            return (try XCTUnwrap(try scanner.cacheKeyMaterial(input: input)),
+                    try XCTUnwrap(try compiler().cacheKeyMaterial(input: input)))
+        }
+        let before = try keys(explicit: true)
+        let implicitBefore = try keys(explicit: false)
+        XCTAssertTrue(before.scanner.contains("prebuiltModules="), before.scanner)
+        XCTAssertTrue(before.compile.contains("prebuiltModules="), before.compile)
+        XCTAssertFalse(implicitBefore.compile.contains("prebuiltModules="), implicitBefore.compile)
+
+        try fixture.write("another swiftmodule", to: fixture.prebuilt.appendingPathComponent(
+            "27.2/Foundation.swiftmodule/arm64e-apple-macos.swiftmodule"))
+        let after = try keys(explicit: true)
+        XCTAssertNotEqual(after.scanner, before.scanner)
+        XCTAssertNotEqual(after.compile, before.compile)
+        XCTAssertEqual(try keys(explicit: false).compile, implicitBefore.compile)
+    }
+
+    /// A tree that no longer holds a file a module reads fails as this package's error, as
+    /// a report classifies a module build's failure, not as the shared subset's.
+    func test_aFileMissingFromItsTreeIsTheModuleBuildsError() throws {
+        let files = try SwiftModuleFiles(thisNode: NodeRecord(id: 5, kind: SwiftModuleFiles.kind, properties: [
+            SwiftModuleFiles.underProperty: "modules", SwiftModuleFiles.pathsProperty: try ["modules/B/Gone.h"].toJSON(),
+        ]))
+        XCTAssertThrowsError(try files.process(input: ProcessInput(inputValues: [
+            SwiftModuleFiles.tree: [SwiftModuleFiles.treeWire: try tree(["B/B.h": ""])],
+        ]))) { error in
+            XCTAssertEqual(error as? SwiftModuleError, .fileNotInTree(path: "modules/B/Gone.h", under: "modules"))
+            guard case .unclassified(let type, let description) = ErrorDocument.condition(of: error) else {
+                return XCTFail("\(error)")
+            }
+            XCTAssertEqual(type, "SwiftModuleError")
+            XCTAssertEqual(description, "a module reads modules/B/Gone.h, which the tree laid under 'modules' does not hold")
+        }
     }
 
     // MARK: - The scan's command

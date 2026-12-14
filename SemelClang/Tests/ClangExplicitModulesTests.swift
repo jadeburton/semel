@@ -408,6 +408,23 @@ final class ClangExplicitModulesTests: SemelClangTestCase {
         }
     }
 
+    /// A tree that no longer holds a file a module reads fails as this package's error, as
+    /// a report classifies a module build's failure, not as the shared subset's.
+    func test_aFileMissingFromItsTreeIsTheModuleBuildsError() throws {
+        let files = try ClangModuleFiles(thisNode: NodeRecord(id: 5, kind: ClangModuleFiles.kind, properties: [
+            ClangModuleFiles.underProperty: "modules", ClangModuleFiles.pathsProperty: try ["modules/A/Gone.h"].toJSON(),
+        ]))
+        XCTAssertThrowsError(try files.process(input: ProcessInput(inputValues: [
+            ClangModuleFiles.tree: [ClangModuleFiles.treeWire: try tree(["A/A.h": ""])],
+        ]))) { error in
+            XCTAssertEqual(error as? ClangModuleError, .fileNotInTree(path: "modules/A/Gone.h", under: "modules"))
+            guard case .unclassified(let type, _) = ErrorDocument.condition(of: error) else {
+                return XCTFail("\(error)")
+            }
+            XCTAssertEqual(type, "ClangModuleError")
+        }
+    }
+
     /// The scanner's key holds the folders its scan's absolute paths may be in, read off
     /// this machine — the toolchain where clang is, the SDK by each of its names — so a scan
     /// naming them is never handed back where they are elsewhere.

@@ -29,6 +29,9 @@ import SemelDatabaseModels
 /// toolchain's (`SwiftModuleScan.init(raw:sdkPath:sandboxPaths:machineRoots:)`).
 public struct SwiftModuleScanner: Node {
     public static let kind: UInt = 66
+    /// 2: the key holds the toolchain's prebuilt modules, and of the platform's `Developer`
+    /// folder a scan accepts only what swiftc's fingerprint covers.
+    public static let implementationVersion = 2
 
     static let scan     = "scan"
     static let errorLog = "errorLog"
@@ -150,9 +153,34 @@ public struct SwiftModuleScanner: Node {
         return "machineRoots=\(roots.joined(separator: ","))"
     }
 
+    /// `prebuiltModules=<fingerprint>`: the toolchain's prebuilt Swift modules for the SDK a
+    /// configuration names, `<toolchain>/usr/lib/swift/<sdk>/prebuilt-modules`, which no byte
+    /// of swiftc says. They decide what an explicit compile loads for the SDK's Swift
+    /// modules, and which of them a scan finds a compiled module for — a module without one
+    /// leaves the compile implicit — so the scanner and an explicit compile key on them.
+    /// `none` when the toolchain has no such folder; nil when this machine has no such
+    /// swiftc, which fails the run.
+    static func prebuiltModulesCacheKeyMaterial(configuration properties: [String: String]) -> String? {
+        guard let swiftcPath = swiftcPath(configuration: properties) else {
+            return nil
+        }
+        let folder = prebuiltModulesFolder(swiftcPath: swiftcPath, sdk: properties["sdk"] ?? defaultSDKName)
+        return "prebuiltModules=\(machineFolderFingerprint(atPath: folder) ?? "none")"
+    }
+
+    /// `<toolchain>/usr/lib/swift/<sdk>/prebuilt-modules` for a swiftc at
+    /// `<toolchain>/usr/bin/swiftc` and an SDK named as `xcrun` names it (`macosx`,
+    /// `iphonesimulator`), which is how the toolchain names the folders.
+    static func prebuiltModulesFolder(swiftcPath: String, sdk: String) -> String {
+        URL(fileURLWithPath: swiftcPath).resolvingSymlinksInPath()
+            .deletingLastPathComponent()   // bin
+            .deletingLastPathComponent()   // usr
+            .appendingPathComponent("lib/swift").appendingPathComponent(sdk).appendingPathComponent("prebuilt-modules").path
+    }
+
     /// The path of the swiftc a configuration names, from the runner registered for it; nil
     /// when this machine has none, or it is no tool on disk.
-    private static func swiftcPath(configuration properties: [String: String]) -> String? {
+    static func swiftcPath(configuration properties: [String: String]) -> String? {
         guard let identity = ToolDescriptor.Identity(properties: properties),
               let descriptor = ToolRunnerRegistry.instance.registeredDescriptor(matching: identity),
               let tool = try? ToolRunnerRegistry.instance.tool(descriptor: descriptor,

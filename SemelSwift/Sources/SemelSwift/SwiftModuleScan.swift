@@ -347,29 +347,54 @@ public struct SwiftModuleScan: PolySerializable, Equatable {
     }
 
     /// The folders a scan's absolute paths may be in, for an SDK at `sdkPath` and a swiftc
-    /// at `swiftcPath`: the SDK by every name it has (`sdkPathNames`), the platform's
-    /// `Developer` folder it is in — the testing frameworks a package's compile searches —
-    /// and the toolchain the swiftc is in, each by both its paths.
+    /// at `swiftcPath`, each by both its paths: the SDK by every name it has
+    /// (`sdkPathNames`), whose contents the SDK's fingerprint covers; the toolchain the
+    /// swiftc is in; and of the SDK's platform, only what the swiftc's own fingerprint
+    /// covers (`SwiftCompilerPlugins`: its plugins and the testing modules a package's
+    /// compile searches) — and only when that platform is one the fingerprint walks, the
+    /// one beside the toolchain. A file elsewhere in the platform's `Developer` folder is
+    /// in no key, so a scan naming one fails naming it rather than publish what a changed
+    /// header would not move.
     ///
     /// Read off this machine's disk, and so in the scanner's key as it is read
     /// (`SwiftModuleScanner.machineRootsCacheKeyMaterial`): which paths a scan accepts, and
     /// which it publishes, is then a function of what the key holds.
     static func machineRoots(sdkPath: String, swiftcPath: String) -> [String] {
         var roots = sdkPathNames(sdkPath: sdkPath)
-        if !sdkPath.isEmpty {
-            // `<platform>/Developer/SDKs/<name>.sdk`: two folders up is the platform's.
-            let developer = URL(fileURLWithPath: sdkPath).deletingLastPathComponent().deletingLastPathComponent()
-            roots += [developer.path, developer.resolvingSymlinksInPath().path]
-        }
         // `<toolchain>/usr/bin/swiftc`: three folders up is the toolchain.
         let toolchain = URL(fileURLWithPath: swiftcPath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent()
         roots += [toolchain.path, toolchain.resolvingSymlinksInPath().path]
+        if !sdkPath.isEmpty, let platforms = SwiftCompilerPlugins.platformsFolder(besideToolchain: toolchain) {
+            // `<platform>/Developer/SDKs/<name>.sdk`: three folders up is the platform.
+            let platform = URL(fileURLWithPath: sdkPath).deletingLastPathComponent().deletingLastPathComponent()
+                .deletingLastPathComponent()
+            let walked = platforms.resolvingSymlinksInPath().standardizedFileURL.path
+            if platform.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL.path == walked {
+                for relative in SwiftCompilerPlugins.platformPaths + SwiftCompilerPlugins.testingPaths {
+                    let folder = platform.appendingPathComponent(relative)
+                    roots += [folder.path, folder.resolvingSymlinksInPath().path]
+                }
+            }
+        }
         return Array(Set(roots)).sorted()
     }
 }
 
 // MARK: - Errors
+
+extension SwiftModuleError {
+    /// The shared subset's failure (`TreeManifest.entries(reaching:under:)`) as this
+    /// package's, so a report classifies it with the module build it stopped.
+    init(_ subset: TreeManifest.SubsetError) {
+        switch subset {
+        case .fileNotInTree(let path, let under):
+            self = .fileNotInTree(path: path, under: under)
+        case .linksDoNotEnd(let path, let under, let steps):
+            self = .linksDoNotEnd(path: path, under: under, steps: steps)
+        }
+    }
+}
 
 /// What can go wrong between a module's scan and the clang modules built from it, each
 /// naming what to look at.
@@ -384,6 +409,10 @@ enum SwiftModuleError: Error, CustomStringConvertible, Equatable {
     case dependencyNotScanned(module: String?, dependency: String)
     /// A file a module reads that the compile placed without a source it can name.
     case moduleReadsAFileWithoutASource(module: String, path: String)
+    /// A file a module reads that the tree it was placed from no longer holds.
+    case fileNotInTree(path: String, under: String)
+    /// A path whose links lead on past `steps` of them without reaching a file: a cycle.
+    case linksDoNotEnd(path: String, under: String, steps: Int)
     /// A module the scan says imports itself, through `chain`.
     case dependencyCycle(chain: [String])
     /// What swiftc wrote could not be read.
@@ -408,6 +437,10 @@ enum SwiftModuleError: Error, CustomStringConvertible, Equatable {
             return "the scan names the module \(dependency), which it does not describe"
         case .moduleReadsAFileWithoutASource(let module, let path):
             return "the module \(module) reads \(path), which the compile placed from nothing it can hand to a module build"
+        case .fileNotInTree(let path, let under):
+            return TreeManifest.SubsetError.fileNotInTree(path: path, under: under).description
+        case .linksDoNotEnd(let path, let under, let steps):
+            return TreeManifest.SubsetError.linksDoNotEnd(path: path, under: under, steps: steps).description
         case .dependencyCycle(let chain):
             return "the scan has a module importing itself: \(chain.joined(separator: " → "))"
         case .scanUnreadable(let reason):

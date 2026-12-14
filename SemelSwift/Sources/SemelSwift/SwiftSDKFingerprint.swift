@@ -44,12 +44,17 @@ private func swiftToolCacheKeyMaterial(configuration properties: [String: String
 }
 
 extension SwiftCompiler {
-    /// The Swift tools' lines, and the index store library's when the call graph is asked
-    /// for (B-172): a compile that does not ask keys as it did.
+    /// The Swift tools' lines, the index store library's when the call graph is asked for
+    /// (B-172), and the toolchain's prebuilt modules when the clang modules are explicit
+    /// (#276), whose compile loads the SDK's Swift modules from them with nothing to build
+    /// one from: a compile that asks for neither keys as it did.
     public func cacheKeyMaterial(input: ProcessInput) throws -> String? {
         let properties = try configurationProperties(input: input, configurationPort: Self.configuration)
+        let prebuilt = properties["explicitModules"] == "true"
+            ? SwiftModuleScanner.prebuiltModulesCacheKeyMaterial(configuration: properties)
+            : nil
         return swiftToolCacheKeyMaterial(configuration: properties,
-                                         extraLines: [Self.indexStoreCacheKeyMaterial(configuration: properties)])
+                                         extraLines: [Self.indexStoreCacheKeyMaterial(configuration: properties), prebuilt])
     }
 }
 
@@ -59,7 +64,8 @@ extension SwiftModuleScanner {
     public func cacheKeyMaterial(input: ProcessInput) throws -> String? {
         let properties = try configurationProperties(input: input, configurationPort: SwiftCompiler.configuration)
         return swiftToolCacheKeyMaterial(configuration: properties,
-                                         extraLines: [Self.machineRootsCacheKeyMaterial(configuration: properties)])
+                                         extraLines: [Self.machineRootsCacheKeyMaterial(configuration: properties),
+                                                      Self.prebuiltModulesCacheKeyMaterial(configuration: properties)])
     }
 }
 

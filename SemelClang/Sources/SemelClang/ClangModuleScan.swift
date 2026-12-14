@@ -257,6 +257,19 @@ public struct ClangModuleScan: PolySerializable, Equatable {
 
 // MARK: - Errors
 
+extension ClangModuleError {
+    /// The shared subset's failure (`TreeManifest.entries(reaching:under:)`) as this
+    /// package's, so a report classifies it with the module build it stopped.
+    init(_ subset: TreeManifest.SubsetError) {
+        switch subset {
+        case .fileNotInTree(let path, let under):
+            self = .fileNotInTree(path: path, under: under)
+        case .linksDoNotEnd(let path, let under, let steps):
+            self = .linksDoNotEnd(path: path, under: under, steps: steps)
+        }
+    }
+}
+
 /// What can go wrong between a source's scan and the modules built from it, each naming
 /// what to look at.
 enum ClangModuleError: Error, CustomStringConvertible, Equatable {
@@ -271,6 +284,10 @@ enum ClangModuleError: Error, CustomStringConvertible, Equatable {
     /// A file a module reads that the preprocessor placed without a source it can name —
     /// a link of the header map, which the preprocessor makes itself.
     case moduleReadsAFileWithoutASource(module: String, path: String)
+    /// A file a module reads that the tree it was placed from no longer holds.
+    case fileNotInTree(path: String, under: String)
+    /// A path whose links lead on past `steps` of them without reaching a file: a cycle.
+    case linksDoNotEnd(path: String, under: String, steps: Int)
     /// A module the scan says imports itself, through `chain`.
     case dependencyCycle(chain: [String])
     /// What the scanner wrote could not be read.
@@ -296,6 +313,10 @@ enum ClangModuleError: Error, CustomStringConvertible, Equatable {
         case .moduleReadsAFileWithoutASource(let module, let path):
             return "the module \(module) reads \(path), which the preprocessor makes itself and cannot hand to a module build "
                  + "(ISSUE: a header-map link read by a module)"
+        case .fileNotInTree(let path, let under):
+            return TreeManifest.SubsetError.fileNotInTree(path: path, under: under).description
+        case .linksDoNotEnd(let path, let under, let steps):
+            return TreeManifest.SubsetError.linksDoNotEnd(path: path, under: under, steps: steps).description
         case .dependencyCycle(let chain):
             return "the scan has a module importing itself: \(chain.joined(separator: " → "))"
         case .scanUnreadable(let reason):

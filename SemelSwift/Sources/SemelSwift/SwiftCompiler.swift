@@ -377,7 +377,8 @@ struct SwiftCompiler: Node {
     /// 23: with `explicitModules`, the module is scanned, the clang modules it reaches are
     /// built by nodes of their own on the new dynamic ports `moduleScan` and
     /// `precompiledModules`, and the compile loads their `.pcm` files (#276, milestone 3).
-    public static let implementationVersion = 23
+    /// 24: an explicit compile keys on the toolchain's prebuilt modules.
+    public static let implementationVersion = 24
 
     /// The implicit module cache, a folder of the sandbox, as clang's is
     /// (`ClangLanguageFeatures.moduleCachePath`): the Clang modules and the SDK's modules a
