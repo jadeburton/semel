@@ -221,6 +221,8 @@ struct ClangModuleBuilderSpecs {
     private let input: ProcessInput
     private let toolProperties: [String: String]
     private var made: [String: GraphSpecNode] = [:]
+    /// The modules whose specs are being made, outermost first.
+    private var making: [String] = []
 
     init(scan: ClangModuleScan, inputs: ClangPreprocessor.ClangPreprocessorInputs) throws {
         modulesByName = Dictionary(scan.modules.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
@@ -237,14 +239,21 @@ struct ClangModuleBuilderSpecs {
         toolProperties = properties
     }
 
-    /// The builder of the module `name`, its dependencies' builders inside it.
+    /// The builder of the module `name`, its dependencies' builders inside it. A scan whose
+    /// modules import each other in a circle has no such spec, and fails naming the circle
+    /// rather than recurse until the server's stack runs out.
     mutating func spec(of name: String) throws -> GraphSpecNode {
         if let spec = made[name] {
             return spec
         }
+        if let start = making.firstIndex(of: name) {
+            throw ClangModuleError.dependencyCycle(chain: Array(making[start...]) + [name])
+        }
         guard let module = modulesByName[name] else {
             throw ClangModuleError.dependencyNotScanned(module: nil, dependency: name)
         }
+        making.append(name)
+        defer { making.removeLast() }
         var properties = toolProperties
         properties[ClangModuleBuilder.moduleProperty]    = module.name
         properties[ClangModuleBuilder.argumentsProperty] = try module.arguments.toJSON()

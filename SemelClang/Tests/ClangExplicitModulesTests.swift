@@ -17,7 +17,8 @@ final class ClangExplicitModulesTests: SemelClangTestCase {
 
     private let descriptor = ToolDescriptor(name: "clang", version: "test-clang", platform: "macOS", architecture: "arm64",
                                             recursiveHash: nil)
-    private var executor: RecordingToolRunner!
+    /// Made afresh for each test in `setUpWithError`.
+    private var executor = RecordingToolRunner()
 
     override func setUpWithError() throws {
         try super.setUpWithError()
@@ -358,6 +359,77 @@ final class ClangExplicitModulesTests: SemelClangTestCase {
         for name in ["A", "Foundation"] {
             XCTAssertNotEqual(first[name], otherDefines[name], name)
         }
+    }
+
+    /// The scan's command keeps its module cache inside the sandbox, as the preprocessor's
+    /// does: given none, libclang falls back to the user's cache folder, outside every
+    /// sandbox and shared by every scan.
+    func test_theScansModuleCacheIsInsideTheSandbox() throws {
+        let configuration = try ClangPreprocessorConfiguration(properties: [
+            "toolDescriptor.name": "clang", "toolDescriptor.version": "test-clang", "toolDescriptor.platform": "macOS",
+            "toolDescriptor.architecture": "arm64", "target": "arm64-apple-macos14.0", "cStandard": "c17",
+            "modules": "true", "explicitModules": "true",
+        ])
+        let command = try ClangPreprocessor.command(configuration: configuration,
+                                                    sourceFile: FileNameAndContent(filePath: "input:/app/Main.m", hash: ""),
+                                                    headerFiles: [], headerFolderPaths: [],
+                                                    placed: ClangPreprocessor.PlacedHeaders(), loading: .scanned)
+        let cachePaths = command.arguments.filter { $0.hasPrefix("-fmodules-cache-path=") }
+        XCTAssertEqual(cachePaths, ["-fmodules-cache-path=\(ToolSandbox.derivedStateFolderName)/clang-module-cache"],
+                       "\(command.arguments)")
+        XCTAssertTrue(cachePaths.allSatisfy { !$0.dropFirst("-fmodules-cache-path=".count).hasPrefix("/") })
+    }
+
+    /// A scan whose modules import each other in a circle fails the preprocess naming the
+    /// circle, where the builders' specs would recurse until the stack ran out.
+    func test_aDependencyCycleInTheScanFailsNamingIt() throws {
+        let scan = ClangModuleScan(imports: ["A"], modules: [
+            .init(name: "A", moduleMap: "modules/A/module.modulemap", arguments: ["-cc1"], dependencies: ["B"], inputFiles: []),
+            .init(name: "B", moduleMap: "modules/B/module.modulemap", arguments: ["-cc1"], dependencies: ["A"], inputFiles: []),
+        ], textualFiles: [])
+        XCTAssertThrowsError(try preprocessor().process(input: try preprocessorInput(settings: explicitSettings, extra: [
+            ClangPreprocessor.moduleScan: [ClangPreprocessor.moduleScanWire: .value(try scan.toJSON().intern())],
+        ]))) { error in
+            XCTAssertEqual(error as? ClangModuleError, .dependencyCycle(chain: ["A", "B", "A"]))
+        }
+    }
+
+    /// A path whose links lead round in a circle fails naming it, rather than publish the
+    /// files reached so far.
+    func test_aLinkCycleInATreeFailsNamingThePath() {
+        let manifest = TreeManifest(entries: [
+            TreeManifestEntry(path: "Kit.framework/Headers", symbolicLinkTarget: "Other"),
+            TreeManifestEntry(path: "Kit.framework/Other", symbolicLinkTarget: "Headers"),
+        ])
+        XCTAssertThrowsError(try ClangModuleFiles.entries(at: ["frameworks/Kit.framework/Headers/Kit.h"], of: manifest,
+                                                          under: "frameworks")) { error in
+            XCTAssertEqual(error as? ClangModuleError,
+                           .linksDoNotEnd(path: "frameworks/Kit.framework/Headers/Kit.h", under: "frameworks",
+                                          steps: ClangModuleFiles.linkStepLimit))
+        }
+    }
+
+    /// The scanner's key holds the folders its scan's absolute paths may be in, read off
+    /// this machine — the toolchain where clang is, the SDK by each of its names — so a scan
+    /// naming them is never handed back where they are elsewhere.
+    func test_theScannersKeyHoldsTheMachineRootsItAcceptsPathsIn() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("semel-toolchain-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let clang = folder.appendingPathComponent("Toolchain/usr/bin/clang")
+        try FileManager.default.createDirectory(at: clang.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("#!/bin/sh\n".utf8).write(to: clang)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: clang.path)
+        let located = ToolDescriptor(name: "clang", version: "located-clang", platform: "macOS", architecture: "arm64",
+                                     recursiveHash: nil)
+        ToolRunnerRegistry.instance.registerTool(descriptor: located, toolExecutor: try LocalFileSystemTool(localPath: clang.path))
+
+        let material = try XCTUnwrap(ClangModuleScanner.machineRootsCacheKeyMaterial(configuration: [
+            "toolDescriptor.name": "clang", "toolDescriptor.version": "located-clang", "toolDescriptor.platform": "macOS",
+            "toolDescriptor.architecture": "arm64", "sdkPath": "/SDK/MacOSX.sdk",
+        ]))
+        XCTAssertTrue(material.hasPrefix("machineRoots="), material)
+        XCTAssertTrue(material.contains(folder.appendingPathComponent("Toolchain").path), material)
+        XCTAssertTrue(material.contains("/SDK/MacOSX.sdk"), material)
     }
 
     /// A module reading a file the preprocessor makes itself — a link of the header map —

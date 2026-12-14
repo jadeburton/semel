@@ -16,8 +16,8 @@ import SemelDatabaseModels
 /// (`ProcessInput.source(ofWire:onPort:)`), on a port of the same name here, and each header
 /// the walk or the include finder found as the `StaticFile` the preprocessor demanded. So
 /// the sandbox here is the preprocessor's, file for file, and the command is the one it runs
-/// with its modules implicit, built by the same function (`ClangPreprocessor.command`), less
-/// the module cache, which a scan never builds into. One scanner per source; two
+/// with its modules implicit, built by the same function (`ClangPreprocessor.command`), its
+/// module cache inside the sandbox like the preprocessor's. One scanner per source; two
 /// preprocessors of one source with one wiring share it.
 ///
 /// The scanner is the one Xcode's explicit build calls, in the toolchain's `libclang.dylib`:
@@ -109,15 +109,39 @@ public struct ClangModuleScanner: Node {
     /// `libclang=<fingerprint>` for the clang a configuration names; nil when this machine
     /// has no such clang, which fails the scan when it runs.
     static func libclangCacheKeyMaterial(configuration properties: [String: String]) -> String? {
-        guard let identity = ToolDescriptor.Identity(properties: properties),
-              let descriptor = ToolRunnerRegistry.instance.registeredDescriptor(matching: identity),
-              let tool = try? ToolRunnerRegistry.instance.tool(descriptor: descriptor,
-                                                               namespace: ClangPreprocessorConfiguration.settingNamespace),
-              let clangPath = (tool as? LocalFileSystemTool)?.toolPath,
+        guard let clangPath = clangPath(configuration: properties),
               let fingerprint = toolBinaryFingerprint(ofFileAt: libclangPath(besideClangAt: clangPath)) else {
             return nil
         }
         return "libclang=\(fingerprint)"
+    }
+
+    /// `machineRoots=<folders>`: where a scan's absolute paths may be, as
+    /// `ClangModuleScan.machineRoots` finds them on this machine for the clang and the SDK a
+    /// configuration names. The scan keeps those paths — `-resource-dir` in the toolchain, a
+    /// framework's map by whichever of the SDK's names clang met it by — so what it publishes
+    /// depends on where the toolchain is and on the names the SDK's folder has beside it,
+    /// neither of which the fingerprints say: they are in the key by their paths, and an
+    /// Xcode moved, or another machine's, never hands back a scan naming folders it lacks.
+    /// Nil when this machine has no such clang, which fails the scan when it runs.
+    static func machineRootsCacheKeyMaterial(configuration properties: [String: String]) -> String? {
+        guard let clangPath = clangPath(configuration: properties) else {
+            return nil
+        }
+        let roots = ClangModuleScan.machineRoots(sdkPath: properties[sdkPathSettingKey], clangPath: clangPath)
+        return "machineRoots=\(roots.joined(separator: ","))"
+    }
+
+    /// The path of the clang a configuration names, from the runner registered for it; nil
+    /// when this machine has none, or it is no tool on disk.
+    private static func clangPath(configuration properties: [String: String]) -> String? {
+        guard let identity = ToolDescriptor.Identity(properties: properties),
+              let descriptor = ToolRunnerRegistry.instance.registeredDescriptor(matching: identity),
+              let tool = try? ToolRunnerRegistry.instance.tool(descriptor: descriptor,
+                                                               namespace: ClangPreprocessorConfiguration.settingNamespace) else {
+            return nil
+        }
+        return (tool as? LocalFileSystemTool)?.toolPath
     }
 
     /// The `libclang.dylib` of the toolchain the clang at `clangPath` belongs to:

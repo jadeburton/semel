@@ -80,11 +80,13 @@ public struct ClangModuleFiles: Node {
             // A link names a path relative to its own folder, and may lead through another:
             // a bounded walk, so a cycle of links ends in an error rather than a hang.
             var steps = 0
-            resolving: while steps < 64 {
+            var reachedAFile = false
+            resolving: while steps < Self.linkStepLimit {
                 steps += 1
                 if let entry = byPath[path] {
                     kept[path] = entry
                     guard let target = entry.symbolicLinkTarget else {
+                        reachedAFile = true
                         break resolving
                     }
                     path = Self.resolved(target, from: Path(path).deletingLastComponent?.string ?? "")
@@ -104,9 +106,15 @@ public struct ClangModuleFiles: Node {
                 }
                 throw ClangModuleError.fileNotInTree(path: wanted, under: under)
             }
+            guard reachedAFile else {
+                throw ClangModuleError.linksDoNotEnd(path: wanted, under: under, steps: Self.linkStepLimit)
+            }
         }
         return kept.keys.sorted().compactMap { kept[$0] }
     }
+
+    /// How many links one path may pass through: more is a cycle, or as good as one.
+    static let linkStepLimit = 64
 
     /// `target`, a link's, from the link's folder `folder`, with `.` and `..` resolved.
     static func resolved(_ target: String, from folder: String) -> String {

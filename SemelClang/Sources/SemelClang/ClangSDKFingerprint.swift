@@ -51,13 +51,15 @@ extension ClangCompiler {
 extension ClangModuleScanner {
     /// clang's and the SDK's fingerprints, as the preprocessor's key takes them
     /// (`toolBinaryCacheKeyMaterial`, `sdkCacheKeyMaterial`); the libclang the scan loads, a
-    /// machine fact of the kind `indexStore=` is for a call graph; and the scanner program's
-    /// bytes (#276).
+    /// machine fact of the kind `indexStore=` is for a call graph; the folders the scan's
+    /// absolute paths are in, the toolchain's and the SDK's by each of its names
+    /// (`machineRootsCacheKeyMaterial`); and the scanner program's bytes (#276).
     public func cacheKeyMaterial(input: ProcessInput) throws -> String? {
         var lines = [try clangToolCacheKeyMaterial(input: input, configurationPort: Self.configuration)].compactMap { $0 }
-        if case .value(let hash)? = try input.onlyWire(onOptionalPort: Self.configuration)?.value,
-           let library = Self.libclangCacheKeyMaterial(configuration: [String: String](plainText: try hash.resolveAsString())) {
-            lines.append(library)
+        if case .value(let hash)? = try input.onlyWire(onOptionalPort: Self.configuration)?.value {
+            let properties = [String: String](plainText: try hash.resolveAsString())
+            lines += [Self.libclangCacheKeyMaterial(configuration: properties),
+                      Self.machineRootsCacheKeyMaterial(configuration: properties)].compactMap { $0 }
         }
         lines.append(ShippedBinary.clangScanner.cacheKeyMaterial)
         return lines.joined(separator: "\n")

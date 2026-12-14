@@ -65,8 +65,10 @@ struct ClangLanguageFeatures {
     enum ModuleLoading: Equatable {
         /// clang builds each into the module cache inside the sandbox, as it meets it.
         case implicit
-        /// The command the dependency scanner is given: the implicit one without the cache,
-        /// which the scanner never builds into (`ClangModuleScanner`).
+        /// The command the dependency scanner is given (`ClangModuleScanner`): the implicit
+        /// one, its module cache inside the sandbox too. Without a cache path, libclang falls
+        /// back to the user's cache folder (`clang/ModuleCache` under
+        /// `DARWIN_USER_CACHE_DIR`), state outside the sandbox that every scan would share.
         case scanned
         /// Each from a `.pcm` built for it, by name: `-fno-implicit-modules` and one
         /// `-fmodule-file=<Name>=<path>` per module, sorted by name — a file clang loads
@@ -87,10 +89,8 @@ struct ClangLanguageFeatures {
         if loadsModules(forLanguage: language) {
             arguments.append("-fmodules")
             switch loading {
-            case .implicit:
+            case .implicit, .scanned:
                 arguments.append("-fmodules-cache-path=\(Self.moduleCachePath)")
-            case .scanned:
-                break
             case .explicit(let moduleFiles, let moduleMaps):
                 arguments.append("-fno-implicit-modules")
                 for name in moduleFiles.keys.sorted() {

@@ -241,6 +241,10 @@ public struct ClangModuleScan: PolySerializable, Equatable {
     /// every other name its folder has beside it — the platform's `MacOSX.sdk` is a link to
     /// `MacOSX27.2.sdk`, and clang names a framework's module map by either — and the
     /// toolchain the clang is in, by both its paths.
+    ///
+    /// Read off this machine's disk, and so in the scanner's key as it is read
+    /// (`ClangModuleScanner.machineRootsCacheKeyMaterial`): which paths a scan accepts, and
+    /// which it publishes, is then a function of what the key holds.
     static func machineRoots(sdkPath: String?, clangPath: String) -> [String] {
         var roots: [String] = []
         if let sdkPath, !sdkPath.isEmpty {
@@ -281,6 +285,10 @@ enum ClangModuleError: Error, CustomStringConvertible, Equatable {
     case moduleReadsAFileWithoutASource(module: String, path: String)
     /// A file a module reads that the tree it was placed from no longer holds.
     case fileNotInTree(path: String, under: String)
+    /// A path whose links lead on past `steps` of them without reaching a file: a cycle.
+    case linksDoNotEnd(path: String, under: String, steps: Int)
+    /// A module the scan says imports itself, through `chain`.
+    case dependencyCycle(chain: [String])
     /// What the scanner wrote could not be read.
     case scanUnreadable(reason: String)
     /// The clang the configuration names is not a tool on this machine's disk, so the
@@ -306,6 +314,10 @@ enum ClangModuleError: Error, CustomStringConvertible, Equatable {
                  + "(ISSUE: a header-map link read by a module)"
         case .fileNotInTree(let path, let under):
             return "a module reads \(path), which the tree laid under '\(under)' does not hold"
+        case .linksDoNotEnd(let path, let under, let steps):
+            return "a module reads \(path), whose links in the tree laid under '\(under)' reach no file within \(steps) steps"
+        case .dependencyCycle(let chain):
+            return "the scan has a module importing itself: \(chain.joined(separator: " → "))"
         case .scanUnreadable(let reason):
             return "the module scan could not be read: \(reason)"
         case .clangPathUnknown:
