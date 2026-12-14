@@ -54,8 +54,11 @@ final class ClangModuleChainTests: SemelClangTestCase {
             "B/module.modulemap": "module B { header \"B.h\" export * }\n",
             "B/B.h": "@import C;\nstatic inline int b_value(void) { return c_value() + 2; }\n",
             "A/module.modulemap": "module A { header \"A.h\" export * }\n",
+            // `a_old` is deprecated, so a compile calling it warns with a note pointing into
+            // this header — whose text the compile must then have.
             "A/A.h": "@import B;\n#ifdef FEATURE_X\nstatic inline int a_value(void) { return b_value() + 100; }\n"
-                   + "#else\nstatic inline int a_value(void) { return b_value() + 1; }\n#endif\n",
+                   + "#else\nstatic inline int a_value(void) { return b_value() + 1; }\n#endif\n"
+                   + "__attribute__((deprecated(\"use a_value\"))) static inline int a_old(void) { return 0; }\n",
         ]
         let entries = try files.map { TreeManifestEntry(path: $0.key, hash: try $0.value.intern(), mode: FileMetadata.defaultMode) }
         return .value(try TreeManifest(entries: entries).toJSON().intern())
@@ -76,7 +79,7 @@ final class ClangModuleChainTests: SemelClangTestCase {
         }
         return [
             ClangPreprocessor.configuration:    ["config": .value(try settings(defines: defines).intern())],
-            ClangPreprocessor.sourceFileInput:  [source: .value(try "@import A;\n#import <Foundation/Foundation.h>\nint main(void) { NSLog(@\"%d\", a_value()); return 0; }\n".intern())],
+            ClangPreprocessor.sourceFileInput:  [source: .value(try "@import A;\n#import <Foundation/Foundation.h>\nint main(void) { NSLog(@\"%d\", a_value()); return a_old(); }\n".intern())],
             ClangPreprocessor.includeFileLists: [source: .value(try "".intern())],
             ClangPreprocessor.headerInputFiles: [:],
             ClangPreprocessor.moduleTrees:      ["Chain": try moduleTree()],

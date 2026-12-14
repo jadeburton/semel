@@ -118,11 +118,13 @@ public struct ClangModuleScan: PolySerializable, Equatable {
             if moduleMap.hasPrefix("/"), !Self.isBelow(moduleMap, anyOf: machineRoots) {
                 throw ClangModuleError.pathOutsideSandbox(path: moduleMap, module: module.name)
             }
+            let inputFiles = try relative(module.files, module: module.name)
             modules.append(Module(name:         module.name,
                                   moduleMap:    moduleMap,
-                                  arguments:    Self.canonicalArguments(module.arguments, module: module.name),
+                                  arguments:    Self.canonicalArguments(module.arguments, module: module.name,
+                                                                        embedsFiles: !inputFiles.isEmpty),
                                   dependencies: Set(module.dependencies).sorted(),
-                                  inputFiles:   try relative(module.files, module: module.name)))
+                                  inputFiles:   inputFiles))
         }
         for module in modules {
             if let unknown = module.dependencies.first(where: { !names.contains($0) }) {
@@ -150,7 +152,14 @@ public struct ClangModuleScan: PolySerializable, Equatable {
     /// the sandbox already relative, which the scanner makes them, the `.pcm` is the same
     /// bytes in every sandbox (the design's finding 6). Everything else clang put there
     /// stays as clang put it.
-    static func canonicalArguments(_ arguments: [String], module: String) -> [String] {
+    ///
+    /// `embedsFiles`, for a module that reads files below the sandbox, adds
+    /// `-fmodules-embed-all-files`: the `.pcm` carries their text, so a consumer holding
+    /// only the `.pcm` files — a compile, which reads preprocessed text — can still show a
+    /// diagnostic pointing into one of the module's headers. Without it clang reads the
+    /// header to print the note and, not finding it, calls the `.pcm` corrupt. The SDK's
+    /// modules read only the SDK, which is where it always is, so they embed nothing.
+    static func canonicalArguments(_ arguments: [String], module: String, embedsFiles: Bool) -> [String] {
         let compilationDirectoryFlags = ["-fdebug-compilation-dir", "-fcoverage-compilation-dir"]
         var canonical: [String] = []
         var index = 0
@@ -166,7 +175,8 @@ public struct ClangModuleScan: PolySerializable, Equatable {
                 index += 1
                 continue
             }
-            if compilationDirectoryFlags.contains(where: { argument.hasPrefix($0 + "=") }) || argument == "-fmodule-file-home-is-cwd" {
+            if compilationDirectoryFlags.contains(where: { argument.hasPrefix($0 + "=") })
+                || argument == "-fmodule-file-home-is-cwd" || argument == "-fmodules-embed-all-files" {
                 continue
             }
             let moduleFilePrefix = "-fmodule-file="
@@ -179,6 +189,9 @@ public struct ClangModuleScan: PolySerializable, Equatable {
                 }
             }
             canonical.append(argument)
+        }
+        if embedsFiles {
+            canonical.append("-fmodules-embed-all-files")
         }
         canonical.append("-fmodule-file-home-is-cwd")
         canonical += compilationDirectoryFlags.map { "\($0)=\(ToolSandbox.canonicalRootName)" }

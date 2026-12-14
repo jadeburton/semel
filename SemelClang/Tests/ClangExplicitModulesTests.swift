@@ -59,8 +59,12 @@ final class ClangExplicitModulesTests: SemelClangTestCase {
             "-emit-module", "-x", "objective-c", "modules/A/module.modulemap", "-isysroot", "/SDK/MacOSX.sdk", "-resource-dir",
             "/Toolchain/usr/lib/clang/21", "-fmodule-file=B=explicit-modules/B.pcm", "-fmodules",
             "-fmodule-name=A", "-fno-implicit-modules", "-D", "FEATURE_X", "-fdepfile-entry=/SDK/MacOSX.sdk/SDKSettings.json",
-            "-fmodule-file-home-is-cwd", "-fdebug-compilation-dir=/semel", "-fcoverage-compilation-dir=/semel",
+            "-fmodules-embed-all-files", "-fmodule-file-home-is-cwd", "-fdebug-compilation-dir=/semel",
+            "-fcoverage-compilation-dir=/semel",
         ])
+        // A module reading nothing below the sandbox — the SDK's — embeds nothing.
+        XCTAssertFalse(ClangModuleScan.canonicalArguments(["-cc1"], module: "Foundation", embedsFiles: false)
+                           .contains("-fmodules-embed-all-files"))
         XCTAssertEqual(module.inputFiles, ["modules/A/A.h", "modules/A/module.modulemap", "modules/B/module.modulemap"])
         XCTAssertEqual(module.dependencies, ["B"])
         XCTAssertEqual(module.moduleMap, "modules/A/module.modulemap")
