@@ -62,7 +62,19 @@ final class ClangModuleChainTests: SemelClangTestCase {
     }
 
     private func preprocessorInput(source: String, defines: String) throws -> [String: [String: NodeValue]] {
-        [
+        guard source != kitSource else {
+            // A prefix header that imports Foundation, then a header of the source's own
+            // read as text: the shape of a package's Objective-C with a resource bundle.
+            return [
+                ClangPreprocessor.configuration:    ["config": .value(try settings(defines: defines).intern())],
+                ClangPreprocessor.sourceFileInput:  [source: .value(try "#import \"Kit.h\"\n@implementation Kit\n@end\n".intern())],
+                ClangPreprocessor.prefixHeader:     ["src/Prefix.h": .value(try "#import <Foundation/Foundation.h>\n".intern())],
+                ClangPreprocessor.includeFileLists: [source: .value(try "src/Kit.h".intern()), "src/Kit.h": .value(try "".intern())],
+                ClangPreprocessor.headerInputFiles: ["src/Kit.h": .value(try "@import A;\n@interface Kit : NSObject\n@end\n".intern())],
+                ClangPreprocessor.moduleTrees:      ["Chain": try moduleTree()],
+            ]
+        }
+        return [
             ClangPreprocessor.configuration:    ["config": .value(try settings(defines: defines).intern())],
             ClangPreprocessor.sourceFileInput:  [source: .value(try "@import A;\n#import <Foundation/Foundation.h>\nint main(void) { NSLog(@\"%d\", a_value()); return 0; }\n".intern())],
             ClangPreprocessor.includeFileLists: [source: .value(try "".intern())],
@@ -112,7 +124,9 @@ final class ClangModuleChainTests: SemelClangTestCase {
                 outputs = try ClangModuleFiles(thisNode: NodeRecord(id: 12, kind: ClangModuleFiles.kind, properties: properties))
                     .process(input: input).outputValues
             case "StaticFile":
-                throw XCTSkip("no StaticFile is demanded here")
+                // A header the preprocessor was given, by its path.
+                let path = properties["path"] ?? ""
+                outputs = ["output": try XCTUnwrap(demander.inputValues[ClangPreprocessor.headerInputFiles]?[path], path)]
             default:
                 throw XCTSkip("unexpected \(spec.typeName)")
             }
@@ -198,6 +212,19 @@ final class ClangModuleChainTests: SemelClangTestCase {
 
     /// Each demanded builder's identity as a demand folds it, its leaves by role: what the
     /// applier resolves to one node for two demanders wired to one source.
+    private let kitSource = "src/Kit.m"
+
+    /// A header read as text once Foundation is loaded: without the modules' maps, a
+    /// `.pcm` built with `-fmodule-file-home-is-cwd` resolves the SDK's `libDER`'s
+    /// `umbrella "."` to the sandbox, which then claims the header — "module 'libDER' is
+    /// needed but has not been provided".
+    func test_aHeaderReadAsTextAfterThePrefixHeadersModulesIsPreprocessed() throws {
+        let (output, _) = try settle(source: kitSource, defines: "FEATURE_X")
+        let preprocessed = try XCTUnwrap(output.outputValues[ClangPreprocessor.output])
+        XCTAssertNil(preprocessed.errorDocument, "\(String(describing: preprocessed.errorDocument))")
+        XCTAssertTrue(try preprocessed.expectValue().resolveAsString().contains("@interface Kit : NSObject"))
+    }
+
     private func identities(_ specs: [String: GraphSpecNode]?) throws -> [String: String] {
         let table = try GraphSpecTable(trees: ["demands": specs ?? [:]])
         return (table.inputWireSpecs["demands"] ?? [:]).mapValues(\.identity)

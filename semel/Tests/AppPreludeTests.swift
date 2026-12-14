@@ -68,13 +68,16 @@ final class AppPreludeTests: XCTestCase {
             headerTrees: ['Hello': TreeBuilder(input: ['ObjC/HLOGreeter.h': StaticFile(path: <ObjC/HLOGreeter.h>).output]).files]
         )
 
+        func greeterPreprocessed() = ClangPreprocessor(
+            configuration: ['config': objectiveC(prefix: 'clang.preprocessor')],
+            input: ['input:/app/ObjC/HLOGreeter.m': StaticFile(path: <ObjC/HLOGreeter.m>)],
+            headerFolders: ['ObjC': Folder(path: <ObjC>).manifest]
+        )
+
         func greeter() = ClangCompiler(
             configuration: ['config': objectiveC(prefix: 'clang.compiler')],
-            input: ['input:/app/ObjC/HLOGreeter.m.p': ClangPreprocessor(
-                configuration: ['config': objectiveC(prefix: 'clang.preprocessor')],
-                input: ['input:/app/ObjC/HLOGreeter.m': StaticFile(path: <ObjC/HLOGreeter.m>)],
-                headerFolders: ['ObjC': Folder(path: <ObjC>).manifest]
-            ).output]
+            input: ['input:/app/ObjC/HLOGreeter.m.p': greeterPreprocessed().output],
+            precompiledModules: ['modules': greeterPreprocessed().precompiledModules]
         ).output
 
         func assets() = AssetCatalogCompiler(

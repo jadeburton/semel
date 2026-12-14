@@ -30,13 +30,13 @@ final class ClangExplicitModulesTests: SemelClangTestCase {
     /// Module A of a scan `semel-clang-scan` wrote, cut short: paths below the sandbox
     /// already relative, the SDK and the toolchain absolute.
     private let recordedScan = """
-        {"modules":[{"name":"A","arguments":["-cc1","-fmodule-map-file=modules/B/module.modulemap","-o","explicit-modules/A.pcm",
+        {"modules":[{"name":"A","moduleMap":"./modules/A/module.modulemap","arguments":["-cc1","-fmodule-map-file=modules/B/module.modulemap","-o","explicit-modules/A.pcm",
         "-emit-module","-x","objective-c","modules/A/module.modulemap","-isysroot","/SDK/MacOSX.sdk","-resource-dir",
         "/Toolchain/usr/lib/clang/21","-fmodule-file=B=explicit-modules/B.pcm","-fdebug-compilation-dir=.","-fmodules",
         "-fmodule-name=A","-fno-implicit-modules","-D","FEATURE_X","-fdepfile-entry=/SDK/MacOSX.sdk/SDKSettings.json"],
         "dependencies":["B"],"files":["modules/A/module.modulemap","./modules/A/A.h","modules/B/module.modulemap",
         "/SDK/MacOSX.sdk/SDKSettings.json"]},
-        {"name":"B","arguments":["-cc1","-o","elsewhere/B.pcm","-emit-module","-x","objective-c","modules/B/module.modulemap"],
+        {"name":"B","moduleMap":"modules/B/module.modulemap","arguments":["-cc1","-o","elsewhere/B.pcm","-emit-module","-x","objective-c","modules/B/module.modulemap"],
         "dependencies":[],"files":["modules/B/module.modulemap","modules/B/B.h"]}],
         "imports":["A","Foundation"],"files":["src/main.m"]}
         """
@@ -63,6 +63,7 @@ final class ClangExplicitModulesTests: SemelClangTestCase {
         ])
         XCTAssertEqual(module.inputFiles, ["modules/A/A.h", "modules/A/module.modulemap", "modules/B/module.modulemap"])
         XCTAssertEqual(module.dependencies, ["B"])
+        XCTAssertEqual(module.moduleMap, "modules/A/module.modulemap")
         XCTAssertEqual(try XCTUnwrap(scan.module(named: "B")).arguments[1...2], ["-o", "explicit-modules/B.pcm"])
         XCTAssertEqual(scan.imports, ["A"])
         XCTAssertEqual(scan.textualFiles, ["src/main.m"])
@@ -230,11 +231,11 @@ final class ClangExplicitModulesTests: SemelClangTestCase {
     private func scanValue(defines: [String] = []) throws -> NodeValue {
         let defineArguments = defines.flatMap { ["-D", $0] }
         let scan = ClangModuleScan(imports: ["A", "Foundation"], modules: [
-            .init(name: "A", arguments: ["-cc1", "-o", "explicit-modules/A.pcm"] + defineArguments, dependencies: ["B", "Foundation"],
+            .init(name: "A", moduleMap: "modules/A/module.modulemap", arguments: ["-cc1", "-o", "explicit-modules/A.pcm"] + defineArguments, dependencies: ["B", "Foundation"],
                   inputFiles: ["modules/A/A.h", "modules/A/module.modulemap", "modules/B/module.modulemap"]),
-            .init(name: "B", arguments: ["-cc1", "-o", "explicit-modules/B.pcm"] + defineArguments, dependencies: [],
+            .init(name: "B", moduleMap: "modules/B/module.modulemap", arguments: ["-cc1", "-o", "explicit-modules/B.pcm"] + defineArguments, dependencies: [],
                   inputFiles: ["modules/B/B.h", "modules/B/module.modulemap"]),
-            .init(name: "Foundation", arguments: ["-cc1", "-o", "explicit-modules/Foundation.pcm", "-fsystem-module"] + defineArguments,
+            .init(name: "Foundation", moduleMap: "/SDK/MacOSX.sdk/System/Library/Frameworks/Foundation.framework/Modules/module.modulemap", arguments: ["-cc1", "-o", "explicit-modules/Foundation.pcm", "-fsystem-module"] + defineArguments,
                   dependencies: [], inputFiles: []),
         ], textualFiles: ["input:/app/Main.m"])
         return .value(try scan.toJSON().intern())
@@ -319,6 +320,11 @@ final class ClangExplicitModulesTests: SemelClangTestCase {
                        ["-fmodule-file=A=explicit-modules/A.pcm", "-fmodule-file=Foundation=explicit-modules/Foundation.pcm"])
         XCTAssertFalse(arguments.contains { $0.hasPrefix("-fmodules-cache-path") }, "\(arguments)")
         XCTAssertTrue(arguments.contains("-fmodule-name=App"), "\(arguments)")
+        // Every module's map, so a `.pcm`'s relative umbrella names the map's folder.
+        XCTAssertEqual(arguments.filter { $0.hasPrefix("-fmodule-map-file=") }, [
+            "-fmodule-map-file=/SDK/MacOSX.sdk/System/Library/Frameworks/Foundation.framework/Modules/module.modulemap",
+            "-fmodule-map-file=modules/A/module.modulemap", "-fmodule-map-file=modules/B/module.modulemap",
+        ])
         for path in ["explicit-modules/A.pcm", "explicit-modules/B.pcm", "explicit-modules/Foundation.pcm", "modules/A/A.h"] {
             XCTAssertTrue(invocation.inputFileNames.contains(path), "\(path) is not placed: \(invocation.inputFileNames)")
         }
@@ -353,7 +359,7 @@ final class ClangExplicitModulesTests: SemelClangTestCase {
     /// has nothing to name it by, and says so.
     func test_aModuleReadingAFileWithNoSourceFailsNamingIt() throws {
         let scan = ClangModuleScan(imports: ["A"], modules: [
-            .init(name: "A", arguments: ["-cc1"], dependencies: [], inputFiles: ["header-map/App/Shared.h"]),
+            .init(name: "A", moduleMap: "modules/A/module.modulemap", arguments: ["-cc1"], dependencies: [], inputFiles: ["header-map/App/Shared.h"]),
         ], textualFiles: [])
         XCTAssertThrowsError(try preprocessor().process(input: try preprocessorInput(settings: explicitSettings, extra: [
             ClangPreprocessor.moduleScan: [ClangPreprocessor.moduleScanWire: .value(try scan.toJSON().intern())],

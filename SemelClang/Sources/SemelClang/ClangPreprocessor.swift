@@ -719,8 +719,13 @@ public struct ClangPreprocessor: Node {
             return .init(state: waiting, demands: demands)
         }
         let moduleFiles = Dictionary(uniqueKeysWithValues: scan.imports.map { ($0, ClangModuleScan.modulePath(of: $0)) })
-        return try preprocess(inputs: inputs, loading: .explicit(moduleFiles: moduleFiles), precompiled: merge.manifest,
-                              demands: demands)
+        // Every module's map, so that a module the text loads resolves what its map says
+        // relative to the map's folder: a `.pcm` is built with `-fmodule-file-home-is-cwd`,
+        // and without its map a relative `umbrella "."` — the SDK's `libDER` has one — names
+        // this sandbox, and claims each header the source reads as text.
+        let moduleMaps = Set(scan.modules.map(\.moduleMap).filter { !$0.isEmpty }).sorted()
+        return try preprocess(inputs: inputs, loading: .explicit(moduleFiles: moduleFiles, moduleMaps: moduleMaps),
+                              precompiled: merge.manifest, demands: demands)
     }
 
     /// The hash a wire carries once it has arrived; nil for a wire not there or not yet

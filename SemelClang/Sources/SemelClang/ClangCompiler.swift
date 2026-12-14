@@ -235,7 +235,8 @@ public struct ClangCompiler: Node {
                 }
             }
             arguments.append(contentsOf: inputs.configuration.features.arguments(forLanguage: language,
-                                                                                 loading: .explicit(moduleFiles: moduleFiles)))
+                                                                                 loading: .explicit(moduleFiles: moduleFiles,
+                                                                                                    moduleMaps: [])))
             inputFiles = [sourceFile] + precompiled.entries.map(\.asInputFile)
         } else {
             arguments.append(contentsOf: inputs.configuration.features.arguments(forLanguage: language, loading: .implicit))

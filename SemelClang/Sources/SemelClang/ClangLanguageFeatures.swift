@@ -70,8 +70,10 @@ struct ClangLanguageFeatures {
         case scanned
         /// Each from a `.pcm` built for it, by name: `-fno-implicit-modules` and one
         /// `-fmodule-file=<Name>=<path>` per module, sorted by name — a file clang loads
-        /// when the text imports that module, and not otherwise.
-        case explicit(moduleFiles: [String: String])
+        /// when the text imports that module, and not otherwise — and a
+        /// `-fmodule-map-file=` per map in `moduleMaps`, in their order, for a source whose
+        /// headers are looked up as text (`ClangModuleScan.Module.moduleMap`).
+        case explicit(moduleFiles: [String: String], moduleMaps: [String])
     }
 
     /// The flags for a source in `language`, clang's `-x` spelling, its modules found as
@@ -89,7 +91,7 @@ struct ClangLanguageFeatures {
                 arguments.append("-fmodules-cache-path=\(Self.moduleCachePath)")
             case .scanned:
                 break
-            case .explicit(let moduleFiles):
+            case .explicit(let moduleFiles, let moduleMaps):
                 arguments.append("-fno-implicit-modules")
                 for name in moduleFiles.keys.sorted() {
                     guard let path = moduleFiles[name] else {
@@ -97,6 +99,7 @@ struct ClangLanguageFeatures {
                     }
                     arguments.append("-fmodule-file=\(name)=\(path)")
                 }
+                arguments += moduleMaps.map { "-fmodule-map-file=\($0)" }
             }
             if let moduleName {
                 arguments.append("-fmodule-name=\(moduleName)")

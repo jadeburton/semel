@@ -22,6 +22,13 @@ public struct ClangModuleScan: PolySerializable, Equatable {
     public struct Module: Codable, Equatable {
         /// The module's name, which is also its `.pcm`'s: `explicit-modules/<Name>.pcm`.
         public let name: String
+        /// The module map that defines it: relative below the sandbox, absolute in the SDK or
+        /// the toolchain. What an importer reads as text is given it (`-fmodule-map-file=`),
+        /// so that a `.pcm` built with `-fmodule-file-home-is-cwd` resolves a relative
+        /// `umbrella "."` against the map's folder rather than the importer's working
+        /// directory — where the SDK's `libDER` would otherwise claim every header of the
+        /// sandbox as a submodule of its own.
+        public let moduleMap: String
         /// The canonical `-cc1` command that builds it (`canonicalArguments`).
         public let arguments: [String]
         /// The modules it imports, by name, sorted.
@@ -72,6 +79,7 @@ public struct ClangModuleScan: PolySerializable, Equatable {
     struct Raw: Decodable {
         struct Module: Decodable {
             let name: String
+            let moduleMap: String
             let arguments: [String]
             let dependencies: [String]
             let files: [String]
@@ -106,7 +114,12 @@ public struct ClangModuleScan: PolySerializable, Equatable {
                 throw ClangModuleError.moduleInTwoContexts(name: module.name)
             }
             try Self.checkArgumentPaths(module.arguments, module: module.name, machineRoots: machineRoots)
+            let moduleMap = module.moduleMap.hasPrefix("/") ? module.moduleMap : Self.normalised(module.moduleMap)
+            if moduleMap.hasPrefix("/"), !Self.isBelow(moduleMap, anyOf: machineRoots) {
+                throw ClangModuleError.pathOutsideSandbox(path: moduleMap, module: module.name)
+            }
             modules.append(Module(name:         module.name,
+                                  moduleMap:    moduleMap,
                                   arguments:    Self.canonicalArguments(module.arguments, module: module.name),
                                   dependencies: Set(module.dependencies).sorted(),
                                   inputFiles:   try relative(module.files, module: module.name)))

@@ -6,8 +6,8 @@
 //
 //  Scans one clang command line for the clang modules it imports, with the dependency
 //  scanner in the toolchain's libclang, and writes what the scanner found to <output> as
-//  JSON: per module its name, its file dependencies, the modules it imports and its
-//  complete `-cc1` command; for the source, the modules it imports directly and the files
+//  JSON: per module its name, the module map that defines it, its file dependencies, the
+//  modules it imports and its complete `-cc1` command; for the source, the modules it imports directly and the files
 //  it reads (#276, ClangModuleScanner).
 //
 //  Why a program and not libclang loaded into the server, as the Swift compiler's
@@ -100,6 +100,7 @@ static struct {
     DiagnosticSet (*depGraphGetDiagnostics)(DepGraph);
     void (*moduleDispose)(DepGraphModule);
     const char *(*moduleGetName)(DepGraphModule);
+    const char *(*moduleGetModuleMapPath)(DepGraphModule);
     ClangStringArray (*moduleGetFileDeps)(DepGraphModule);
     ClangStringArray (*moduleGetModuleDeps)(DepGraphModule);
     ClangStringArray (*moduleGetBuildArguments)(DepGraphModule);
@@ -146,6 +147,7 @@ static bool loadFunctions(void *library) {
     LOOK_UP(depGraphGetDiagnostics,          "clang_experimental_DepGraph_getDiagnostics");
     LOOK_UP(moduleDispose,                   "clang_experimental_DepGraphModule_dispose");
     LOOK_UP(moduleGetName,                   "clang_experimental_DepGraphModule_getName");
+    LOOK_UP(moduleGetModuleMapPath,          "clang_experimental_DepGraphModule_getModuleMapPath");
     LOOK_UP(moduleGetFileDeps,               "clang_experimental_DepGraphModule_getFileDeps");
     LOOK_UP(moduleGetModuleDeps,             "clang_experimental_DepGraphModule_getModuleDeps");
     LOOK_UP(moduleGetBuildArguments,         "clang_experimental_DepGraphModule_getBuildArguments");
@@ -327,6 +329,9 @@ static void writeScan(FILE *output, DepGraph graph, size_t moduleCount) {
         }
         fputs("{\"name\":", output);
         writeString(output, api.moduleGetName(module));
+        const char *moduleMap = api.moduleGetModuleMapPath(module);
+        fputs(",\"moduleMap\":", output);
+        writeString(output, moduleMap == NULL ? "" : moduleMap);
         fputs(",\"arguments\":", output);
         writeArray(output, api.moduleGetBuildArguments(module), false);
         fputs(",\"dependencies\":", output);
