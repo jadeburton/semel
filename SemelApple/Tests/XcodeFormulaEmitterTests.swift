@@ -37,7 +37,9 @@ final class XcodeFormulaEmitterTests: XCTestCase {
     }
 
     /// The formula for the grouped fixture (B-77): a target that lists its files.
-    private func groupedFormula(pbxproj: String = XcodeProjectTests.groupedFixture) throws -> String {
+    private func groupedFormula(pbxproj: String = XcodeProjectTests.groupedFixture, explicitModules: Bool = false) throws -> String {
+        var build = build
+        build.explicitModules = explicitModules
         let emitter = XcodeFormulaEmitter(project: try XcodeProject(pbxproj: Data(pbxproj.utf8)), build: build)
         return try emitter.formula(
             for: try XCTUnwrap(emitter.project.applications.first),
@@ -144,6 +146,25 @@ final class XcodeFormulaEmitterTests: XCTestCase {
                                        + "precompiledModules: ['modules': preprocess_Food_Truck(path: 'input:/repo/Shared/Sources/Util.m').precompiledModules])"
                                        + ".output"),
                       formula)
+    }
+
+    /// With `explicitModules`, the compile loads the `.pcm` files its preprocessor built and
+    /// nothing else: it is wired to no framework or module tree, so none of their files is
+    /// in its sandbox or its key, while the preprocessor, which the scan reads through, keeps
+    /// both (#276).
+    func test_anExplicitObjectiveCCompileIsWiredToNoFrameworkOrModuleTree() throws {
+        let pbxproj = XcodeProjectTests.groupedFixture
+            .replacingOccurrences(of: "path = Util.swift;", with: "path = Util.m;")
+            .replacingOccurrences(of: "path = LICENSE.txt;", with: "path = Util.h;")
+        let formula = try groupedFormula(pbxproj: pbxproj, explicitModules: true)
+
+        XCTAssertTrue(formula.contains("input: ['input:/repo/Shared/Sources/Util.m.p': preprocess_Food_Truck(path: 'input:/repo/Shared/Sources/Util.m')], "
+                                       + "precompiledModules: ['modules': preprocess_Food_Truck(path: 'input:/repo/Shared/Sources/Util.m').precompiledModules])"
+                                       + ".output"),
+                      formula)
+        let preprocessor = try XCTUnwrap(formula.components(separatedBy: "\n\n").first { $0.hasPrefix("func preprocess_Food_Truck(path)") })
+        XCTAssertTrue(preprocessor.contains("frameworkTrees: ["), preprocessor)
+        XCTAssertTrue(preprocessor.contains("moduleTrees: ["), preprocessor)
     }
 
     /// A listed lexer description is run through lex, and the scanner it writes beside it is

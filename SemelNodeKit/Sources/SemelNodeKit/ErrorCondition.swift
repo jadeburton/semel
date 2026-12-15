@@ -426,6 +426,9 @@ public enum AwaitedInput: String, Codable, Hashable, Sendable {
     case binaryArtifactFolders
     /// The settings whose `sdk` decides a platform condition.
     case platformSettings
+    /// The settings whose `explicitModules` decides what an Objective-C compile is given
+    /// (#276).
+    case moduleSettings
     case locks
     case headerFolders
     case includeFiles

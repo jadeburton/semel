@@ -98,9 +98,12 @@ public struct ClangCompiler: Node {
     /// Trees of frameworks, merged under `frameworks`, which is the `-F`: what the
     /// preprocessed text names by `#pragma clang module import` — a framework module the
     /// target links, one of the project's own (B-77) — the compiler loads again, from the
-    /// framework's module map and headers.
+    /// framework's module map and headers. An implicit compile's alone: one loading `.pcm`
+    /// files places nothing from it, and the converters, which read `explicitModules`,
+    /// wire it no tree (#276).
     static let frameworkTrees = "frameworkTrees"
-    /// The module trees of the package products the target links (`ClangModuleTrees`).
+    /// The module trees of the package products the target links (`ClangModuleTrees`), for
+    /// an implicit compile alone, as `frameworkTrees` is.
     static let moduleTrees = "moduleTrees"
     /// What the preprocessor publishes on its port of the same name (#276): a tree of `.pcm`
     /// files — empty or not — when the source's modules were built explicitly, which this

@@ -480,6 +480,22 @@ sees no other's types; the tree subset both `*ModuleFiles` take is
 converters stop wiring module and framework trees to the compiler; the whole roster with
 the setting on.
 
+*As built.* `prepare` writes `clang.preprocessor.explicitModules=true` and
+`swift.compiler.explicitModules=true` into the `semel.config` it writes, under a comment
+saying how to turn it off; Semel's own config and the `HelloApp` fixture's carry the same
+lines. `semel-clang` writes nothing: it writes only the machine file, whose header keeps
+it for the machine's facts and sends the project's choices to `semel.config`, and its
+`clang` prelude compiles C and C++, which load no module. A converter can wire a compile's
+trees only if it knows the setting, and the setting stays a project's to turn off, which
+the implicit compile still needs the trees for: so `XcodeProjectConverter`, and a
+`SwiftFormulaConverter` whose packages have Objective-C, ask for the root config's
+`clang.preprocessor` slice — the node the formula's preprocessors select from — on a
+dynamic port, `preprocessorConfiguration`, and with `explicitModules=true` emit each
+Objective-C `ClangCompiler` with `precompiledModules` alone, no `moduleTrees` and no
+`frameworkTrees`. A Tuist project compiles no C-family source, so its converter is
+unchanged. The roster runs with `SEMEL_E2E_EXPLICIT_MODULES=0` to build every project
+implicitly, now that the files say explicit.
+
 ## Risks
 
 - **libclang's scanner is an experimental API.** Its functions carry `_v0`/`_v1` suffixes

@@ -113,7 +113,8 @@ struct SwiftCompilerConfiguration {
     /// `explicitModules=true`: the clang modules the module's Swift imports are each built
     /// once, by a node of their own, in the Swift importer's context, and handed to the
     /// compile as `.pcm` files (#276, milestone 3). A project setting, as
-    /// `clang.preprocessor.explicitModules` is for its Objective-C; off unless stated.
+    /// `clang.preprocessor.explicitModules` is for its Objective-C; off unless stated, and
+    /// stated on in the `semel.config` that `semel-swift prepare` writes.
     let explicitModules: Bool
     /// The machine file's fingerprint of the SDK (B-47): a builder of a clang module is told
     /// it, so a changed SDK makes a new builder rather than waking an old one.

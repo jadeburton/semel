@@ -37,7 +37,8 @@ struct ClangLanguageFeatures {
     /// a node of its own, and handed to the source's preprocess and compile as a `.pcm`,
     /// where otherwise both build every module again in a cache of their own sandbox
     /// (#276). The preprocessor reads it: it scans the source and asks for the builds, and
-    /// the compiler takes what the preprocessor hands it. Off unless stated.
+    /// the compiler takes what the preprocessor hands it. Off unless stated, and stated on
+    /// in the `semel.config` that `semel-swift prepare` writes.
     let explicitModules: Bool
     /// `objectiveCARC=true`: `-fobjc-arc` for Objective-C and Objective-C++.
     let objectiveCARC: Bool
