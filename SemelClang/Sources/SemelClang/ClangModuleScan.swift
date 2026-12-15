@@ -246,19 +246,7 @@ public struct ClangModuleScan: PolySerializable, Equatable {
     /// (`ClangModuleScanner.machineRootsCacheKeyMaterial`): which paths a scan accepts, and
     /// which it publishes, is then a function of what the key holds.
     static func machineRoots(sdkPath: String?, clangPath: String) -> [String] {
-        var roots: [String] = []
-        if let sdkPath, !sdkPath.isEmpty {
-            let resolved = URL(fileURLWithPath: sdkPath).resolvingSymlinksInPath().path
-            roots += [sdkPath, resolved]
-            let parent = URL(fileURLWithPath: sdkPath).deletingLastPathComponent()
-            let siblings = (try? FileManager.default.contentsOfDirectory(atPath: parent.path)) ?? []
-            for sibling in siblings.sorted() {
-                let siblingPath = parent.appendingPathComponent(sibling).path
-                if URL(fileURLWithPath: siblingPath).resolvingSymlinksInPath().path == resolved {
-                    roots.append(siblingPath)
-                }
-            }
-        }
+        var roots = sdkPathNames(sdkPath: sdkPath ?? "")
         // `<toolchain>/usr/bin/clang`: three folders up is the toolchain.
         let toolchain = URL(fileURLWithPath: clangPath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -268,6 +256,19 @@ public struct ClangModuleScan: PolySerializable, Equatable {
 }
 
 // MARK: - Errors
+
+extension ClangModuleError {
+    /// The shared subset's failure (`TreeManifest.entries(reaching:under:)`) as this
+    /// package's, so a report classifies it with the module build it stopped.
+    init(_ subset: TreeManifest.SubsetError) {
+        switch subset {
+        case .fileNotInTree(let path, let under):
+            self = .fileNotInTree(path: path, under: under)
+        case .linksDoNotEnd(let path, let under, let steps):
+            self = .linksDoNotEnd(path: path, under: under, steps: steps)
+        }
+    }
+}
 
 /// What can go wrong between a source's scan and the modules built from it, each naming
 /// what to look at.
@@ -313,9 +314,9 @@ enum ClangModuleError: Error, CustomStringConvertible, Equatable {
             return "the module \(module) reads \(path), which the preprocessor makes itself and cannot hand to a module build "
                  + "(ISSUE: a header-map link read by a module)"
         case .fileNotInTree(let path, let under):
-            return "a module reads \(path), which the tree laid under '\(under)' does not hold"
+            return TreeManifest.SubsetError.fileNotInTree(path: path, under: under).description
         case .linksDoNotEnd(let path, let under, let steps):
-            return "a module reads \(path), whose links in the tree laid under '\(under)' reach no file within \(steps) steps"
+            return TreeManifest.SubsetError.linksDoNotEnd(path: path, under: under, steps: steps).description
         case .dependencyCycle(let chain):
             return "the scan has a module importing itself: \(chain.joined(separator: " → "))"
         case .scanUnreadable(let reason):

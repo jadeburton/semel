@@ -116,6 +116,14 @@ public func sdkFingerprint(ofSDKAtPath path: String) -> String? {
     sdkFingerprintProvider(path)
 }
 
+/// The fingerprint of a folder of the machine's that a tool reads beside the SDK — the
+/// toolchain's prebuilt Swift modules (#276) — by the SDK's own walk, memo and seam: each
+/// file's path, size and modification time, walked at most once per process. Nil when there
+/// is no directory there.
+public func machineFolderFingerprint(atPath path: String) -> String? {
+    sdkFingerprintProvider(path)
+}
+
 /// A node's contribution to its cache key for the SDK it reads: the name the configuration
 /// knows it by and the fingerprint of the tree behind `path`. The name is part of the
 /// material so two SDKs never share an entry even if their trees happened to fingerprint
@@ -136,3 +144,25 @@ public func sdkCacheKeyMaterial(sdkPathIn properties: [String: String]) -> Strin
 
 /// The setting a tool told the SDK by path reads it from.
 public let sdkPathSettingKey = "sdkPath"
+
+/// The SDK at `sdkPath` by every name it has on this machine: the path given, its real
+/// path, and every other name its folder has beside it — the platform's `MacOSX.sdk` is a
+/// link to `MacOSX27.2.sdk`, and a tool names a file by either. Sorted, without repeats.
+/// What a scan's absolute paths may begin with to be the SDK's (#276); read off this
+/// machine's disk, so a node that accepts paths by it keys on the answer.
+public func sdkPathNames(sdkPath: String) -> [String] {
+    guard !sdkPath.isEmpty else {
+        return []
+    }
+    let resolved = URL(fileURLWithPath: sdkPath).resolvingSymlinksInPath().path
+    var names = [sdkPath, resolved]
+    let parent = URL(fileURLWithPath: sdkPath).deletingLastPathComponent()
+    let siblings = (try? FileManager.default.contentsOfDirectory(atPath: parent.path)) ?? []
+    for sibling in siblings.sorted() {
+        let siblingPath = parent.appendingPathComponent(sibling).path
+        if URL(fileURLWithPath: siblingPath).resolvingSymlinksInPath().path == resolved {
+            names.append(siblingPath)
+        }
+    }
+    return Array(Set(names)).sorted()
+}

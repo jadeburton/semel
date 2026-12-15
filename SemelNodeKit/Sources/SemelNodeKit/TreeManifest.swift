@@ -306,6 +306,94 @@ extension TreeManifest {
     }
 }
 
+// MARK: - The files a reader reads out of a tree
+
+extension TreeManifest {
+
+    /// Why a reader's paths cannot be taken out of a tree.
+    public enum SubsetError: Error, CustomStringConvertible, Equatable {
+        /// A path the tree laid under `under` does not hold.
+        case fileNotInTree(path: String, under: String)
+        /// A path whose links lead on past `steps` of them without reaching a file: a cycle.
+        case linksDoNotEnd(path: String, under: String, steps: Int)
+
+        public var description: String {
+            switch self {
+            case .fileNotInTree(let path, let under):
+                return "a module reads \(path), which the tree laid under '\(under)' does not hold"
+            case .linksDoNotEnd(let path, let under, let steps):
+                return "a module reads \(path), whose links in the tree laid under '\(under)' reach no file within \(steps) steps"
+            }
+        }
+    }
+
+    /// How many links one path may pass through: more is a cycle, or as good as one.
+    public static let subsetLinkStepLimit = 64
+
+    /// The entries of this tree, laid under `under`, that `paths` reach: each file, and each
+    /// link a path passes through with what it names. What a module build reads out of its
+    /// importer's tree — a path through a link a framework keeps, `Headers` in a versioned
+    /// framework, is the link and what it names — so that the build is handed those files at
+    /// the importer's paths and nothing else of the tree (#276).
+    public func entries(reaching paths: [String], under: String) throws -> [TreeManifestEntry] {
+        let placed = entries.map { under.isEmpty ? $0 : $0.placed(under: Path(under)) }
+        let byPath = Dictionary(placed.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
+        var kept: [String: TreeManifestEntry] = [:]
+        for wanted in paths {
+            var path = wanted
+            // A link names a path relative to its own folder, and may lead through another:
+            // a bounded walk, so a cycle of links ends in an error rather than a hang.
+            var steps = 0
+            var reachedAFile = false
+            resolving: while steps < Self.subsetLinkStepLimit {
+                steps += 1
+                if let entry = byPath[path] {
+                    kept[path] = entry
+                    guard let target = entry.symbolicLinkTarget else {
+                        reachedAFile = true
+                        break resolving
+                    }
+                    path = Self.subsetResolved(target, from: Path(path).deletingLastComponent?.string ?? "")
+                    continue resolving
+                }
+                let segments = Path(path).segments
+                for count in stride(from: segments.count - 1, to: 0, by: -1) {
+                    let prefix = segments.prefix(count).joined(separator: "/")
+                    guard let link = byPath[prefix], let target = link.symbolicLinkTarget else {
+                        continue
+                    }
+                    kept[prefix] = link
+                    let rest = segments.dropFirst(count).joined(separator: "/")
+                    let folder = Self.subsetResolved(target, from: Path(prefix).deletingLastComponent?.string ?? "")
+                    path = folder.isEmpty ? rest : folder + "/" + rest
+                    continue resolving
+                }
+                throw SubsetError.fileNotInTree(path: wanted, under: under)
+            }
+            guard reachedAFile else {
+                throw SubsetError.linksDoNotEnd(path: wanted, under: under, steps: Self.subsetLinkStepLimit)
+            }
+        }
+        return kept.keys.sorted().compactMap { kept[$0] }
+    }
+
+    /// `target`, a link's, from the link's folder `folder`, with `.` and `..` resolved.
+    static func subsetResolved(_ target: String, from folder: String) -> String {
+        var segments = Path(folder).segments
+        for segment in Path(target).segments {
+            switch segment {
+            case ".":
+                continue
+            case "..":
+                _ = segments.popLast()
+            default:
+                segments.append(segment)
+            }
+        }
+        return segments.joined(separator: "/")
+    }
+}
+
 /// The entries by path and every folder they lie in, for following links.
 private struct TreeIndex {
     let entries: [String: TreeManifestEntry]

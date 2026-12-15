@@ -110,6 +110,14 @@ struct SwiftCompilerConfiguration {
     /// `swift.compiler.callGraph=true` in a project's config for every compile. The compile
     /// itself is the same either way (`SwiftCompilerCallGraph`).
     let callGraph: Bool
+    /// `explicitModules=true`: the clang modules the module's Swift imports are each built
+    /// once, by a node of their own, in the Swift importer's context, and handed to the
+    /// compile as `.pcm` files (#276, milestone 3). A project setting, as
+    /// `clang.preprocessor.explicitModules` is for its Objective-C; off unless stated.
+    let explicitModules: Bool
+    /// The machine file's fingerprint of the SDK (B-47): a builder of a clang module is told
+    /// it, so a changed SDK makes a new builder rather than waking an old one.
+    let sdkFingerprint: String?
 
     init(properties: [String: String]) throws {
         var required = RequiredSettings(properties: properties, namespace: Self.settingNamespace)
@@ -162,6 +170,14 @@ struct SwiftCompilerConfiguration {
         findsTestingModules = properties["findsTestingModules"] == "true"
         callGraph = properties[Self.callGraphKey] == "true"
         debugInformation = properties["debugInformation"] == "true"
+        switch properties["explicitModules"] ?? "false" {
+        case "true":  explicitModules = true
+        case "false": explicitModules = false
+        case let other:
+            throw ErrorCondition.settingNotAccepted(key: "\(Self.settingNamespace).explicitModules", value: other,
+                                                    accepted: ["true", "false"])
+        }
+        sdkFingerprint = properties[sdkFingerprintMachineSettingKey]
     }
 
     /// The setting that asks for the call graph; the cache key reads it too.
@@ -358,7 +374,11 @@ struct SwiftCompiler: Node {
     /// and the empty file otherwise (B-172).
     /// 22: the graph names the modules of its externals the SDK or the toolchain provides
     /// (`SwiftCallGraph.sdkModules`, the test-leaves design, step 4).
-    public static let implementationVersion = 22
+    /// 23: with `explicitModules`, the module is scanned, the clang modules it reaches are
+    /// built by nodes of their own on the new dynamic ports `moduleScan` and
+    /// `precompiledModules`, and the compile loads their `.pcm` files (#276, milestone 3).
+    /// 24: an explicit compile keys on the toolchain's prebuilt modules.
+    public static let implementationVersion = 24
 
     /// The implicit module cache, a folder of the sandbox, as clang's is
     /// (`ClangLanguageFeatures.moduleCachePath`): the Clang modules and the SDK's modules a
@@ -463,6 +483,19 @@ struct SwiftCompiler: Node {
     /// was written.
     static let indexStoreFolder      = "index-store"
     static let infoLog               = "infoLog"
+    /// With `explicitModules`, the module's scan (`SwiftModuleScanner`), one wire (#276).
+    static let moduleScan            = "moduleScan"
+    /// The one wire on `moduleScan`.
+    static let moduleScanWire        = "scan"
+    /// With `explicitModules`, the closure of each module the scan names that no other one
+    /// imports, by the module's name: every module the scan names, once merged.
+    static let precompiledModules    = "precompiledModules"
+    /// The static ports a scan reads, by the same names on the scanner: everything the
+    /// compile places but the sources and the module maps its walks found, which the scanner
+    /// is given as the files the compile demanded. Not `inputFolder` or
+    /// `inputModuleMapFolders`, which say only which files those are.
+    static let portsAScanReads = [configuration, inputExtraSourceFiles, inputModules, inputModuleTrees, inputFrameworkTrees,
+                                  bridgingHeader, headerTrees, includeTrees, macroExecutables]
 
     public var thisNode: NodeRecord
 
@@ -488,6 +521,8 @@ struct SwiftCompiler: Node {
             .dynamic(inputSourceFiles),
             .dynamic(inputFolderTrees),
             .dynamic(inputModuleMapFiles),
+            .dynamic(moduleScan),
+            .dynamic(precompiledModules),
         ],
         outputPorts: [outputObject, outputObjects, outputModule, outputObjectiveCHeader, outputCallGraph, infoLog,
                       outputIncrementalState],
@@ -539,8 +574,22 @@ struct SwiftCompiler: Node {
         /// fingerprint is taken over (B-172).
         let previousState: NodeValue?
         let configurationText: String
+        /// What the node was handed, for the sources of its own wires a demand names
+        /// (`ProcessInput.source(ofWire:onPort:)`, #276).
+        let processInput: ProcessInput
+
+        /// What has arrived on `moduleScan`, nil when nothing is wired there yet.
+        var moduleScanValue: NodeValue? {
+            processInput.inputValues[SwiftCompiler.moduleScan]?[SwiftCompiler.moduleScanWire]
+        }
+
+        /// What has arrived on `precompiledModules`, by module name.
+        var precompiledModuleValues: [String: NodeValue] {
+            processInput.inputValues[SwiftCompiler.precompiledModules] ?? [:]
+        }
 
         init(input: ProcessInput) throws {
+            processInput = input
             wiredSourceFiles    = Set((input.inputValues[SwiftCompiler.inputSourceFiles] ?? [:]).keys)
             wiredFolderTrees    = Set((input.inputValues[SwiftCompiler.inputFolderTrees] ?? [:]).keys)
             wiredModuleMapFiles = Set((input.inputValues[SwiftCompiler.inputModuleMapFiles] ?? [:]).keys)
@@ -686,6 +735,9 @@ struct SwiftCompiler: Node {
         var incrementalState: NodeValue = .noValue(reason: .initializing)
         /// False for a run that compiled from a state.
         var reproducible = true
+        /// With `explicitModules`, the scan asked for, and the builders of its modules (#276).
+        var moduleScanSpecs: [String: GraphSpecNode] = [:]
+        var precompiledModulesSpecs: [String: GraphSpecNode] = [:]
 
         func asProcessOutput() -> ProcessOutput {
             .init(outputValues: [SwiftCompiler.outputObject: outputObject,
@@ -698,7 +750,9 @@ struct SwiftCompiler: Node {
                   inputWireSpecs: [
                       SwiftCompiler.inputSourceFiles:    inputSourceFilesSpecs,
                       SwiftCompiler.inputFolderTrees:    inputFolderTreesSpecs,
-                      SwiftCompiler.inputModuleMapFiles: inputModuleMapFilesSpecs
+                      SwiftCompiler.inputModuleMapFiles: inputModuleMapFilesSpecs,
+                      SwiftCompiler.moduleScan:          moduleScanSpecs,
+                      SwiftCompiler.precompiledModules:  precompiledModulesSpecs,
                   ],
                   reproducible: reproducible)
         }
@@ -783,10 +837,196 @@ struct SwiftCompiler: Node {
         return candidates.filter { FileManager.default.fileExists(atPath: $0.1) }.map { (flag: $0.0, folder: $0.1) }
     }
 
+    // MARK: - The command, shared with the scan
+
+    /// The module's language — what comes before `-c` — and the SDK's path it names. Shared
+    /// by a compile, its indexing run and its module scan (#276), which see the module as
+    /// the compile does.
+    struct LanguageArguments {
+        let arguments: [String]
+        /// The arguments built from settings, so a swiftc diagnostic about one of them can
+        /// name the key behind it (B-98).
+        let settings: [SettingArgument]
+        let sdkPath: String
+    }
+
+    static func languageArguments(configuration: SwiftCompilerConfiguration) throws -> LanguageArguments {
+        var arguments = [String]()
+        var settings = [SettingArgument]()
+        let namespace = SwiftCompilerConfiguration.settingNamespace
+
+        let sdk = configuration.sdk
+        try verifySDKVersion(configuration.sdkVersion, sdk: sdk)
+
+        guard let sdkPath = resolveSDKPath(sdk: sdk) else {
+            throw ErrorCondition.sdkNotFound(sdk: sdk, key: "\(namespace).sdk")
+        }
+        arguments.append("-sdk");                            arguments.append(sdkPath)
+        settings.append(.swiftSDK(key: "\(namespace).sdk", value: sdk))
+        if configuration.packageName != nil || configuration.findsTestingModules {
+            for searchPath in Self.testingSearchPaths(sdkPath: sdkPath) {
+                arguments.append(searchPath.flag);           arguments.append(searchPath.folder)
+            }
+        }
+
+        if let target = configuration.target {
+            arguments.append("-target");                     arguments.append(target)
+            settings.append(.swiftTarget(key: "\(namespace).target", value: target))
+        }
+
+        arguments.append("-module-name");                    arguments.append(configuration.moduleName)
+        if let packageName = configuration.packageName {
+            arguments.append("-package-name");               arguments.append(packageName)
+        }
+
+        if let languageMode = try swiftLanguageModeVersion(configuration.languageMode) {
+            arguments.append("-swift-version");              arguments.append(languageMode)
+        }
+        if let defaultIsolation = configuration.defaultIsolation {
+            arguments.append("-default-isolation");          arguments.append(defaultIsolation)
+        }
+        for feature in configuration.upcomingFeatures {
+            arguments.append("-enable-upcoming-feature");    arguments.append(feature)
+        }
+        for feature in configuration.experimentalFeatures {
+            arguments.append("-enable-experimental-feature"); arguments.append(feature)
+        }
+        for define in configuration.defines {
+            arguments.append("-D");                          arguments.append(define)
+        }
+
+        if configuration.importsUnderlyingModule {
+            arguments.append("-import-underlying-module")
+        }
+
+        if configuration.parseAsLibrary {
+            arguments.append("-parse-as-library")
+        }
+        return LanguageArguments(arguments: arguments, settings: settings, sdkPath: sdkPath)
+    }
+
+    /// The object records its compilation directory; the canonical name keeps the
+    /// sandbox's real one out of it. The module would serialize the search paths it was
+    /// built with, sandbox root included; every consumer here is handed its own `-I`
+    /// flags, so the serialized copy is dropped. `-no-serialize-debugging-options` is a
+    /// frontend flag with no driver spelling. The module cache is the sandbox's.
+    static let derivedStateArguments = ["-file-compilation-dir", ToolSandbox.canonicalRootName,
+                                        "-Xfrontend", "-no-serialize-debugging-options",
+                                        "-module-cache-path", moduleCachePath]
+
+    /// What reads the sources: the search paths, the bridging header, the macros, the
+    /// sources and the target's own flags. Shared by a compile, its indexing run and its
+    /// module scan.
+    static func searchAndSourceArguments(inputs: SwiftCompilerInputs) -> [String] {
+        var arguments = [String]()
+        if !inputs.moduleFiles.isEmpty {
+            arguments.append("-I"); arguments.append(".")
+        }
+
+        // The module trees are merged into one folder, and that folder is on the import
+        // path — as is every folder in it holding a module map, since a tree carries the
+        // C targets' headers a .swiftmodule was built against, each under its own name.
+        if !inputs.moduleTreeFiles.isEmpty {
+            arguments.append("-I"); arguments.append("modules")
+            var moduleMapDirsInTrees = Set<String>()
+            for file in inputs.moduleTreeFiles where (file.filePath as NSString).lastPathComponent == "module.modulemap" {
+                moduleMapDirsInTrees.insert((file.filePath as NSString).deletingLastPathComponent)
+            }
+            for dir in moduleMapDirsInTrees.sorted() {
+                arguments.append("-I"); arguments.append(dir)
+            }
+        }
+
+        // A binary target's framework is found as the SDK's are, by name on a framework
+        // search path; its module map is inside it (B-77).
+        if !inputs.frameworkTreeFiles.isEmpty {
+            arguments.append("-F"); arguments.append(Self.frameworksFolder)
+        }
+
+        // Add -I flags for each system-library module map directory.
+        var moduleMapDirs = Set<String>()
+        for file in inputs.moduleMapFiles {
+            let dir = (file.filePath as NSString).deletingLastPathComponent
+            if !dir.isEmpty { moduleMapDirs.insert(dir) }
+        }
+        for dir in moduleMapDirs.sorted() {
+            arguments.append("-I"); arguments.append(dir)
+        }
+
+        // The bridging header, and every folder holding a header beside it as a search
+        // path for the importer's quoted imports. Relative, like every path here; the
+        // module swiftc writes records the header it imported at its absolute path.
+        // ISSUE: so an application's `.swiftmodule` names the sandbox. Nothing imports an
+        // application's module and it is no product, so no build compares it, but it is
+        // not the same bytes twice.
+        if let bridgingHeader = inputs.bridgingHeader {
+            let headerFolders = Set((inputs.objectiveCHeaderFiles + [bridgingHeader]).map {
+                ($0.filePath as NSString).deletingLastPathComponent
+            })
+            for folder in headerFolders.sorted() {
+                arguments.append("-Xcc"); arguments.append("-I\(folder)")
+            }
+            arguments.append("-import-objc-header"); arguments.append(bridgingHeader.filePath)
+        }
+
+        // Each package macro the target uses, by its sandbox-relative path and the module it
+        // implements (B-80). A macro the toolchain or the platform ships is found by the
+        // driver's default plugin paths, and needs nothing here (`SwiftCompilerPlugins`).
+        for macro in inputs.macroExecutables {
+            arguments.append("-load-plugin-executable"); arguments.append("\(macro.file.filePath)#\(macro.module)")
+        }
+
+        for sourceFile in inputs.sourceFiles {
+            arguments.append(sourceFile.filePath)
+        }
+
+        arguments.append(contentsOf: inputs.configuration.unsafeFlags)
+        arguments.append(contentsOf: inputs.configuration.arguments)
+        return arguments
+    }
+
+    /// Everything a compile reads but its sources, as it places them.
+    static func filesBesideTheSources(inputs: SwiftCompilerInputs) -> [FileNameAndContent] {
+        inputs.moduleFiles + inputs.moduleTreeFiles + inputs.frameworkTreeFiles
+            + inputs.moduleMapFiles + inputs.objectiveCHeaderFiles + (inputs.bridgingHeader.map { [$0] } ?? [])
+            + inputs.includeTreeFiles.filter { included in !inputs.moduleMapFiles.contains { $0.filePath == included.filePath } }
+            + inputs.macroExecutables.map(\.file)
+    }
+
+    /// The `.pcm` files an explicit compile loads (#276), and the arguments that load them.
+    struct ExplicitModules {
+        /// Every module the scan names, at `explicit-modules/<Name>.pcm`.
+        let files: [FileNameAndContent]
+        let arguments: [String]
+
+        /// No module built from a textual interface — a binary module's or the SDK's — and
+        /// none implicitly: `-disable-building-interface` fails the compile, naming the
+        /// module, where swiftc would otherwise build it in its module cache and every clang
+        /// module it imports with it, ignoring `-fno-implicit-modules`. The SDK's modules are
+        /// the toolchain's prebuilt ones, which the module cache only points to. Every
+        /// module's map, so that a module the importer loads resolves what its map says
+        /// relative to the map's folder (`ClangPreprocessor`'s reason); and every module's
+        /// `.pcm`, since a Swift module the compile loads — Foundation's overlay — needs its
+        /// clang module whether the source names it or not. A bridging header read as text,
+        /// not precompiled, as the scan read it (`SwiftModuleScanner.command`).
+        init(scan: SwiftModuleScan, closure: TreeManifest) {
+            files = closure.entries.map(\.asInputFile)
+            var arguments = ["-disable-bridging-pch", "-Xfrontend", "-disable-building-interface", "-Xcc", "-fno-implicit-modules"]
+            for moduleMap in Set(scan.modules.map(\.moduleMap).filter { !$0.isEmpty }).sorted() {
+                arguments += ["-Xcc", "-fmodule-map-file=\(moduleMap)"]
+            }
+            for name in scan.modules.map(\.name).sorted() {
+                arguments += ["-Xcc", "-fmodule-file=\(name)=\(SwiftModuleScan.modulePath(of: name))"]
+            }
+            self.arguments = arguments
+        }
+    }
+
     private func compile(inputs: SwiftCompilerInputs,
                          inputSourceFilesSpecs: [String: GraphSpecNode],
                          inputFolderTreesSpecs: [String: GraphSpecNode],
                          inputModuleMapFilesSpecs: [String: GraphSpecNode],
+                         explicit: ExplicitModules?,
                          fromState: Bool = true, retryNote: String = "") throws -> SwiftCompilerOutputs {
 
         // A removed file the walk still demands stops the compile as a removed input stops
@@ -809,69 +1049,18 @@ struct SwiftCompiler: Node {
         let objectOutput    = "\(moduleName).o"
         let moduleOutput    = "\(moduleName).swiftmodule"
 
-        var arguments = [String]()
-        // The arguments built from settings, collected as they are appended so a swiftc
-        // diagnostic about one of them can name the key behind it (B-98).
-        var settings = [SettingArgument]()
-        let namespace = SwiftCompilerConfiguration.settingNamespace
-
-        let sdk = inputs.configuration.sdk
-        try verifySDKVersion(inputs.configuration.sdkVersion, sdk: sdk)
-
-        guard let sdkPath = resolveSDKPath(sdk: sdk) else {
-            throw ErrorCondition.sdkNotFound(sdk: sdk, key: "\(namespace).sdk")
-        }
-        arguments.append("-sdk");                            arguments.append(sdkPath)
-        settings.append(.swiftSDK(key: "\(namespace).sdk", value: sdk))
-        if inputs.configuration.packageName != nil || inputs.configuration.findsTestingModules {
-            for searchPath in Self.testingSearchPaths(sdkPath: sdkPath) {
-                arguments.append(searchPath.flag);           arguments.append(searchPath.folder)
-            }
-        }
-
-        if let target = inputs.configuration.target {
-            arguments.append("-target");                     arguments.append(target)
-            settings.append(.swiftTarget(key: "\(namespace).target", value: target))
-        }
-
-        arguments.append("-module-name");                    arguments.append(moduleName)
-        if let packageName = inputs.configuration.packageName {
-            arguments.append("-package-name");               arguments.append(packageName)
-        }
-
-        if let languageMode = try swiftLanguageModeVersion(inputs.configuration.languageMode) {
-            arguments.append("-swift-version");              arguments.append(languageMode)
-        }
-        if let defaultIsolation = inputs.configuration.defaultIsolation {
-            arguments.append("-default-isolation");          arguments.append(defaultIsolation)
-        }
-        for feature in inputs.configuration.upcomingFeatures {
-            arguments.append("-enable-upcoming-feature");    arguments.append(feature)
-        }
-        for feature in inputs.configuration.experimentalFeatures {
-            arguments.append("-enable-experimental-feature"); arguments.append(feature)
-        }
-        for define in inputs.configuration.defines {
-            arguments.append("-D");                          arguments.append(define)
-        }
-
-        if inputs.configuration.importsUnderlyingModule {
-            arguments.append("-import-underlying-module")
-        }
-
-        if inputs.configuration.parseAsLibrary {
-            arguments.append("-parse-as-library")
-        }
+        let language = try Self.languageArguments(configuration: inputs.configuration)
+        var arguments = language.arguments
+        // The arguments built from settings, so a swiftc diagnostic about one of them can
+        // name the key behind it (B-98).
+        let settings = language.settings
 
         // A whole-module compile writes one object; a batch compile one per source, where
         // the map says, from `batchJobs` frontends at once.
         let isBatch = inputs.configuration.isBatch
         // Everything the compile reads but its sources, which an incremental state is only
         // used under when it is as it was (B-172).
-        let otherFiles = inputs.moduleFiles + inputs.moduleTreeFiles + inputs.frameworkTreeFiles
-                       + inputs.moduleMapFiles + inputs.objectiveCHeaderFiles + (inputs.bridgingHeader.map { [$0] } ?? [])
-                       + inputs.includeTreeFiles.filter { included in !inputs.moduleMapFiles.contains { $0.filePath == included.filePath } }
-                       + inputs.macroExecutables.map(\.file)
+        let otherFiles = Self.filesBesideTheSources(inputs: inputs) + (explicit?.files ?? [])
         let incremental = inputs.configuration.incremental
         // The compiler node's own version among them: a state another version made is not
         // this one's to trust.
@@ -970,81 +1159,14 @@ struct SwiftCompiler: Node {
         // package's `-warnings-as-errors` (NetNewsWire's `RSWeb`, B-77). Every consumer
         // imports the binary `.swiftmodule`.
 
-        // The object records its compilation directory; the canonical name keeps the
-        // sandbox's real one out of it. The module would serialize the search paths it was
-        // built with, sandbox root included; every consumer here is handed its own `-I`
-        // flags, so the serialized copy is dropped. `-no-serialize-debugging-options` is a
-        // frontend flag with no driver spelling.
-        arguments.append("-file-compilation-dir");           arguments.append(ToolSandbox.canonicalRootName)
-        arguments.append("-Xfrontend");                      arguments.append("-no-serialize-debugging-options")
-        arguments.append("-module-cache-path");              arguments.append(Self.moduleCachePath)
+        arguments.append(contentsOf: Self.derivedStateArguments)
         // What reads the sources rather than writes the outputs starts here, and what came
         // before `-c` is the module's language: the two an indexing run shares.
         let searchAndSourcesStart = arguments.count
-
-        if !inputs.moduleFiles.isEmpty {
-            arguments.append("-I"); arguments.append(".")
+        if let explicit {
+            arguments.append(contentsOf: explicit.arguments)
         }
-
-        // The module trees are merged into one folder, and that folder is on the import
-        // path — as is every folder in it holding a module map, since a tree carries the
-        // C targets' headers a .swiftmodule was built against, each under its own name.
-        if !inputs.moduleTreeFiles.isEmpty {
-            arguments.append("-I"); arguments.append("modules")
-            var moduleMapDirsInTrees = Set<String>()
-            for file in inputs.moduleTreeFiles where (file.filePath as NSString).lastPathComponent == "module.modulemap" {
-                moduleMapDirsInTrees.insert((file.filePath as NSString).deletingLastPathComponent)
-            }
-            for dir in moduleMapDirsInTrees.sorted() {
-                arguments.append("-I"); arguments.append(dir)
-            }
-        }
-
-        // A binary target's framework is found as the SDK's are, by name on a framework
-        // search path; its module map is inside it (B-77).
-        if !inputs.frameworkTreeFiles.isEmpty {
-            arguments.append("-F"); arguments.append(Self.frameworksFolder)
-        }
-
-        // Add -I flags for each system-library module map directory.
-        var moduleMapDirs = Set<String>()
-        for file in inputs.moduleMapFiles {
-            let dir = (file.filePath as NSString).deletingLastPathComponent
-            if !dir.isEmpty { moduleMapDirs.insert(dir) }
-        }
-        for dir in moduleMapDirs.sorted() {
-            arguments.append("-I"); arguments.append(dir)
-        }
-
-        // The bridging header, and every folder holding a header beside it as a search
-        // path for the importer's quoted imports. Relative, like every path here; the
-        // module swiftc writes records the header it imported at its absolute path.
-        // ISSUE: so an application's `.swiftmodule` names the sandbox. Nothing imports an
-        // application's module and it is no product, so no build compares it, but it is
-        // not the same bytes twice.
-        if let bridgingHeader = inputs.bridgingHeader {
-            let headerFolders = Set((inputs.objectiveCHeaderFiles + [bridgingHeader]).map {
-                ($0.filePath as NSString).deletingLastPathComponent
-            })
-            for folder in headerFolders.sorted() {
-                arguments.append("-Xcc"); arguments.append("-I\(folder)")
-            }
-            arguments.append("-import-objc-header"); arguments.append(bridgingHeader.filePath)
-        }
-
-        // Each package macro the target uses, by its sandbox-relative path and the module it
-        // implements (B-80). A macro the toolchain or the platform ships is found by the
-        // driver's default plugin paths, and needs nothing here (`SwiftCompilerPlugins`).
-        for macro in inputs.macroExecutables {
-            arguments.append("-load-plugin-executable"); arguments.append("\(macro.file.filePath)#\(macro.module)")
-        }
-
-        for sourceFile in inputs.sourceFiles {
-            arguments.append(sourceFile.filePath)
-        }
-
-        arguments.append(contentsOf: inputs.configuration.unsafeFlags)
-        arguments.append(contentsOf: inputs.configuration.arguments)
+        arguments.append(contentsOf: Self.searchAndSourceArguments(inputs: inputs))
 
         let tool = try ToolRunnerRegistry.instance.tool(descriptor: inputs.configuration.toolDescriptor,
                                                         namespace:  SwiftCompilerConfiguration.settingNamespace)
@@ -1076,7 +1198,8 @@ struct SwiftCompiler: Node {
             // be the state's doing as much as a failed compile.
             let note = "The incremental compile could not be completed (\(error)), and the module was compiled again, clean.\n"
             return try compile(inputs: inputs, inputSourceFilesSpecs: inputSourceFilesSpecs, inputFolderTreesSpecs: inputFolderTreesSpecs,
-                               inputModuleMapFilesSpecs: inputModuleMapFilesSpecs, fromState: false, retryNote: note)
+                               inputModuleMapFilesSpecs: inputModuleMapFilesSpecs, explicit: explicit,
+                               fromState: false, retryNote: retryNote + note)
         }
 
         // Stored by the runner; an output the tool did not write is the empty object.
@@ -1098,7 +1221,8 @@ struct SwiftCompiler: Node {
             let note = "The incremental compile failed with no diagnostic in a source, and the module was compiled again, clean:\n"
                      + result.errorOutput.split(separator: "\n").prefix(20).joined(separator: "\n") + "\n"
             return try compile(inputs: inputs, inputSourceFilesSpecs: inputSourceFilesSpecs, inputFolderTreesSpecs: inputFolderTreesSpecs,
-                               inputModuleMapFilesSpecs: inputModuleMapFilesSpecs, fromState: false, retryNote: note)
+                               inputModuleMapFilesSpecs: inputModuleMapFilesSpecs, explicit: explicit,
+                               fromState: false, retryNote: retryNote + note)
         }
         // A run from a state that succeeded with no module — none, or an empty one — or no
         // object for a source, left
@@ -1112,7 +1236,8 @@ struct SwiftCompiler: Node {
                 let note = "The incremental compile left out \(missing.prefix(5).joined(separator: ", ")), "
                          + "and the module was compiled again, clean.\n"
                 return try compile(inputs: inputs, inputSourceFilesSpecs: inputSourceFilesSpecs, inputFolderTreesSpecs: inputFolderTreesSpecs,
-                                   inputModuleMapFilesSpecs: inputModuleMapFilesSpecs, fromState: false, retryNote: note)
+                                   inputModuleMapFilesSpecs: inputModuleMapFilesSpecs, explicit: explicit,
+                               fromState: false, retryNote: retryNote + note)
             }
         }
         guard result.exitCode == 0 else {
@@ -1242,11 +1367,36 @@ struct SwiftCompiler: Node {
                          inputModuleMapFilesSpecs: inputModuleMapFilesSpecs)
         }
 
+        var demands = ExplicitDemands()
         do {
-            return try compile(inputs: inputs,
-                               inputSourceFilesSpecs: inputSourceFilesSpecs,
-                               inputFolderTreesSpecs: inputFolderTreesSpecs,
-                               inputModuleMapFilesSpecs: inputModuleMapFilesSpecs)
+            let explicit = try explicitModules(inputs: inputs, sourceFilesSpecs: inputSourceFilesSpecs,
+                                               moduleMapFilesSpecs: inputModuleMapFilesSpecs, demands: &demands)
+            var outputs: SwiftCompilerOutputs
+            switch explicit {
+            case .waiting:
+                let waiting = NodeValue.noValue(reason: .pending)
+                outputs = .init(outputObject: waiting,
+                                outputModule: waiting,
+                                infoLog: .value(""),
+                                inputSourceFilesSpecs: inputSourceFilesSpecs,
+                                inputFolderTreesSpecs: inputFolderTreesSpecs,
+                                inputModuleMapFilesSpecs: inputModuleMapFilesSpecs)
+            case .implicit(let note):
+                outputs = try compile(inputs: inputs,
+                                      inputSourceFilesSpecs: inputSourceFilesSpecs,
+                                      inputFolderTreesSpecs: inputFolderTreesSpecs,
+                                      inputModuleMapFilesSpecs: inputModuleMapFilesSpecs,
+                                      explicit: nil, retryNote: note)
+            case .explicit(let modules):
+                outputs = try compile(inputs: inputs,
+                                      inputSourceFilesSpecs: inputSourceFilesSpecs,
+                                      inputFolderTreesSpecs: inputFolderTreesSpecs,
+                                      inputModuleMapFilesSpecs: inputModuleMapFilesSpecs,
+                                      explicit: modules)
+            }
+            outputs.moduleScanSpecs = demands.moduleScan
+            outputs.precompiledModulesSpecs = demands.precompiledModules
+            return outputs
         } catch {
             // A machine that cannot be written stops the build; a state an input stood in is
             // published as that state, as the engine publishes it for a thrown one.
@@ -1259,12 +1409,100 @@ struct SwiftCompiler: Node {
             } else {
                 errorNodeValue = try ErrorDocument.thrown(error, subject: .target(name: inputs.configuration.moduleName)).published()
             }
-            return .init(outputObject: errorNodeValue,
-                         outputModule: errorNodeValue,
-                         infoLog: .value(""),   // empty content never reaches the store
-                         inputSourceFilesSpecs: inputSourceFilesSpecs,
-                         inputFolderTreesSpecs: inputFolderTreesSpecs,
-                         inputModuleMapFilesSpecs: inputModuleMapFilesSpecs)
+            var outputs = SwiftCompilerOutputs(outputObject: errorNodeValue,
+                                               outputModule: errorNodeValue,
+                                               infoLog: .value(""),   // empty content never reaches the store
+                                               inputSourceFilesSpecs: inputSourceFilesSpecs,
+                                               inputFolderTreesSpecs: inputFolderTreesSpecs,
+                                               inputModuleMapFilesSpecs: inputModuleMapFilesSpecs)
+            outputs.moduleScanSpecs = demands.moduleScan
+            outputs.precompiledModulesSpecs = demands.precompiledModules
+            return outputs
+        }
+    }
+
+    // MARK: - Explicit modules (#276, milestone 3)
+
+    /// The scan and the builders a compile with `explicitModules` asks for.
+    struct ExplicitDemands {
+        var moduleScan: [String: GraphSpecNode] = [:]
+        var precompiledModules: [String: GraphSpecNode] = [:]
+    }
+
+    /// How the compile loads its clang modules.
+    enum ModuleLoading {
+        /// From its module cache, as without the setting; `note` says why, for the log.
+        case implicit(note: String)
+        /// A scan or a module build has not arrived.
+        case waiting
+        /// From the `.pcm` files built for it.
+        case explicit(ExplicitModules)
+    }
+
+    /// With `explicitModules`, up to three passes once every source is in, as the
+    /// preprocessor's: the scan of the module is asked for; with the scan in, a build of each
+    /// module no other module it names imports, whose dependencies' builds are inside its
+    /// spec; with every build in, the compile loads the `.pcm` files they made.
+    ///
+    /// A scan naming a Swift module built from a textual interface — a binary framework's
+    /// `.swiftinterface` with no compiled module beside it — leaves the compile implicit:
+    /// swiftc builds such a module in its module cache, and every clang module the module
+    /// imports with it, whatever the compile's own `-fno-implicit-modules` says; and a compile
+    /// is explicit for every clang module or for none (the design's finding 9).
+    /// ISSUE: such a module as a node of its own is B-160's.
+    private func explicitModules(inputs: SwiftCompilerInputs,
+                                 sourceFilesSpecs: [String: GraphSpecNode],
+                                 moduleMapFilesSpecs: [String: GraphSpecNode],
+                                 demands: inout ExplicitDemands) throws -> ModuleLoading {
+        // A target with no sources compiles nothing, which the compile says.
+        guard inputs.configuration.explicitModules, !inputs.sourceFiles.isEmpty else {
+            return .implicit(note: "")
+        }
+        demands.moduleScan = [Self.moduleScanWire: SwiftModuleScanner.spec(demandedBy: inputs.processInput,
+                                                                           sourceFiles: sourceFilesSpecs,
+                                                                           moduleMapFiles: moduleMapFilesSpecs)]
+        guard let scanHash = try Self.arrived(inputs.moduleScanValue) else {
+            return .waiting
+        }
+        let scan: SwiftModuleScan = try TypeRegistry.decodeAndCast(encodedJSON: try scanHash.resolveAsString())
+        guard scan.interfaceModules.isEmpty else {
+            return .implicit(note: "Compiled with implicit modules: \(scan.interfaceModules.joined(separator: ", ")) "
+                                 + "would be built from a textual interface (ISSUE: B-160).\n")
+        }
+
+        var builders = try SwiftClangModuleBuilderSpecs(scan: scan, inputs: inputs, moduleMapFilesSpecs: moduleMapFilesSpecs)
+        let roots = scan.roots
+        for name in roots {
+            demands.precompiledModules[name] = try builders.spec(of: name).port(SwiftClangModuleBuilder.closure)
+        }
+        var merge = TreeMerge()
+        var awaited = false
+        for name in roots {
+            guard let closureHash = try Self.arrived(inputs.precompiledModuleValues[name]) else {
+                awaited = true
+                continue
+            }
+            let closure: TreeManifest = try TypeRegistry.decodeAndCast(encodedJSON: try closureHash.resolveAsString())
+            if let collision = merge.add(closure.entries, from: name) {
+                throw collision
+            }
+        }
+        guard !awaited else {
+            return .waiting
+        }
+        return .explicit(ExplicitModules(scan: scan, closure: merge.manifest))
+    }
+
+    /// The hash a wire carries once it has arrived; nil for a wire not there or not yet
+    /// produced, and what stopped it, thrown, for one that failed.
+    static func arrived(_ value: NodeValue?) throws -> DataObjectHash? {
+        switch value {
+        case nil, .noValue(.pending)?, .noValue(.initializing)?, .noValue(.inputNotProduced)?:
+            return nil
+        case .value(let hash)?:
+            return hash
+        case .noValue?:
+            return try value?.expectValue()
         }
     }
 }

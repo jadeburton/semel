@@ -111,6 +111,10 @@ SemelSwift/      Swift toolchain node types
   SwiftLinker            Links object files into an executable or library
   SwiftPackageReader     Reads Package.swift manifests
   SwiftFormulaConverter  Turns a package manifest into a formula
+  SwiftModuleScanner     swiftc -scan-dependencies over a compile's command → the clang modules
+                         it reaches in Swift's importer and the command that builds each
+  SwiftClangModuleBuilder  One clang module for Swift's importer → its .pcm and those below it
+  SwiftModuleFiles       The files one module reads out of one of the compile's trees
   SwiftCallGraph         A module's definitions and calls, read from the index a compile writes
   TestCallWalker         Walks each test class's calls against the project's list; which
                          classes may run as a node, and why the others may not

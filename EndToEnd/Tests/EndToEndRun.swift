@@ -222,19 +222,19 @@ final class EndToEndRun {
         }
     }
 
-    /// The line that builds a project's Objective-C modules explicitly (#276), added to the
-    /// `semel.config` the build folder has once it is configured; a project with none — a
-    /// C fixture's formula reads its settings from elsewhere — is left as it is.
+    /// The lines that build a project's clang modules explicitly (#276) — its Objective-C's
+    /// and its Swift importer's — added to the `semel.config` the build folder has once it
+    /// is configured; a project with none — a C fixture's formula reads its settings from
+    /// elsewhere — is left as it is.
     static func turnOnExplicitModules(in buildFolder: URL) throws {
         let config = buildFolder.appendingPathComponent("semel.config")
-        guard let text = try? String(contentsOf: config, encoding: .utf8) else {
+        guard var text = try? String(contentsOf: config, encoding: .utf8) else {
             return
         }
-        let line = "clang.preprocessor.explicitModules=true"
-        guard !text.contains(line) else {
-            return
+        for line in ["clang.preprocessor.explicitModules=true", "swift.compiler.explicitModules=true"] where !text.contains(line) {
+            text += (text.hasSuffix("\n") ? "" : "\n") + line + "\n"
         }
-        try Data((text + (text.hasSuffix("\n") ? "" : "\n") + line + "\n").utf8).write(to: config)
+        try Data(text.utf8).write(to: config)
     }
 
     static let machineFileName = "semel.machine.config"

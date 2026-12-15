@@ -25,6 +25,10 @@ final class ExplicitModulesEndToEndTests: XCTestCase {
     private struct Built {
         let moduleBuilds: Int
         let moduleFiles: [String]
+        /// The same for the modules built for the Swift importer (milestone 3), whose `.pcm`
+        /// files are Mach-O objects wrapping the AST (`-fmodule-format=obj`).
+        let swiftModuleBuilds: Int
+        let swiftModuleFiles: [String]
     }
 
     private func build(_ run: EndToEndRun, home name: String) throws -> Built {
@@ -40,29 +44,40 @@ final class ExplicitModulesEndToEndTests: XCTestCase {
             throw error
         }
         try session.stop()
-        let moduleBuilds = output.components(separatedBy: "\n").filter { $0.contains(" ClangModuleBuilder ") }.count
-        return Built(moduleBuilds: moduleBuilds, moduleFiles: try Self.moduleFiles(in: session.home))
+        let lines = output.components(separatedBy: "\n")
+        let files = try Self.moduleFiles(in: session.home)
+        return Built(moduleBuilds: lines.filter { $0.contains(" ClangModuleBuilder ") }.count,
+                     moduleFiles: files.clang,
+                     swiftModuleBuilds: lines.filter { $0.contains(" SwiftClangModuleBuilder ") }.count,
+                     swiftModuleFiles: files.swift)
     }
 
-    /// Every object of the home's store that is a clang AST file — `CPCH`, the signature
-    /// every `.pcm` opens with — by its name, the hash of its bytes.
-    private static func moduleFiles(in home: URL) throws -> [String] {
+    /// Every object of the home's store that is a clang AST file by its name, the hash of its
+    /// bytes: `clang`, those that open with `CPCH`, the signature of a `.pcm` the
+    /// preprocessor's modules are; `swift`, Mach-O objects holding one, which is what a
+    /// `.pcm` built for Swift's importer is.
+    private static func moduleFiles(in home: URL) throws -> (clang: [String], swift: [String]) {
         let objects = home.appendingPathComponent("objects", isDirectory: true)
         guard let enumerator = FileManager.default.enumerator(at: objects, includingPropertiesForKeys: [.isRegularFileKey]) else {
-            return []
+            return ([], [])
         }
-        var names: [String] = []
+        let signature = Data("CPCH".utf8)
+        let machObject = Data([0xcf, 0xfa, 0xed, 0xfe])
+        var clang: [String] = []
+        var swift: [String] = []
         for case let file as URL in enumerator {
             guard (try? file.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true,
-                  let handle = try? FileHandle(forReadingFrom: file) else {
+                  let bytes = try? Data(contentsOf: file) else {
                 continue
             }
-            defer { try? handle.close() }
-            if (try? handle.read(upToCount: 4)) == Data("CPCH".utf8) {
-                names.append(file.lastPathComponent)
+            if bytes.prefix(4) == signature {
+                clang.append(file.lastPathComponent)
+            }
+            if bytes.prefix(4) == machObject, bytes.firstRange(of: signature) != nil {
+                swift.append(file.lastPathComponent)
             }
         }
-        return names.sorted()
+        return (clang.sorted(), swift.sorted())
     }
 
     /// Each module is built by one node per configuration, whatever the number of sources
@@ -82,6 +97,12 @@ final class ExplicitModulesEndToEndTests: XCTestCase {
         XCTAssertGreaterThan(first.moduleBuilds, 4, "module builds: \(first.moduleBuilds)")
         XCTAssertEqual(first.moduleFiles.count, first.moduleBuilds, "one .pcm per build")
         XCTAssertEqual(again.moduleFiles, first.moduleFiles, "a second cold build makes other .pcm bytes")
+        // The app's Swift imports A, and through it B, C and Foundation's closure, each built
+        // once more for Swift's importer, and loaded by the compile of the app's Swift.
+        XCTAssertGreaterThan(first.swiftModuleBuilds, 4, "Swift importer's module builds: \(first.swiftModuleBuilds)")
+        XCTAssertEqual(first.swiftModuleFiles.count, first.swiftModuleBuilds, "one Swift importer's .pcm per build")
+        XCTAssertEqual(again.swiftModuleFiles, first.swiftModuleFiles, "a second cold build makes other Swift importer's .pcm bytes")
+        XCTAssertTrue(Set(first.swiftModuleFiles).isDisjoint(with: first.moduleFiles))
 
         let app = run.base.appendingPathComponent(run.project.buildFolder, isDirectory: true).appendingPathComponent("App")
         for (name, function) in [("Third", "chain_third"), ("Fourth", "chain_fourth")] {
@@ -91,6 +112,9 @@ final class ExplicitModulesEndToEndTests: XCTestCase {
         let more = try build(run, home: "home3")
         XCTAssertEqual(more.moduleBuilds, first.moduleBuilds, "two more sources changed the number of module builds")
         XCTAssertEqual(more.moduleFiles, first.moduleFiles)
-        print("ModuleChainApp: \(first.moduleBuilds) module builds for two sources, \(more.moduleBuilds) for four")
+        XCTAssertEqual(more.swiftModuleBuilds, first.swiftModuleBuilds)
+        XCTAssertEqual(more.swiftModuleFiles, first.swiftModuleFiles)
+        print("ModuleChainApp: \(first.moduleBuilds) module builds for two sources, \(more.moduleBuilds) for four; "
+              + "\(first.swiftModuleBuilds) for the Swift importer")
     }
 }
