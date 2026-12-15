@@ -358,12 +358,13 @@ public enum GeneratedFiles {
     static let explicitModulesNamespaces: Set<String> = [derivedSettingNamespace(forTypeName: "ClangPreprocessor"),
                                                          derivedSettingNamespace(forTypeName: "SwiftCompiler")]
 
-    /// On from the start, under a comment saying how a project turns it off.
+    /// The default, stated: a config that says nothing of it is explicit too, and the line
+    /// is here so a project sees the setting and how to turn it off.
     private static func explicitModules(namespace: String) -> [String] {
         guard explicitModulesNamespaces.contains(namespace) else {
             return []
         }
-        return ["// each clang module built once, by a node of its own; false builds them inside every compile",
+        return ["// the default: each clang module built once, by a node of its own; false builds them inside every compile",
                 "\(namespace).explicitModules=true"]
     }
 }

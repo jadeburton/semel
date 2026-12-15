@@ -37,8 +37,8 @@ struct ClangLanguageFeatures {
     /// a node of its own, and handed to the source's preprocess and compile as a `.pcm`,
     /// where otherwise both build every module again in a cache of their own sandbox
     /// (#276). The preprocessor reads it: it scans the source and asks for the builds, and
-    /// the compiler takes what the preprocessor hands it. Off unless stated, and stated on
-    /// in the `semel.config` that `semel-swift prepare` writes.
+    /// the compiler takes what the preprocessor hands it. On unless a project's config says
+    /// `explicitModules=false`.
     let explicitModules: Bool
     /// `objectiveCARC=true`: `-fobjc-arc` for Objective-C and Objective-C++.
     let objectiveCARC: Bool
@@ -49,9 +49,9 @@ struct ClangLanguageFeatures {
     let moduleName: String?
 
     init(properties: [String: String], namespace: String, readsModuleName: Bool) throws {
-        modules         = try Self.flag("modules", in: properties, namespace: namespace)
-        explicitModules = try Self.flag("explicitModules", in: properties, namespace: namespace)
-        objectiveCARC   = try Self.flag("objectiveCARC", in: properties, namespace: namespace)
+        modules         = try Self.flag("modules", in: properties, namespace: namespace, absent: false)
+        explicitModules = try Self.flag("explicitModules", in: properties, namespace: namespace, absent: true)
+        objectiveCARC   = try Self.flag("objectiveCARC", in: properties, namespace: namespace, absent: false)
         moduleName      = readsModuleName ? properties["moduleName"] : nil
     }
 
@@ -119,11 +119,13 @@ struct ClangLanguageFeatures {
         explicitModules && loadsModules(forLanguage: language)
     }
 
-    /// `true` or `false`, or absent for off. Anything else is a mistake worth naming: a
+    /// `true` or `false`, or absent for `absent`. Anything else is a mistake worth naming: a
     /// `yes` read as off would build without ARC and leak without a word.
-    private static func flag(_ key: String, in properties: [String: String], namespace: String) throws -> Bool {
+    private static func flag(_ key: String, in properties: [String: String], namespace: String, absent: Bool) throws -> Bool {
         switch properties[key] {
-        case nil, "false":
+        case nil:
+            return absent
+        case "false":
             return false
         case "true":
             return true

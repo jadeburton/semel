@@ -217,7 +217,9 @@ struct TuistGraphEmitter {
             }
         }
 
-        let layer = AppleTargetEmitter(build: .init(root: root, configuration: configurationName, sdk: sdk))
+        // A Tuist target compiles no C-family source, so no compile here loads a module and
+        // the project's `clang.preprocessor` settings go unread: the default, explicit.
+        let layer = AppleTargetEmitter(build: .init(root: root, configuration: configurationName, sdk: sdk, explicitModules: true))
         let names = projects.map(\.description.name).joined(separator: ", ")
         var blocks = ["// Written by TuistProjectConverter: \(names), \(configurationName), \(sdk)."]
         for reference in built {

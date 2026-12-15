@@ -13,7 +13,7 @@ import XCTest
 
 final class AppleTargetEmitterTests: SemelAppleTestCase {
 
-    private let emitter = AppleTargetEmitter(build: .init(root: "input:/repo", configuration: "Debug", sdk: "iphonesimulator"))
+    private let emitter = AppleTargetEmitter(build: .init(root: "input:/repo", configuration: "Debug", sdk: "iphonesimulator", explicitModules: false))
 
     private func settings(_ product: AppleTarget.Product, name: String) -> XcodeBuildSettings {
         XcodeBuildSettings.evaluated(levels: [["IPHONEOS_DEPLOYMENT_TARGET": "18.0", "PRODUCT_BUNDLE_IDENTIFIER": "dev.semel.\(name)"],

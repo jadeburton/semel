@@ -28,8 +28,8 @@ func objectiveC(prefix) = ConfigMerger(base: ['settings': swift.selected(setting
 
 // The app's Objective-C: each file preprocessed over its folder, as Xcode's header map
 // finds a quoted import, and compiled, loading the modules the preprocess loaded — the
-// `.pcm` files it had built with `explicitModules`, which a project may turn on in its
-// `semel.config` (#276).
+// `.pcm` files it had built, unless the project's `semel.config` says
+// `explicitModules=false` (#276).
 func objectiveCPreprocessed(file) = ClangPreprocessor(
     configuration: ['config': objectiveC(prefix: 'clang.preprocessor')],
     input: [file: StaticFile(path: file)],

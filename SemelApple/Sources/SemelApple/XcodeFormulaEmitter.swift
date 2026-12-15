@@ -34,9 +34,9 @@ struct XcodeFormulaEmitter {
         /// The build settings given as on `xcodebuild`'s command line, over every level of
         /// every target (`XcodeProjectConverter.buildSettingOverrides`).
         var overrides: [String: String] = [:]
-        /// `clang.preprocessor.explicitModules` in the project's config
-        /// (`XcodeProjectConverter.preprocessorConfiguration`, #276).
-        var explicitModules = false
+        /// `clang.preprocessor.explicitModules` in the project's config, true unless it says
+        /// `false` (`XcodeProjectConverter.preprocessorConfiguration`, #276).
+        let explicitModules: Bool
     }
 
     let project: XcodeProject

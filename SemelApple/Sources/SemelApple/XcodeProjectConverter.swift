@@ -123,7 +123,8 @@ public struct XcodeProjectConverter: Node {
     /// it built with `explicitModules` (#276).
     /// 41: the clang preprocessor's settings are asked for, and with `explicitModules` an
     /// Objective-C compile is wired to no module or framework tree (#276).
-    public static let implementationVersion = 41
+    /// 42: and so for settings that do not state `explicitModules`; `false` wires both.
+    public static let implementationVersion = 42
 
     // MARK: Ports
 
@@ -505,7 +506,8 @@ public struct XcodeProjectConverter: Node {
         guard case .value(let preprocessorSettings)? = input.inputValues[Self.preprocessorConfiguration]?[Self.preprocessorNamespace] else {
             return pending("waiting for the clang preprocessor's settings", specs: specs)
         }
-        let explicitModules = [String: String](plainText: try preprocessorSettings.resolveAsString())["explicitModules"] == "true"
+        // On unless the project says `false`, as the preprocessors read it.
+        let explicitModules = [String: String](plainText: try preprocessorSettings.resolveAsString())["explicitModules"] != "false"
 
         // ── the formula ──────────────────────────────────────────────────────
         let build = XcodeFormulaEmitter.Build(root: try buildRoot, projectFolder: projectFolder,

@@ -594,7 +594,7 @@ final class XcodeProjectConverterTests: SemelAppleTestCase {
         let settings = try XcodeBuildSettings.resolve(project: project, target: share, configuration: "Debug", sdk: "iphonesimulator",
                                                       xcconfig: { expansions[$0]?.assignments }, extra: ["TARGET_NAME": share.name])
         let emitter = XcodeFormulaEmitter(project: project,
-                                          build: .init(root: "input:/nnw", projectFolder: "input:/nnw", configuration: "Debug", sdk: "iphonesimulator"))
+                                          build: .init(root: "input:/nnw", projectFolder: "input:/nnw", configuration: "Debug", sdk: "iphonesimulator", explicitModules: false))
 
         let formula = try emitter.targetEmitter.bundle(for: try emitter.appleTarget(for: share, settings: settings, listing: { _ in nil }))
             .products(in: "Share.appex").joined(separator: "\n\n")
@@ -685,9 +685,9 @@ final class XcodeProjectConverterTests: SemelAppleTestCase {
     }
 
     /// The converter asks for the clang preprocessor's settings with the project file and
-    /// waits for them; with `explicitModules` in them, the Mac app's Objective-C compile is
-    /// wired to its preprocessor's `.pcm` files and no package's module or framework tree,
-    /// and without it, to both (#276).
+    /// waits for them; unless they say `explicitModules=false`, the Mac app's Objective-C
+    /// compile is wired to its preprocessor's `.pcm` files and no package's module or
+    /// framework tree, and with it, to both (#276).
     func test_theProjectsPreprocessorSettingsSayWhatTheObjectiveCCompileIsGiven() throws {
         let node = try XcodeProjectConverter(thisNode: NodeRecord(id: 1, kind: XcodeProjectConverter.kind, name: nil,
                                                                   properties: ["path": projectPath], scheduled: false, identity: nil))
@@ -706,11 +706,14 @@ final class XcodeProjectConverterTests: SemelAppleTestCase {
             return try XCTUnwrap(formula.components(separatedBy: "\n").first { $0.contains("'input:/nnw/Mac/NSOpenPanel+Extras.m.o': ClangCompiler(") },
                                  formula)
         }
-        let explicit = try compile("explicitModules=true\n")
-        XCTAssertFalse(explicit.contains("moduleTrees"), explicit)
-        XCTAssertFalse(explicit.contains("frameworkTrees"), explicit)
-        XCTAssertTrue(explicit.contains("precompiledModules: ['modules': preprocess_NetNewsWire(path: 'input:/nnw/Mac/NSOpenPanel+Extras.m').precompiledModules]"),
-                      explicit)
+        // Explicit as stated, and as settings that say nothing of it are read.
+        for settings in ["explicitModules=true\n", "", "cStandard=gnu11\n"] {
+            let explicit = try compile(settings)
+            XCTAssertFalse(explicit.contains("moduleTrees"), "\(settings): \(explicit)")
+            XCTAssertFalse(explicit.contains("frameworkTrees"), "\(settings): \(explicit)")
+            XCTAssertTrue(explicit.contains("precompiledModules: ['modules': preprocess_NetNewsWire(path: 'input:/nnw/Mac/NSOpenPanel+Extras.m').precompiledModules]"),
+                          "\(settings): \(explicit)")
+        }
         let implicit = try compile("explicitModules=false\n")
         XCTAssertTrue(implicit.contains("moduleTrees: ["), implicit)
         XCTAssertTrue(implicit.contains("frameworkTrees: ["), implicit)

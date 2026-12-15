@@ -22,7 +22,7 @@ enum EndToEndEnvironment {
     /// `SEMEL_E2E_EXPLICIT_MODULES=1` or `=0`: build every project with explicit clang
     /// modules or with implicit ones, whatever its `semel.config` says, a line the run sets
     /// in that file once the project is configured (#276) — the roster with the setting off,
-    /// now that prepare writes it on. Unset, each project builds as its files say.
+    /// now that explicit is the default. Unset, each project builds as its files say.
     static var explicitModules: Bool? {
         switch environment["SEMEL_E2E_EXPLICIT_MODULES"] {
         case "1": true

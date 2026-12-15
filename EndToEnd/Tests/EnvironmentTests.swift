@@ -35,4 +35,38 @@ final class EnvironmentTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: stale.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: fresh.path))
     }
+
+    /// `SEMEL_E2E_EXPLICIT_MODULES` sets both keys in place of what the project's config
+    /// said, and takes the comments that spoke of the old lines with them (#276).
+    func test_settingExplicitModulesReplacesTheLinesAndTheirComments() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("explicit-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let config = folder.appendingPathComponent("semel.config")
+        try Data("""
+            // the project's choice of standard
+            clang.preprocessor.cStandard=gnu11
+            // each clang module built once
+            clang.preprocessor.explicitModules=true
+
+            swift.compiler.target=arm64-apple-macosx14.0
+            // each clang module built once
+            swift.compiler.explicitModules=true
+
+            """.utf8).write(to: config)
+
+        try EndToEndRun.setExplicitModules(false, in: folder)
+
+        XCTAssertEqual(try String(contentsOf: config, encoding: .utf8), """
+            // the project's choice of standard
+            clang.preprocessor.cStandard=gnu11
+
+            swift.compiler.target=arm64-apple-macosx14.0
+            clang.preprocessor.explicitModules=false
+            swift.compiler.explicitModules=false
+
+            """)
+    }
 }

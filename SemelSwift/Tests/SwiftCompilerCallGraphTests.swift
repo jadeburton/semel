@@ -91,6 +91,8 @@ final class SwiftCompilerCallGraphTests: SemelSwiftTestCase {
             "moduleName=Demo",
             // Stamp.swift's test class imports XCTest, as a test bundle's target does.
             "findsTestingModules=true",
+            // One compile, run here: an explicit one's scan and builds are SwiftExplicitModulesTests'.
+            "explicitModules=false",
         ] + extraConfiguration).joined(separator: "\n")
         let entries = sources.keys.sorted().map { FolderManifestEntry(name: $0, isFolder: false, isPinned: true) }
         let listing = FolderManifest(baseFolderPath: folder, entries: entries)
@@ -357,7 +359,8 @@ final class SwiftCompilerCallGraphArgumentTests: SemelSwiftTestCase {
     private func compile(configuration extraConfiguration: [String]) throws -> ProcessOutput {
         let folder = "input:/pkg/Demo"
         let configuration = (["toolDescriptor.name=swiftc", "toolDescriptor.version=test-swiftc", "toolDescriptor.platform=macOS",
-                              "toolDescriptor.architecture=arm64", "moduleName=Demo"] + extraConfiguration).joined(separator: "\n")
+                              "toolDescriptor.architecture=arm64", "moduleName=Demo", "explicitModules=false"]
+                             + extraConfiguration).joined(separator: "\n")
         let entries = [FolderManifestEntry(name: "Demo.swift", isFolder: false, isPinned: true)]
         return try SwiftCompiler(thisNode: NodeRecord(id: 1, kind: SwiftCompiler.kind)).process(input: ProcessInput(inputValues: [
             SwiftCompiler.configuration:    ["config": .value(try configuration.intern())],

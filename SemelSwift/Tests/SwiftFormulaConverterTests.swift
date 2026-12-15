@@ -64,7 +64,7 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
                          contentRoots: [String: DataObjectHash] = [:],
                          wholeContentRoots: [String: DataObjectHash] = [:],
                          linkerSettings: String? = nil,
-                         preprocessorSettings: String = "",
+                         preprocessorSettings: String? = "",
                          supplyTargetFolders: Bool = true,
                          root: String? = nil,
                          crates: [String: String] = [:],
@@ -90,6 +90,13 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
                 return (path, try crates[path].map { .value(try $0.intern()) } ?? NodeValue.noValue(reason: .initializing))
             }),
         ]
+        // The preprocessor's settings, which every pass from the manifests on asks for
+        // (#276), there from the start as a config file is: from `preprocessorSettings`, and
+        // left unanswered without them.
+        if let preprocessorSettings {
+            inputValues[SwiftFormulaConverter.preprocessorConfiguration] =
+                [SwiftFormulaConverter.clangPreprocessorNamespace: .value(try preprocessorSettings.intern())]
+        }
         // Every tree the converter asks for holding binary targets' artifacts (B-77) is
         // answered from `folderContents`, or as empty. Every vendored package's lock (B-06)
         // is answered from `locks` by its path, or as a file nobody pushed; the content root
@@ -106,13 +113,12 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
             let lockedFolders = asked(SwiftFormulaConverter.dependencyContentRoots)
             let wholeRoots    = asked(SwiftFormulaConverter.dependencyWholeContentRoots)
             let linkerConfigs = linkerSettings == nil ? [] : asked(SwiftFormulaConverter.linkerConfiguration)
-            let preprocessorConfigs = asked(SwiftFormulaConverter.preprocessorConfiguration)
             let binaryFolders = asked(SwiftFormulaConverter.binaryArtifactFolders)
             let declarations  = asked(SwiftFormulaConverter.crateDeclarations)
             let parents       = asked(SwiftFormulaConverter.targetFolderParents)
             let targetFolders = supplyTargetFolders ? asked(SwiftFormulaConverter.targetFolders) : []
             guard !lockFiles.isEmpty || !lockedFolders.isEmpty || !wholeRoots.isEmpty || !linkerConfigs.isEmpty
-                    || !preprocessorConfigs.isEmpty || !binaryFolders.isEmpty || !parents.isEmpty || !targetFolders.isEmpty || !declarations.isEmpty else {
+                    || !binaryFolders.isEmpty || !parents.isEmpty || !targetFolders.isEmpty || !declarations.isEmpty else {
                 return output
             }
             // A package's `semel.rust` from `crates` by its path, or as a file nobody pushed
@@ -154,12 +160,6 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
             for key in linkerConfigs {
                 inputValues[SwiftFormulaConverter.linkerConfiguration, default: [:]][key] =
                     .value(try XCTUnwrap(linkerSettings).intern())
-            }
-            // The preprocessor's settings, asked for when a target compiles Objective-C
-            // (#276), from `preprocessorSettings`.
-            for key in preprocessorConfigs {
-                inputValues[SwiftFormulaConverter.preprocessorConfiguration, default: [:]][key] =
-                    .value(try preprocessorSettings.intern())
             }
             for lockFile in lockFiles {
                 inputValues[SwiftFormulaConverter.dependencyLocks]?[lockFile] =
@@ -2895,9 +2895,9 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
 
     /// An Objective-C target's preprocessed text imports the C targets it reaches as
     /// modules where their public headers carry a map, as Firebase's Crashlytics imports
-    /// `FBLPromises` (B-77 item 4), so its compiler is given their header trees to load
-    /// them from. A target with no map is not one of them, and a plain C target, built
-    /// without modules, is given none.
+    /// `FBLPromises` (B-77 item 4), so its compiler, with `explicitModules=false`, is given
+    /// their header trees to load them from. A target with no map is not one of them, and a
+    /// plain C target, built without modules, is given none.
     func test_anObjectiveCTargetsCompilerLoadsTheModulesOfTheCTargetsItReaches() throws {
         let json = appOverCLib.replacingOccurrences(of: #""path": "Sources/App", "dependencies": [{"byName": ["CLib", null]}]}"#,
                                                     with: #""path": "Sources/App", "dependencies": [{"byName": ["CExt", null]}]}"#)
@@ -2905,7 +2905,7 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
         var tree = cFolders
         tree["input:/pkg/src/include"] = [file("module.modulemap"), file("CLib.h")]
         tree["input:/pkg/extensions"] = [file("Table.m"), folder("include")]
-        let result = try formula(json: json, folderContents: tree)
+        let result = try formula(json: json, folderContents: tree, preprocessorSettings: "explicitModules=false\n")
 
         let product = try productBlock("App", in: result)
         let extEntry = try XCTUnwrap(product.components(separatedBy: "\n").first { $0.contains("preprocessCExt") })
@@ -2934,40 +2934,92 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
         XCTAssertFalse(libEntry.contains("precompiledModules"), "got:\n\(libEntry)")
     }
 
-    /// With `explicitModules` in the root's config, an Objective-C compile loads the `.pcm`
-    /// files its preprocessor built and nothing else, so it is wired to no module tree: no
-    /// header of the targets it reaches is in its sandbox or its key (#276).
+    /// Unless the root's config says `explicitModules=false` — stating it, or saying nothing
+    /// of it — an Objective-C compile loads the `.pcm` files its preprocessor built and
+    /// nothing else, so it is wired to no module tree: no header of the targets it reaches
+    /// is in its sandbox or its key (#276).
     func test_anExplicitObjectiveCCompileIsWiredToNoModuleTree() throws {
         let json = appOverCLib.replacingOccurrences(of: #""path": "Sources/App", "dependencies": [{"byName": ["CLib", null]}]}"#,
                                                     with: #""path": "Sources/App", "dependencies": [{"byName": ["CExt", null]}]}"#)
         var tree = cFolders
         tree["input:/pkg/src/include"] = [file("module.modulemap"), file("CLib.h")]
         tree["input:/pkg/extensions"] = [file("Table.m"), folder("include")]
-        let result = try formula(json: json, folderContents: tree, preprocessorSettings: "explicitModules=true\n")
+        for settings in ["explicitModules=true\n", "", "cStandard=gnu11\n"] {
+            let result = try formula(json: json, folderContents: tree, preprocessorSettings: settings)
 
-        let product = try productBlock("App", in: result)
-        let extEntry = try XCTUnwrap(product.components(separatedBy: "\n").first { $0.contains("preprocessCExt") })
-        XCTAssertFalse(extEntry.contains("moduleTrees"), "got:\n\(extEntry)")
-        XCTAssertTrue(extEntry.contains(", precompiledModules: ['modules': preprocessCExt(path: f).precompiledModules])"),
-                      "got:\n\(extEntry)")
+            let product = try productBlock("App", in: result)
+            let extEntry = try XCTUnwrap(product.components(separatedBy: "\n").first { $0.contains("preprocessCExt") })
+            XCTAssertFalse(extEntry.contains("moduleTrees"), "\(settings) got:\n\(extEntry)")
+            XCTAssertTrue(extEntry.contains(", precompiledModules: ['modules': preprocessCExt(path: f).precompiledModules])"),
+                          "\(settings) got:\n\(extEntry)")
+        }
+    }
+
+    /// The Objective-C may be a dependency's alone: the root package is Swift, and the
+    /// package it depends on compiles an Objective-C target, whose compile is wired by the
+    /// root's settings like any other (#276).
+    func test_anObjectiveCTargetInADependencyIsWiredByTheRootsSettings() throws {
+        let root = """
+            {
+              "name": "App",
+              "dependencies": [{"fileSystem": [{"identity": "kit", "path": "../Kit"}]}],
+              "products": [{"name": "App", "targets": ["App"], "type": {"executable": null}}],
+              "targets": [{"name": "App", "type": "executable", "path": "App",
+                           "dependencies": [{"product": ["Kit", "kit", null, null]}]}]
+            }
+            """
+        let kit = """
+            {
+              "name": "Kit",
+              "dependencies": [],
+              "products": [{"name": "Kit", "targets": ["CExt"], "type": {"library": ["automatic"]}}],
+              "targets": [
+                {"name": "CLib", "type": "regular", "path": "src",        "dependencies": []},
+                {"name": "CExt", "type": "regular", "path": "extensions", "dependencies": [{"byName": ["CLib", null]}]}
+              ]
+            }
+            """
+        let tree: [String: [FolderManifestEntry]] = [
+            "input:/repo/App/App":           [file("main.swift")],
+            "input:/repo/Kit/src":           [file("blocks.c"), folder("include")],
+            "input:/repo/Kit/src/include":   [file("module.modulemap"), file("CLib.h")],
+            "input:/repo/Kit/extensions":    [file("Table.m"), folder("include")],
+        ]
+        func extEntry(_ settings: String) throws -> String {
+            let result = try formula(packageFolder: "input:/repo/App", json: root,
+                                     externalManifests: ["input:/repo/Kit": kit], folderContents: tree,
+                                     preprocessorSettings: settings)
+            return try XCTUnwrap(result.components(separatedBy: "\n").first { $0.contains("preprocessCExt(path: f)]") }, result)
+        }
+        let explicit = try extEntry("")
+        XCTAssertFalse(explicit.contains("moduleTrees"), explicit)
+        let implicit = try extEntry("explicitModules=false\n")
+        XCTAssertTrue(implicit.contains(", moduleTrees: ['CLib': headersCLib().files]"), implicit)
     }
 
     /// Whether an Objective-C compile is wired to module trees is the root's preprocessor
-    /// settings' to say, so a package with Objective-C waits for them, and one without asks
-    /// for none (#276).
-    func test_onlyAPackageWithObjectiveCAsksForThePreprocessorsSettings() throws {
+    /// settings' to say. Every pass from the manifests on asks for them, so a pass that
+    /// stops short keeps the wire; a package with Objective-C waits for them, and one
+    /// without makes its formula whether they have come or not (#276).
+    func test_onlyAPackageWithObjectiveCWaitsForThePreprocessorsSettings() throws {
         let json = appOverCLib.replacingOccurrences(of: #""path": "Sources/App", "dependencies": [{"byName": ["CLib", null]}]}"#,
                                                     with: #""path": "Sources/App", "dependencies": [{"byName": ["CExt", null]}]}"#)
         var tree = cFolders
         tree["input:/pkg/src/include"] = [file("module.modulemap"), file("CLib.h")]
         tree["input:/pkg/extensions"] = [file("Table.m"), folder("include")]
-        let objectiveC = try convert(json: json, folderContents: tree)
+        let objectiveC = try convert(json: json, folderContents: tree, preprocessorSettings: nil)
         XCTAssertEqual(try XCTUnwrap(objectiveC.inputWireSpecs[SwiftFormulaConverter.preprocessorConfiguration]).keys.sorted(),
                        ["clang.preprocessor"])
+        XCTAssertEqual(try pendingCondition(objectiveC), .inputsWithoutValue(kind: .moduleSettings, paths: ["clang.preprocessor"]))
 
-        let plainC = try convert(json: appOverCLib, folderContents: cFolders)
-        XCTAssertEqual(plainC.inputWireSpecs[SwiftFormulaConverter.preprocessorConfiguration] ?? [:], [:])
+        let plainC = try convert(json: appOverCLib, folderContents: cFolders, preprocessorSettings: nil)
+        XCTAssertEqual(try XCTUnwrap(plainC.inputWireSpecs[SwiftFormulaConverter.preprocessorConfiguration]).keys.sorted(),
+                       ["clang.preprocessor"])
         XCTAssertNotNil(plainC.outputValues[SwiftFormulaConverter.formulaOutput].flatMap { try? $0.expectValue() })
+
+        let waitingForFolders = try convert(json: json, supplyTargetFolders: false)
+        XCTAssertEqual(try XCTUnwrap(waitingForFolders.inputWireSpecs[SwiftFormulaConverter.preprocessorConfiguration]).keys.sorted(),
+                       ["clang.preprocessor"])
     }
 
     /// Firebase's shape (B-77 item 4): the app links an Objective-C target, `CLib`, which
@@ -2995,7 +3047,8 @@ final class SwiftFormulaConverterTests: SemelSwiftTestCase {
         tree["input:/pkg/src"] = [file("Lib.m"), folder("include")]
         tree["input:/pkg/src/include"] = [file("CLib.h")]
         tree["input:/pkg/Sources/Core"] = [file("Core.swift")]
-        let result = try formula(json: json, folderContents: tree)
+        // Implicit, so the compile is wired to the interface it loads again.
+        let result = try formula(json: json, folderContents: tree, preprocessorSettings: "explicitModules=false\n")
 
         XCTAssertTrue(try funcDefinition("compilerCore", in: result).contains("objectiveCHeaderName: 'Core-Swift.h'"), result)
         XCTAssertFalse(try funcDefinition("compilerApp", in: result).contains("objectiveCHeaderName"), result)

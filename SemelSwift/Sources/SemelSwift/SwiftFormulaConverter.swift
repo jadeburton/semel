@@ -65,9 +65,10 @@ struct SwiftFormulaConverter: Node {
     /// `sdk` together, and the product the compile goes into is linked for the linker's.
     static let linkerConfiguration    = "linkerConfiguration"
     /// The clang preprocessor's settings, the root's config as a target's preprocessor reads
-    /// it, asked for only when a target compiles Objective-C, the one language whose
-    /// compiles load modules: its `explicitModules` says whether they load the `.pcm` files
-    /// their preprocessor built, which leaves them wired to no module tree (#276).
+    /// it, asked for with the manifests and waited for only when a target compiles
+    /// Objective-C, the one language whose compiles load modules: its `explicitModules`,
+    /// unless `false`, says they load the `.pcm` files their preprocessor built, which leaves
+    /// them wired to no module tree (#276).
     static let preprocessorConfiguration = "preprocessorConfiguration"
     /// The trees a binary target's `.xcframework` is found in, keyed by path (B-77): a
     /// `path:` one's own folder, or for a downloaded or zipped one the package folder,
@@ -214,7 +215,9 @@ struct SwiftFormulaConverter: Node {
     /// so a copied folder of `.swift` files is not compiled into the target.
     /// 45: a package with Objective-C asks for the clang preprocessor's settings, and with
     /// `explicitModules` its compiles are wired to no module tree (#276).
-    public static let implementationVersion = 45
+    /// 46: every package asks for the settings, which pass on, and settings that do not
+    /// state `explicitModules` wire no module tree either; `false` wires them.
+    public static let implementationVersion = 46
 
     /// The config namespaces a formula this converter emits selects from. `prepare`
     /// writes a block for each of these and no other, because a block nothing reads is
@@ -607,7 +610,8 @@ struct SwiftFormulaConverter: Node {
         var demands = Demands(packageManifests: traitWalk.specs.merging(specs) { _, reached in reached },
                               locks: lockCheck.lockSpecs,
                               contentRoots: lockCheck.contentRootSpecs(locks: lockValues),
-                              wholeContentRoots: lockCheck.wholeContentRootSpecs(locks: lockValues))
+                              wholeContentRoots: lockCheck.wholeContentRootSpecs(locks: lockValues),
+                              preprocessorConfiguration: Self.preprocessorSettingsSpecs(root: buildRoot(defaultingTo: rootPackageFolder)))
         // A `semel.rust` beside every package, asked for with the manifests (B-172).
         for folder in [rootPackageFolder] + specs.keys.sorted() {
             let declaration = "\(folder)/\(RustCrateDeclaration.fileName)"
@@ -765,7 +769,9 @@ struct SwiftFormulaConverter: Node {
         }
 
         // ── whether Objective-C's modules are explicit (#276) ─────────────────
-        // Asked for once the targets' folders say which compile Objective-C, and only then.
+        // Asked for with the manifests, on every pass; waited for once the targets' folders
+        // say a target compiles Objective-C, and only then. On unless the project says
+        // `false`, as the preprocessors read it.
         let clangTarget = { (target: SPMTarget, folder: String, packageFolder: String) -> PackageClangTarget? in
             PackageClangTarget(targetFolder: folder, packageFolder: packageFolder, moduleName: target.moduleName,
                                rules: target.clangRules, manifests: folderManifests)
@@ -774,17 +780,13 @@ struct SwiftFormulaConverter: Node {
         let compilesObjectiveC = packages.contains { packageFolder, manifest in
             manifest.targets.contains { clangTarget($0, $0.folder(in: packageFolder), packageFolder)?.hasObjectiveC == true }
         }
-        var explicitModules = false
+        var explicitModules = true
         if compilesObjectiveC {
             let namespace = Self.clangPreprocessorNamespace
-            demands.preprocessorConfiguration = [
-                namespace: Self.configurationTree(namespace: namespace, packageFolder: buildRoot(defaultingTo: rootPackageFolder),
-                                                  literals: [:]),
-            ]
             guard case .value(let settingsHash)? = input.inputValues[Self.preprocessorConfiguration]?[namespace] else {
                 return try pendingOutput(.inputsWithoutValue(kind: .moduleSettings, paths: [namespace]), demands: demands)
             }
-            explicitModules = [String: String](plainText: try settingsHash.resolveAsString())["explicitModules"] == "true"
+            explicitModules = [String: String](plainText: try settingsHash.resolveAsString())["explicitModules"] != "false"
         }
 
         // ── every lock compared with its package's content root ───────────────
@@ -1333,6 +1335,12 @@ struct SwiftFormulaConverter: Node {
     /// The tree `configurationExpression` renders, for a demand the converter itself
     /// makes rather than a formula it emits (B-115): the namespace's slice of the
     /// project's config laid over the machine's, with `literals` over that.
+    /// What `preprocessorConfiguration` asks for: the clang preprocessor's slice of the root's
+    /// two files, the node a package's preprocessors select from too, by its namespace.
+    static func preprocessorSettingsSpecs(root: String) -> [String: GraphSpecNode] {
+        [clangPreprocessorNamespace: configurationTree(namespace: clangPreprocessorNamespace, packageFolder: root, literals: [:])]
+    }
+
     static func configurationTree(namespace: String, packageFolder: String, literals: [String: String]) -> GraphSpecNode {
         let settings = GraphSpecNode.configMerger(
             base:     ["machine": .staticFile(at: "\(packageFolder)/\(machineConfigFileName)")],

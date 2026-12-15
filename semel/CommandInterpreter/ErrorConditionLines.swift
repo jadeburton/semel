@@ -523,7 +523,7 @@ struct ConditionLines {
         case .binaryArtifactFolders:  noun = "folders of binary targets' artifacts"
         case .platformSettings:       noun = "settings that decide the platform"
         case .moduleSettings:         noun = "settings that decide whether modules are explicit"
-        case .locks:                 noun = "locks of vendored packages"
+        case .locks:                  noun = "locks of vendored packages"
         case .headerFolders:          noun = "header folders"
         case .includeFiles:           noun = "include files"
         case .versionSpecificManifests: noun = "version-specific package manifests"

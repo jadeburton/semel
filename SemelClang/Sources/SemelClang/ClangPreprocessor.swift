@@ -143,7 +143,9 @@ public struct ClangPreprocessor: Node {
     /// are built by nodes of their own and handed to `clang -E` as `.pcm` files, and the
     /// closure of them is published on `precompiledModules`, which holds the empty file
     /// otherwise (#276).
-    public static let implementationVersion = 13
+    /// 14: a configuration that does not state `explicitModules` builds the modules
+    /// explicitly; `explicitModules=false` turns it off (#276, milestone 4).
+    public static let implementationVersion = 14
 
     /// `preprocessed` with the `#pragma clang module begin`/`end` lines around the target's
     /// own module taken out, and everything between them kept.

@@ -365,11 +365,11 @@ final class PrepareTests: XCTestCase {
             XCTAssertTrue(config[standard - 1].hasPrefix("// prepare's starting point, not clang's default"), "got:\n\(config)")
             XCTAssertTrue(config.contains("\(namespace).cxxStandard=c++17"), "got:\n\(config)")
         }
-        // Explicit clang modules from the start, for the two nodes that read the setting
-        // (#276), and for no other.
+        // Explicit clang modules, the default, stated for the two nodes that read the
+        // setting (#276), and for no other.
         for namespace in ["clang.preprocessor", "swift.compiler"] {
             let explicit = try XCTUnwrap(config.firstIndex(of: "\(namespace).explicitModules=true"), "got:\n\(config)")
-            XCTAssertTrue(config[explicit - 1].hasPrefix("// each clang module built once"), "got:\n\(config)")
+            XCTAssertTrue(config[explicit - 1].hasPrefix("// the default: each clang module built once"), "got:\n\(config)")
         }
         XCTAssertEqual(config.filter { $0.contains(".explicitModules=") }.count, 2, "got:\n\(config)")
         XCTAssertTrue(config.contains("apple.assetCatalogCompiler.platform=iphonesimulator"), "got:\n\(config)")
