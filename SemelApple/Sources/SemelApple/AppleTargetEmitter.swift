@@ -22,11 +22,16 @@ public struct AppleTargetEmitter {
         public let configuration: String
         /// `iphonesimulator`, `iphoneos`, `macosx`.
         public let sdk: String
+        /// `clang.preprocessor.explicitModules`, as the project's config says it, true unless
+        /// it says `false`: an Objective-C compile then loads the `.pcm` files its
+        /// preprocessor built, and is wired to no module or framework tree (#276).
+        public let explicitModules: Bool
 
-        public init(root: String, configuration: String, sdk: String) {
-            self.root          = root
-            self.configuration = configuration
-            self.sdk           = sdk
+        public init(root: String, configuration: String, sdk: String, explicitModules: Bool) {
+            self.root            = root
+            self.configuration   = configuration
+            self.sdk             = sdk
+            self.explicitModules = explicitModules
         }
     }
 
@@ -1072,11 +1077,15 @@ public struct AppleTargetEmitter {
             }
             blocks.append(preprocessor(named: "preprocess_\(name)", literals: objectiveC.preprocessorLiterals))
             let compilerConfiguration = configuration(namespace: Self.clangCompilerNamespace, literals: objectiveC.compilerLiterals)
-            let compilerFrameworks = compiledFrameworkTrees + frameworkTrees
+            // What the preprocessed text imports, the compile loads again: from the frameworks'
+            // and the packages' trees, or with `explicitModules` from the `.pcm` files alone,
+            // which leaves the trees out of its sandbox and its key.
+            let compilerFrameworks = build.explicitModules ? [] : compiledFrameworkTrees + frameworkTrees
+            let compilerModules = build.explicitModules ? [] : moduleTrees
             let compilerFrameworkWires = (compilerFrameworks.isEmpty ? ""
                 : ", frameworkTrees: [" + compilerFrameworks.map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: ", ") + "]")
-                + (moduleTrees.isEmpty ? ""
-                : ", moduleTrees: [" + moduleTrees.map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: ", ") + "]")
+                + (compilerModules.isEmpty ? ""
+                : ", moduleTrees: [" + compilerModules.map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: ", ") + "]")
             // A source with flags of its own (`additionalCompilerFlagsByRelativePath`) is
             // preprocessed and compiled by nodes of its own, the flags after the target's,
             // as Xcode passes them after `OTHER_CFLAGS`.

@@ -34,6 +34,9 @@ struct XcodeFormulaEmitter {
         /// The build settings given as on `xcodebuild`'s command line, over every level of
         /// every target (`XcodeProjectConverter.buildSettingOverrides`).
         var overrides: [String: String] = [:]
+        /// `clang.preprocessor.explicitModules` in the project's config, true unless it says
+        /// `false` (`XcodeProjectConverter.preprocessorConfiguration`, #276).
+        let explicitModules: Bool
     }
 
     let project: XcodeProject
@@ -51,7 +54,8 @@ struct XcodeFormulaEmitter {
 
     /// The layer that writes each target's formula, for this build.
     var targetEmitter: AppleTargetEmitter {
-        AppleTargetEmitter(build: .init(root: build.root, configuration: build.configuration, sdk: build.sdk))
+        AppleTargetEmitter(build: .init(root: build.root, configuration: build.configuration, sdk: build.sdk,
+                                        explicitModules: build.explicitModules))
     }
 
     var layout: AppleTargetEmitter.BundleLayout { .init(sdk: build.sdk) }

@@ -332,12 +332,12 @@ public enum GeneratedFiles {
                                         target: String, deploymentVersion: String) -> [String] {
         switch toolName {
         case "swiftc":
-            return ["\(namespace).target=\(target)"]
+            return ["\(namespace).target=\(target)"] + explicitModules(namespace: namespace)
         case "clang":
             return ["\(namespace).target=\(target)",
                     "// prepare's starting point, not clang's default: the project's choice of standard",
                     "\(namespace).cStandard=\(cStandard)",
-                    "\(namespace).cxxStandard=\(cxxStandard)"]
+                    "\(namespace).cxxStandard=\(cxxStandard)"] + explicitModules(namespace: namespace)
         case "actool":
             return ["\(namespace).platform=\(platform.sdkName)",
                     "\(namespace).minimumDeploymentTarget=\(deploymentVersion)",
@@ -350,5 +350,21 @@ public enum GeneratedFiles {
         default:
             return []
         }
+    }
+
+    /// The namespaces whose nodes read `explicitModules`: the preprocessor, which scans an
+    /// Objective-C source and asks for its modules' builds, and the Swift compiler, whose
+    /// clang importer loads them the same way (#276).
+    static let explicitModulesNamespaces: Set<String> = [derivedSettingNamespace(forTypeName: "ClangPreprocessor"),
+                                                         derivedSettingNamespace(forTypeName: "SwiftCompiler")]
+
+    /// The default, stated: a config that says nothing of it is explicit too, and the line
+    /// is here so a project sees the setting and how to turn it off.
+    private static func explicitModules(namespace: String) -> [String] {
+        guard explicitModulesNamespaces.contains(namespace) else {
+            return []
+        }
+        return ["// the default: each clang module built once, by a node of its own; false builds them inside every compile",
+                "\(namespace).explicitModules=true"]
     }
 }

@@ -23,7 +23,7 @@ final class SequelAceFixtureTests: SemelAppleTestCase {
     }
 
     private static let build = XcodeFormulaEmitter.Build(root: "input:/repo", projectFolder: "input:/repo",
-                                                         configuration: "Debug", sdk: "macosx")
+                                                         configuration: "Debug", sdk: "macosx", explicitModules: false)
 
     /// The project file as the clone has it.
     private func pbxproj() throws -> String {

@@ -115,9 +115,11 @@ final class ClangPreprocessorTests: SemelClangTestCase {
     // An Objective-C target in a Swift package is built as SwiftPM builds it: its headers
     // open with `@import Foundation;`, which needs modules, and its code assumes ARC, which
     // the preprocessor sees through `__has_feature(objc_arc)` (FMDB's retain macros). The
-    // converter states both as settings; the node decides per file what they mean.
+    // converter states both as settings; the node decides per file what they mean. These
+    // build the modules implicitly, as `explicitModules=false` says (ClangExplicitModulesTests
+    // has the default).
 
-    private let objectiveCSettings = ["modules": "true", "objectiveCARC": "true", "moduleName": "Kit"]
+    private let objectiveCSettings = ["modules": "true", "explicitModules": "false", "objectiveCARC": "true", "moduleName": "Kit"]
 
     func test_anObjectiveCSourceIsPreprocessedWithARCAndModulesCachedInsideTheSandbox() throws {
         _ = try makeTool().process(input: try makeInput(sourcePath: "src/Kit.m", otherSettings: objectiveCSettings))

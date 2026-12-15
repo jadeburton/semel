@@ -576,6 +576,7 @@ final class ErrorRenderingTests: XCTestCase {
         let nouns: [(AwaitedInput, String)] = [(.targetFolderCandidates, "folders a target's sources may be in"),
                                                (.binaryArtifactFolders, "folders of binary targets' artifacts"),
                                                (.platformSettings, "settings that decide the platform"),
+                                               (.moduleSettings, "settings that decide whether modules are explicit"),
                                                (.locks, "locks of vendored packages"),
                                                (.versionSpecificManifests, "version-specific package manifests")]
         for (kind, noun) in nouns {

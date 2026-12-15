@@ -12,11 +12,11 @@ import XCTest
 final class XcodeFormulaEmitterTests: XCTestCase {
 
     private let build = XcodeFormulaEmitter.Build(root: "input:/repo", projectFolder: "input:/repo",
-                                                  configuration: "Debug", sdk: "iphonesimulator")
+                                                  configuration: "Debug", sdk: "iphonesimulator", explicitModules: false)
 
     private func emitter(sdk: String = "iphonesimulator", pbxproj: String = XcodeProjectTests.fixture) throws -> XcodeFormulaEmitter {
         let build = XcodeFormulaEmitter.Build(root: self.build.root, projectFolder: self.build.projectFolder,
-                                              configuration: self.build.configuration, sdk: sdk)
+                                              configuration: self.build.configuration, sdk: sdk, explicitModules: false)
         return XcodeFormulaEmitter(project: try XcodeProject(pbxproj: Data(pbxproj.utf8)), build: build)
     }
 
@@ -37,7 +37,9 @@ final class XcodeFormulaEmitterTests: XCTestCase {
     }
 
     /// The formula for the grouped fixture (B-77): a target that lists its files.
-    private func groupedFormula(pbxproj: String = XcodeProjectTests.groupedFixture) throws -> String {
+    private func groupedFormula(pbxproj: String = XcodeProjectTests.groupedFixture, explicitModules: Bool = false) throws -> String {
+        let build = XcodeFormulaEmitter.Build(root: build.root, projectFolder: build.projectFolder,
+                                              configuration: build.configuration, sdk: build.sdk, explicitModules: explicitModules)
         let emitter = XcodeFormulaEmitter(project: try XcodeProject(pbxproj: Data(pbxproj.utf8)), build: build)
         return try emitter.formula(
             for: try XCTUnwrap(emitter.project.applications.first),
@@ -146,6 +148,25 @@ final class XcodeFormulaEmitterTests: XCTestCase {
                       formula)
     }
 
+    /// With `explicitModules`, the compile loads the `.pcm` files its preprocessor built and
+    /// nothing else: it is wired to no framework or module tree, so none of their files is
+    /// in its sandbox or its key, while the preprocessor, which the scan reads through, keeps
+    /// both (#276).
+    func test_anExplicitObjectiveCCompileIsWiredToNoFrameworkOrModuleTree() throws {
+        let pbxproj = XcodeProjectTests.groupedFixture
+            .replacingOccurrences(of: "path = Util.swift;", with: "path = Util.m;")
+            .replacingOccurrences(of: "path = LICENSE.txt;", with: "path = Util.h;")
+        let formula = try groupedFormula(pbxproj: pbxproj, explicitModules: true)
+
+        XCTAssertTrue(formula.contains("input: ['input:/repo/Shared/Sources/Util.m.p': preprocess_Food_Truck(path: 'input:/repo/Shared/Sources/Util.m')], "
+                                       + "precompiledModules: ['modules': preprocess_Food_Truck(path: 'input:/repo/Shared/Sources/Util.m').precompiledModules])"
+                                       + ".output"),
+                      formula)
+        let preprocessor = try XCTUnwrap(formula.components(separatedBy: "\n\n").first { $0.hasPrefix("func preprocess_Food_Truck(path)") })
+        XCTAssertTrue(preprocessor.contains("frameworkTrees: ["), preprocessor)
+        XCTAssertTrue(preprocessor.contains("moduleTrees: ["), preprocessor)
+    }
+
     /// A listed lexer description is run through lex, and the scanner it writes beside it is
     /// preprocessed from lex's output and compiled with the target's sources (B-77 item 4).
     func test_aListedLexerDescriptionIsRunThroughLexAndItsScannerCompiled() throws {
@@ -203,7 +224,7 @@ final class XcodeFormulaEmitterTests: XCTestCase {
     /// The fixture for `macosx`, with `extra` laid over every target's settings.
     private func macFormula(extra: [String: String] = [:],
                             listing: @escaping (String) -> XcodeFormulaEmitter.FolderListing? = { _ in nil }) throws -> String {
-        let macBuild = XcodeFormulaEmitter.Build(root: "input:/repo", projectFolder: "input:/repo", configuration: "Debug", sdk: "macosx")
+        let macBuild = XcodeFormulaEmitter.Build(root: "input:/repo", projectFolder: "input:/repo", configuration: "Debug", sdk: "macosx", explicitModules: false)
         let emitter = XcodeFormulaEmitter(project: try XcodeProject(pbxproj: Data(XcodeProjectTests.fixture.utf8)), build: macBuild)
         return try emitter.formula(
             for: try XCTUnwrap(emitter.project.applications.first),
@@ -1033,7 +1054,7 @@ final class XcodeFormulaEmitterTests: XCTestCase {
 
     private func probeBundle() throws -> String {
         let project = try XcodeProject(pbxproj: Data(Self.probeProject.utf8))
-        let macBuild = XcodeFormulaEmitter.Build(root: "input:/probe", projectFolder: "input:/probe", configuration: "Debug", sdk: "macosx")
+        let macBuild = XcodeFormulaEmitter.Build(root: "input:/probe", projectFolder: "input:/probe", configuration: "Debug", sdk: "macosx", explicitModules: false)
         let emitter = XcodeFormulaEmitter(project: project, build: macBuild)
         let formula = try emitter.formula(
             for: try XCTUnwrap(emitter.project.applications.first),
@@ -1124,7 +1145,7 @@ final class XcodeFormulaEmitterTests: XCTestCase {
     /// nothing else.
     func test_theTargetsOwnInfoPlistIsTheBaseAndNotAResource() throws {
         let project = try XcodeProject(pbxproj: Data(Self.probeProject.utf8))
-        let iosBuild = XcodeFormulaEmitter.Build(root: "input:/probe", projectFolder: "input:/probe", configuration: "Debug", sdk: "iphonesimulator")
+        let iosBuild = XcodeFormulaEmitter.Build(root: "input:/probe", projectFolder: "input:/probe", configuration: "Debug", sdk: "iphonesimulator", explicitModules: false)
         let emitter = XcodeFormulaEmitter(project: project, build: iosBuild)
         let formula = try emitter.formula(
             for: try XCTUnwrap(emitter.project.applications.first),
@@ -1151,7 +1172,7 @@ final class XcodeFormulaEmitterTests: XCTestCase {
     private func exceptionProbeFormula(sdk: String = "macosx") throws -> String {
         let project = try XcodeProject(pbxproj: Data(XcodeProjectTests.exceptionProbe.utf8))
         let emitter = XcodeFormulaEmitter(project: project,
-                                          build: .init(root: "input:/probe", projectFolder: "input:/probe", configuration: "Debug", sdk: sdk))
+                                          build: .init(root: "input:/probe", projectFolder: "input:/probe", configuration: "Debug", sdk: sdk, explicitModules: false))
         return try emitter.formula(
             for: try XCTUnwrap(emitter.project.applications.first),
             settings: { target in
@@ -1214,7 +1235,7 @@ final class XcodeFormulaEmitterTests: XCTestCase {
             .replacingOccurrences(of: "dstPath = Extra; dstSubfolderSpec = 7;", with: "dstPath = \"\"; dstSubfolderSpec = 7;")
         let project = try XcodeProject(pbxproj: Data(pbxproj.utf8))
         let emitter = XcodeFormulaEmitter(project: project,
-                                          build: .init(root: "input:/probe", projectFolder: "input:/probe", configuration: "Debug", sdk: "macosx"))
+                                          build: .init(root: "input:/probe", projectFolder: "input:/probe", configuration: "Debug", sdk: "macosx", explicitModules: false))
         let formula = try emitter.formula(
             for: try XCTUnwrap(emitter.project.applications.first),
             settings: { target in
@@ -1318,7 +1339,7 @@ extension XcodeFormulaEmitterTests {
     private func testFormula(includesTests: Bool) throws -> String {
         var emitter = XcodeFormulaEmitter(project: try XcodeProject(pbxproj: Data(XcodeProjectTests.testFixture.utf8)),
                                           build: .init(root: "input:/repo", projectFolder: "input:/repo",
-                                                       configuration: "Debug", sdk: "iphonesimulator"))
+                                                       configuration: "Debug", sdk: "iphonesimulator", explicitModules: false))
         emitter.includesTests = includesTests
         return try emitter.formula(
             for: try XCTUnwrap(emitter.project.applications.first),
@@ -1382,7 +1403,7 @@ extension XcodeFormulaEmitterTests {
     private func uiTestFormula(includesTests: Bool, sdk: String = "iphonesimulator") throws -> String {
         var emitter = XcodeFormulaEmitter(project: try XcodeProject(pbxproj: Data(XcodeProjectTests.uiTestFixture.utf8)),
                                           build: .init(root: "input:/repo", projectFolder: "input:/repo",
-                                                       configuration: "Debug", sdk: sdk))
+                                                       configuration: "Debug", sdk: sdk, explicitModules: false))
         emitter.includesTests = includesTests
         return try emitter.formula(
             for: try XCTUnwrap(emitter.project.applications.first),
@@ -1500,7 +1521,7 @@ extension XcodeFormulaEmitterTests {
     func test_packagesAreIncludedInReleaseForEveryConfigurationButDebug() throws {
         func includes(_ configuration: String) throws -> [String] {
             let build = XcodeFormulaEmitter.Build(root: "input:/repo", projectFolder: "input:/repo", configuration: configuration,
-                                                  sdk: "iphoneos")
+                                                  sdk: "iphoneos", explicitModules: false)
             let emitter = XcodeFormulaEmitter(project: try XcodeProject(pbxproj: Data(XcodeProjectTests.fixture.utf8)), build: build,
                                               localPackagePaths: ["Packages/Kit"])
             return emitter.includes(for: [])

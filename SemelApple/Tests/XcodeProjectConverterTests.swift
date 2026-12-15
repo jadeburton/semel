@@ -33,7 +33,8 @@ final class XcodeProjectConverterTests: SemelAppleTestCase {
             folders[notificationsFolder] = try manifestValue(notificationsFolder, files: ["NotificationService.swift"])
         }
         var inputs: [String: [String: NodeValue]] = [XcodeProjectConverter.xcconfigs: xcconfigs,
-                                                     XcodeProjectConverter.folders: try treeValues(from: folders)]
+                                                     XcodeProjectConverter.folders: try treeValues(from: folders),
+                                                     XcodeProjectConverter.preprocessorConfiguration: try preprocessorSettings()]
         if let projectFile {
             inputs[XcodeProjectConverter.projectFile] = [self.projectFile: projectFile]
         }
@@ -42,6 +43,12 @@ final class XcodeProjectConverterTests: SemelAppleTestCase {
 
     private var fixtureProject: NodeValue {
         get throws { .value(try XcodeProjectTests.fixture.intern()) }
+    }
+
+    /// The clang preprocessor's settings the converter asks for (#276), as `text` gives
+    /// them: none, unless a test says otherwise.
+    private func preprocessorSettings(_ text: String = "") throws -> [String: NodeValue] {
+        [XcodeProjectConverter.preprocessorNamespace: .value(try text.intern())]
     }
 
     private func isPending(_ output: ProcessOutput) -> Bool {
@@ -126,6 +133,7 @@ final class XcodeProjectConverterTests: SemelAppleTestCase {
             XcodeProjectConverter.projectFile: [projectFile: try fixtureProject],
             XcodeProjectConverter.xcconfigs:   ["input:/repo/App.xcconfig": .value(try "BUNDLE_ID_PREFIX = com.example".intern())],
             XcodeProjectConverter.folders:     folders,
+            XcodeProjectConverter.preprocessorConfiguration: try preprocessorSettings(),
         ]
 
         let output = try node.process(input: ProcessInput(inputValues: inputs))
@@ -311,7 +319,8 @@ final class XcodeProjectConverterTests: SemelAppleTestCase {
                                     folders folderContents: [String: FolderContents] = [:],
                                     xcconfigs xcconfigTexts: [String: String] = [:],
                                     configuration: String = "Debug",
-                                    sdk: String = "macosx")
+                                    sdk: String = "macosx",
+                                    preprocessorSettings preprocessorText: String = "")
         throws -> (output: ProcessOutput, demandedFolders: [String], demandedXcconfigs: [String]) {
         let projectFolder = "input:/nnw"
         let node = try XcodeProjectConverter(thisNode: NodeRecord(id: 1, kind: XcodeProjectConverter.kind, name: nil,
@@ -324,6 +333,7 @@ final class XcodeProjectConverterTests: SemelAppleTestCase {
                                                     .value(try String(contentsOf: pbxproj, encoding: .utf8).intern())],
             XcodeProjectConverter.xcconfigs: [:],
             XcodeProjectConverter.folders: [:],
+            XcodeProjectConverter.preprocessorConfiguration: try preprocessorSettings(preprocessorText),
         ]
         for _ in 0..<10 {
             let output = try node.process(input: ProcessInput(inputValues: inputs))
@@ -584,7 +594,7 @@ final class XcodeProjectConverterTests: SemelAppleTestCase {
         let settings = try XcodeBuildSettings.resolve(project: project, target: share, configuration: "Debug", sdk: "iphonesimulator",
                                                       xcconfig: { expansions[$0]?.assignments }, extra: ["TARGET_NAME": share.name])
         let emitter = XcodeFormulaEmitter(project: project,
-                                          build: .init(root: "input:/nnw", projectFolder: "input:/nnw", configuration: "Debug", sdk: "iphonesimulator"))
+                                          build: .init(root: "input:/nnw", projectFolder: "input:/nnw", configuration: "Debug", sdk: "iphonesimulator", explicitModules: false))
 
         let formula = try emitter.targetEmitter.bundle(for: try emitter.appleTarget(for: share, settings: settings, listing: { _ in nil }))
             .products(in: "Share.appex").joined(separator: "\n\n")
@@ -672,6 +682,41 @@ final class XcodeProjectConverterTests: SemelAppleTestCase {
         XCTAssertTrue(formula.contains("'Mac/WKPreferencesPrivate.h': StaticFile(path: 'input:/nnw/Mac/WKPreferencesPrivate.h').output"), formula)
         XCTAssertTrue(formula.contains("-Xcc,-DDEBUG=1,-Xcc,-DSKIP_APP_GROUP_ACCESS=1"), formula)
         XCTAssertEqual(formula.components(separatedBy: "ClangPreprocessor(").count - 1, 1, "the app's alone: \(formula)")
+    }
+
+    /// The converter asks for the clang preprocessor's settings with the project file and
+    /// waits for them; unless they say `explicitModules=false`, the Mac app's Objective-C
+    /// compile is wired to its preprocessor's `.pcm` files and no package's module or
+    /// framework tree, and with it, to both (#276).
+    func test_theProjectsPreprocessorSettingsSayWhatTheObjectiveCCompileIsGiven() throws {
+        let node = try XcodeProjectConverter(thisNode: NodeRecord(id: 1, kind: XcodeProjectConverter.kind, name: nil,
+                                                                  properties: ["path": projectPath], scheduled: false, identity: nil))
+        let first = try node.process(input: ProcessInput(inputValues: [:]))
+        XCTAssertEqual(first.inputWireSpecs[XcodeProjectConverter.preprocessorConfiguration]?.rendered,
+                       ["clang.preprocessor": #"ConfigFilter(prefix: 'clang.preprocessor', input: ["config": "#
+                                              + #"ConfigMerger(base: ["machine": StaticFile(path: 'input:/repo/semel.machine.config').output], "#
+                                              + #"override: ["project": StaticFile(path: 'input:/repo/semel.config').output]).output]).output"#])
+
+        var folders = netNewsWireMacFolder
+        folders["Mac"]?.files += ["NSOpenPanel+Extras.h", "NSOpenPanel+Extras.m", "NetNewsWire-Bridging-Header.h", "WKPreferencesPrivate.h"]
+        func compile(_ settings: String) throws -> String {
+            let (output, _, _) = try convertNetNewsWire(modules: NetNewsWireModules.products.keys.sorted(), folders: folders,
+                                                        preprocessorSettings: settings)
+            let formula = try XCTUnwrap(output.outputValues[XcodeProjectConverter.formulaOutput]).expectValue().resolveAsString()
+            return try XCTUnwrap(formula.components(separatedBy: "\n").first { $0.contains("'input:/nnw/Mac/NSOpenPanel+Extras.m.o': ClangCompiler(") },
+                                 formula)
+        }
+        // Explicit as stated, and as settings that say nothing of it are read.
+        for settings in ["explicitModules=true\n", "", "cStandard=gnu11\n"] {
+            let explicit = try compile(settings)
+            XCTAssertFalse(explicit.contains("moduleTrees"), "\(settings): \(explicit)")
+            XCTAssertFalse(explicit.contains("frameworkTrees"), "\(settings): \(explicit)")
+            XCTAssertTrue(explicit.contains("precompiledModules: ['modules': preprocess_NetNewsWire(path: 'input:/nnw/Mac/NSOpenPanel+Extras.m').precompiledModules]"),
+                          "\(settings): \(explicit)")
+        }
+        let implicit = try compile("explicitModules=false\n")
+        XCTAssertTrue(implicit.contains("moduleTrees: ["), implicit)
+        XCTAssertTrue(implicit.contains("frameworkTrees: ["), implicit)
     }
 
     /// The eight themes are folder references in the app's resources phase, though the
@@ -991,7 +1036,8 @@ final class XcodeProjectConverterTests: SemelAppleTestCase {
         let queryKit = "input:/sa/Frameworks/QueryKit/QueryKit.xcodeproj/project.pbxproj"
         let node = try XcodeProjectConverter(thisNode: NodeRecord(id: 1, kind: XcodeProjectConverter.kind, name: nil,
                                                                   properties: ["path": path, "sdk": "macosx"], scheduled: false, identity: nil))
-        var inputs: [String: [String: NodeValue]] = [XcodeProjectConverter.projectFile: ["\(path)/project.pbxproj": try sequelAceProject()]]
+        var inputs: [String: [String: NodeValue]] = [XcodeProjectConverter.projectFile: ["\(path)/project.pbxproj": try sequelAceProject()],
+                                                     XcodeProjectConverter.preprocessorConfiguration: try preprocessorSettings()]
 
         let first = try node.process(input: ProcessInput(inputValues: inputs))
         XCTAssertEqual(first.inputWireSpecs[XcodeProjectConverter.subprojects]?.keys.sorted(), [queryKit, spMySQL])

@@ -506,12 +506,24 @@ final class ClangExplicitModulesTests: SemelClangTestCase {
 
     // MARK: - The implicit command lines, as they were
 
-    /// Without `explicitModules`, the preprocessor's command is what it was before #276, and
-    /// its new port holds the empty file; no scan is asked for.
+    /// A configuration that says nothing of `explicitModules` is explicit: the first pass
+    /// asks for the scan, as it does when the setting says `true` (#276, milestone 4).
+    func test_aConfigurationWithoutTheSettingIsExplicit() throws {
+        var settings = explicitSettings
+        settings["explicitModules"] = nil
+        let output = try preprocessor().process(input: try preprocessorInput(settings: settings))
+
+        XCTAssertTrue(executor.invocations.isEmpty, "\(executor.invocations.map(\.arguments))")
+        XCTAssertEqual(output.inputWireSpecs[ClangPreprocessor.moduleScan]?[ClangPreprocessor.moduleScanWire]?.typeName,
+                       "ClangModuleScanner")
+    }
+
+    /// With `explicitModules=false`, the preprocessor's command is what it was before #276,
+    /// and its new port holds the empty file; no scan is asked for.
     func test_anImplicitPreprocessIsUnchanged() throws {
         executor.producedFiles["input:/app/Main.m.p"] = Array("int x;".utf8)
         var settings = explicitSettings
-        settings["explicitModules"] = nil
+        settings["explicitModules"] = "false"
         settings["defines"] = "FEATURE_X"
         let output = try preprocessor().process(input: try preprocessorInput(settings: settings))
 

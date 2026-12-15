@@ -64,6 +64,12 @@ struct SwiftFormulaConverter: Node {
     /// (B-55, B-77). One question for both: `prepare` writes the compiler's and the linker's
     /// `sdk` together, and the product the compile goes into is linked for the linker's.
     static let linkerConfiguration    = "linkerConfiguration"
+    /// The clang preprocessor's settings, the root's config as a target's preprocessor reads
+    /// it, asked for with the manifests and waited for only when a target compiles
+    /// Objective-C, the one language whose compiles load modules: its `explicitModules`,
+    /// unless `false`, says they load the `.pcm` files their preprocessor built, which leaves
+    /// them wired to no module tree (#276).
+    static let preprocessorConfiguration = "preprocessorConfiguration"
     /// The trees a binary target's `.xcframework` is found in, keyed by path (B-77): a
     /// `path:` one's own folder, or for a downloaded or zipped one the package folder,
     /// whose tree says whether `semel-artifacts/<Target>` is there and what it holds. The
@@ -207,7 +213,11 @@ struct SwiftFormulaConverter: Node {
     /// `precompiledModules`, the modules it built with `explicitModules` (#276).
     /// 44: the paths a target's `resources:` declare are among its compiles' exclusions,
     /// so a copied folder of `.swift` files is not compiled into the target.
-    public static let implementationVersion = 44
+    /// 45: a package with Objective-C asks for the clang preprocessor's settings, and with
+    /// `explicitModules` its compiles are wired to no module tree (#276).
+    /// 46: every package asks for the settings, which pass on, and settings that do not
+    /// state `explicitModules` wire no module tree either; `false` wires them.
+    public static let implementationVersion = 46
 
     /// The config namespaces a formula this converter emits selects from. `prepare`
     /// writes a block for each of these and no other, because a block nothing reads is
@@ -250,6 +260,7 @@ struct SwiftFormulaConverter: Node {
             .dynamic(dependencyWholeContentRoots),
             .dynamic(targetFolderParents),
             .dynamic(linkerConfiguration),
+            .dynamic(preprocessorConfiguration),
             .dynamic(binaryArtifactFolders),
             .dynamic(crateDeclarations),
         ],
@@ -599,7 +610,8 @@ struct SwiftFormulaConverter: Node {
         var demands = Demands(packageManifests: traitWalk.specs.merging(specs) { _, reached in reached },
                               locks: lockCheck.lockSpecs,
                               contentRoots: lockCheck.contentRootSpecs(locks: lockValues),
-                              wholeContentRoots: lockCheck.wholeContentRootSpecs(locks: lockValues))
+                              wholeContentRoots: lockCheck.wholeContentRootSpecs(locks: lockValues),
+                              preprocessorConfiguration: Self.preprocessorSettingsSpecs(root: buildRoot(defaultingTo: rootPackageFolder)))
         // A `semel.rust` beside every package, asked for with the manifests (B-172).
         for folder in [rootPackageFolder] + specs.keys.sorted() {
             let declaration = "\(folder)/\(RustCrateDeclaration.fileName)"
@@ -756,6 +768,27 @@ struct SwiftFormulaConverter: Node {
             platform = Self.swiftPMPlatformName(forSDK: settings["sdk"] ?? defaultSDKName)
         }
 
+        // ── whether Objective-C's modules are explicit (#276) ─────────────────
+        // Asked for with the manifests, on every pass; waited for once the targets' folders
+        // say a target compiles Objective-C, and only then. On unless the project says
+        // `false`, as the preprocessors read it.
+        let clangTarget = { (target: SPMTarget, folder: String, packageFolder: String) -> PackageClangTarget? in
+            PackageClangTarget(targetFolder: folder, packageFolder: packageFolder, moduleName: target.moduleName,
+                               rules: target.clangRules, manifests: folderManifests)
+        }
+        let packages = [(rootPackageFolder, rootManifest)] + availableManifests.sorted(by: { $0.key < $1.key }).map { ($0.key, $0.value) }
+        let compilesObjectiveC = packages.contains { packageFolder, manifest in
+            manifest.targets.contains { clangTarget($0, $0.folder(in: packageFolder), packageFolder)?.hasObjectiveC == true }
+        }
+        var explicitModules = true
+        if compilesObjectiveC {
+            let namespace = Self.clangPreprocessorNamespace
+            guard case .value(let settingsHash)? = input.inputValues[Self.preprocessorConfiguration]?[namespace] else {
+                return try pendingOutput(.inputsWithoutValue(kind: .moduleSettings, paths: [namespace]), demands: demands)
+            }
+            explicitModules = [String: String](plainText: try settingsHash.resolveAsString())["explicitModules"] != "false"
+        }
+
         // ── every lock compared with its package's content root ───────────────
         // Last of the waits, once every folder has been asked for. A demand is a node, and a
         // path demanded under a vendored package that is not there is a ghost the package's
@@ -789,11 +822,8 @@ struct SwiftFormulaConverter: Node {
                                           platform: platform,
                                           binaryArtifacts: binaryWalk.locations,
                                           tests: TestBuild(targets: testsBuilt, data: testData, callList: callList),
-                                          clangInfo: { target, folder, packageFolder in
-                                              PackageClangTarget(targetFolder: folder, packageFolder: packageFolder,
-                                                                 moduleName: target.moduleName,
-                                                                 rules: target.clangRules, manifests: folderManifests)
-                                          },
+                                          explicitModules: explicitModules,
+                                          clangInfo: clangTarget,
                                           hasSwiftSource: { target, folder in
                                               PackageClangTarget.hasSwiftSource(targetFolder: folder, rules: target.clangRules,
                                                                                 manifests: folderManifests)
@@ -817,7 +847,6 @@ struct SwiftFormulaConverter: Node {
         if let notice = Self.pluginNotice(manifests: everyManifest) {
             NodeNotice.post(notice)
         }
-        let packages = [(rootPackageFolder, rootManifest)] + availableManifests.sorted(by: { $0.key < $1.key }).map { ($0.key, $0.value) }
         if let notice = Self.absentResourceNotice(packages: packages, manifests: folderManifests) {
             NodeNotice.post(notice)
         }
@@ -839,6 +868,7 @@ struct SwiftFormulaConverter: Node {
         var awaitedPackageFolders: [String: GraphSpecNode] = [:]
         var targetFolders:         [String: GraphSpecNode] = [:]
         var linkerConfiguration:   [String: GraphSpecNode] = [:]
+        var preprocessorConfiguration: [String: GraphSpecNode] = [:]
         var binaryArtifactFolders: [String: GraphSpecNode] = [:]
         var crateDeclarations:     [String: GraphSpecNode] = [:]
 
@@ -853,6 +883,7 @@ struct SwiftFormulaConverter: Node {
                                 SwiftFormulaConverter.targetFolders:          targetFolders,
                                 SwiftFormulaConverter.awaitedPackageFolders:  awaitedPackageFolders,
                                 SwiftFormulaConverter.linkerConfiguration:    linkerConfiguration,
+                                SwiftFormulaConverter.preprocessorConfiguration: preprocessorConfiguration,
                                 SwiftFormulaConverter.binaryArtifactFolders:  binaryArtifactFolders,
                                 SwiftFormulaConverter.crateDeclarations:      crateDeclarations]) { _, new in new }
         }
@@ -1304,6 +1335,12 @@ struct SwiftFormulaConverter: Node {
     /// The tree `configurationExpression` renders, for a demand the converter itself
     /// makes rather than a formula it emits (B-115): the namespace's slice of the
     /// project's config laid over the machine's, with `literals` over that.
+    /// What `preprocessorConfiguration` asks for: the clang preprocessor's slice of the root's
+    /// two files, the node a package's preprocessors select from too, by its namespace.
+    static func preprocessorSettingsSpecs(root: String) -> [String: GraphSpecNode] {
+        [clangPreprocessorNamespace: configurationTree(namespace: clangPreprocessorNamespace, packageFolder: root, literals: [:])]
+    }
+
     static func configurationTree(namespace: String, packageFolder: String, literals: [String: String]) -> GraphSpecNode {
         let settings = GraphSpecNode.configMerger(
             base:     ["machine": .staticFile(at: "\(packageFolder)/\(machineConfigFileName)")],
@@ -2416,6 +2453,7 @@ struct SwiftFormulaConverter: Node {
                                  platform: String?,
                                  binaryArtifacts: [String: BinaryArtifactLocation] = [:],
                                  tests: TestBuild = TestBuild(),
+                                 explicitModules: Bool,
                                  clangInfo:(SPMTarget, String, String) -> PackageClangTarget?,
                                  hasSwiftSource: (SPMTarget, String) -> Bool,
                                  resources: (SPMTarget, String) -> [PackageResource] = { _, _ in [] }) throws -> String {
@@ -2652,7 +2690,8 @@ struct SwiftFormulaConverter: Node {
             // load it (B-80).
             blocks += try macroExecutableFuncDefs(reachedFrom: allTargets, packageFolder: rootPackageFolder, platform: platform,
                                                   lookupAll: allTargetsNamed, compiledForTesting: compiledForTesting,
-                                                  emittedFuncs: &emittedFuncs, unbuilt: &macrosForAnotherPlatform)
+                                                  emittedFuncs: &emittedFuncs, unbuilt: &macrosForAnotherPlatform,
+                                                  explicitModules: explicitModules)
 
             // Emit one func definition per unique target (shared across products).
             for target in allTargets {
@@ -2745,7 +2784,8 @@ struct SwiftFormulaConverter: Node {
             }
             var objectWires: [String] = []
             for target in clangTargets {
-                objectWires += clangObjectEntries(target: target, packageFolder: rootPackageFolder, lookupAll: allTargetsNamed)
+                objectWires += clangObjectEntries(target: target, packageFolder: rootPackageFolder, lookupAll: allTargetsNamed,
+                                                  explicitModules: explicitModules)
             }
 
             // Every system library the product reaches, so a vendored static archive
@@ -2901,7 +2941,8 @@ struct SwiftFormulaConverter: Node {
             }
             blocks += try macroExecutableFuncDefs(reachedFrom: swiftTargets, packageFolder: rootPackageFolder, platform: platform,
                                                   lookupAll: allTargetsNamed, compiledForTesting: compiledForTesting,
-                                                  emittedFuncs: &emittedFuncs, unbuilt: &macrosForAnotherPlatform)
+                                                  emittedFuncs: &emittedFuncs, unbuilt: &macrosForAnotherPlatform,
+                                                  explicitModules: explicitModules)
             // The modules whose code the walk follows: the test target's and the package's
             // own, compiled with testing enabled. A dependency's calls are outside calls,
             // which the list classifies.
@@ -2951,7 +2992,8 @@ struct SwiftFormulaConverter: Node {
             }
             blocks += testBundleFuncDefs(testTarget: testTarget, swiftTargets: swiftTargets, clangTargets: clangTargets,
                                          binaryTargets: binaryTargets, testable: testable, bundleWires: bundleWires,
-                                         rootPackageFolder: rootPackageFolder, platform: platform, lookupAll: allTargetsNamed)
+                                         rootPackageFolder: rootPackageFolder, platform: platform, lookupAll: allTargetsNamed,
+                                         explicitModules: explicitModules)
             blocks += testProducts(testTarget: testTarget, data: tests.data, rootPackageFolder: rootPackageFolder,
                                    walk: (list: tests.callList, callGraphs: callGraphWires))
         }
@@ -3212,7 +3254,8 @@ struct SwiftFormulaConverter: Node {
                                          lookupAll: (String) -> [SPMTarget],
                                          compiledForTesting: Set<String> = [],
                                          emittedFuncs: inout Set<String>,
-                                         unbuilt: inout [String: MacroForAnotherPlatform]) throws -> [String] {
+                                         unbuilt: inout [String: MacroForAnotherPlatform],
+                                         explicitModules: Bool) throws -> [String] {
         var blocks: [String] = []
         for target in targets {
             for macro in collectReachableMacroTargets(root: target, lookupAll: lookupAll) {
@@ -3224,7 +3267,7 @@ struct SwiftFormulaConverter: Node {
                 }
                 blocks += try macroExecutableFuncDefs(macro: macro, packageFolder: packageFolder, platform: platform,
                                                       lookupAll: lookupAll, compiledForTesting: compiledForTesting,
-                                                      emittedFuncs: &emittedFuncs)
+                                                      emittedFuncs: &emittedFuncs, explicitModules: explicitModules)
             }
         }
         return blocks
@@ -3248,7 +3291,8 @@ struct SwiftFormulaConverter: Node {
                                          platform: String?,
                                          lookupAll: (String) -> [SPMTarget],
                                          compiledForTesting: Set<String>,
-                                         emittedFuncs: inout Set<String>) throws -> [String] {
+                                         emittedFuncs: inout Set<String>,
+                                         explicitModules: Bool) throws -> [String] {
         let executableFunc = macroExecutableFuncName(for: macro.name)
         guard emittedFuncs.insert(executableFunc).inserted else {
             return []
@@ -3280,7 +3324,8 @@ struct SwiftFormulaConverter: Node {
             literals: ["linkage": SwiftLinkage.executable.rawValue, "outputName": macro.moduleName])
         var objectWires: [String] = []
         for target in clangTargets {
-            objectWires += clangObjectEntries(target: target, packageFolder: packageFolder, lookupAll: lookupAll)
+            objectWires += clangObjectEntries(target: target, packageFolder: packageFolder, lookupAll: lookupAll,
+                                              explicitModules: explicitModules)
         }
         var linkerArgs = "        configuration: ['config': \(linkerConfig)]"
         if !objectWires.isEmpty {
@@ -3750,9 +3795,11 @@ struct SwiftFormulaConverter: Node {
     /// Firebase's `#import <FBLPromises/FBLPromises.h>` becomes `#pragma clang module
     /// import FBLPromises`. So its compiler is given those targets' header trees, the
     /// shape a Swift importer takes, on `moduleTrees`, from which it loads them again
-    /// (B-77 item 4).
+    /// (B-77 item 4) — unless `explicitModules`, when it loads the `.pcm` files its
+    /// preprocessor built and nothing else, and is given no tree at all, so no header of
+    /// them is in its sandbox or its key (#276).
     private func clangObjectEntries(target: SPMTarget, packageFolder: String,
-                                    lookupAll: (String) -> [SPMTarget]) -> [String] {
+                                    lookupAll: (String) -> [SPMTarget], explicitModules: Bool) -> [String] {
         guard let clangInfo = target.clangInfo else {
             return []
         }
@@ -3778,7 +3825,7 @@ struct SwiftFormulaConverter: Node {
             return items
         }
         var moduleTrees = ""
-        if clangInfo.hasObjectiveC {
+        if clangInfo.hasObjectiveC, !explicitModules {
             let modules = collectTransitiveClangTargets(root: target, lookupAll: lookupAll)
                 .filter { $0.clangInfo?.moduleMap != nil }
                 .map { headerTreeWire(for: $0.name) }
@@ -4081,7 +4128,8 @@ struct SwiftFormulaConverter: Node {
                                     bundleWires: [String],
                                     rootPackageFolder: String,
                                     platform: String?,
-                                    lookupAll: (String) -> [SPMTarget]) -> [String] {
+                                    lookupAll: (String) -> [SPMTarget],
+                                    explicitModules: Bool) -> [String] {
         let executableName = testTarget.name
         var linkerLiterals = ["linkage":             SwiftLinkage.bundle.rawValue,
                               "outputName":          executableName,
@@ -4096,7 +4144,8 @@ struct SwiftFormulaConverter: Node {
         var linkerArgs = "        configuration: ['config': \(linkerConfig)]"
         var objectWires: [String] = []
         for target in clangTargets {
-            objectWires += clangObjectEntries(target: target, packageFolder: rootPackageFolder, lookupAll: lookupAll)
+            objectWires += clangObjectEntries(target: target, packageFolder: rootPackageFolder, lookupAll: lookupAll,
+                                              explicitModules: explicitModules)
         }
         if !objectWires.isEmpty {
             linkerArgs += ",\n        input: [\n" + objectWires.joined(separator: ",\n") + "\n        ]"

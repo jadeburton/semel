@@ -19,10 +19,17 @@ enum EndToEndEnvironment {
     /// `SEMEL_E2E_KEEP=1`: keep a run's root and print its path.
     static var keepsRoots: Bool { environment["SEMEL_E2E_KEEP"] == "1" }
 
-    /// `SEMEL_E2E_EXPLICIT_MODULES=1`: build every project with explicit clang modules, a
-    /// line the run adds to the project's `semel.config` once it is configured (#276) — the
-    /// roster with the setting on, before it is on by default.
-    static var buildsModulesExplicitly: Bool { environment["SEMEL_E2E_EXPLICIT_MODULES"] == "1" }
+    /// `SEMEL_E2E_EXPLICIT_MODULES=1` or `=0`: build every project with explicit clang
+    /// modules or with implicit ones, whatever its `semel.config` says, a line the run sets
+    /// in that file once the project is configured (#276) — the roster with the setting off,
+    /// now that explicit is the default. Unset, each project builds as its files say.
+    static var explicitModules: Bool? {
+        switch environment["SEMEL_E2E_EXPLICIT_MODULES"] {
+        case "1": true
+        case "0": false
+        default:  nil
+        }
+    }
 
     /// `SEMEL_E2E_CACHE`: where pinned checkouts are kept between runs.
     static var cacheDirectory: URL {

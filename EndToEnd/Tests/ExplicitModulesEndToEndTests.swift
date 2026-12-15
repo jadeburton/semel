@@ -85,6 +85,7 @@ final class ExplicitModulesEndToEndTests: XCTestCase {
     /// each and no module build. A second cold build in a fresh home makes every `.pcm`
     /// the same bytes — each builder has refused one naming its sandbox already.
     func test_moduleBuildsDoNotGrowWithSourcesAndAreTheSameBytesInAFreshHome() throws {
+        try XCTSkipIf(EndToEndEnvironment.explicitModules == false, "SEMEL_E2E_EXPLICIT_MODULES=0 builds the modules implicitly")
         let run = try EndToEndRun(project: Projects.swiftModuleChainApp)
         defer { run.cleanUp() }
         try run.materialise()

@@ -50,7 +50,7 @@ extension SwiftCompiler {
     /// one from: a compile that asks for neither keys as it did.
     public func cacheKeyMaterial(input: ProcessInput) throws -> String? {
         let properties = try configurationProperties(input: input, configurationPort: Self.configuration)
-        let prebuilt = properties["explicitModules"] == "true"
+        let prebuilt = SwiftCompilerConfiguration.isExplicit(configuration: properties)
             ? SwiftModuleScanner.prebuiltModulesCacheKeyMaterial(configuration: properties)
             : nil
         return swiftToolCacheKeyMaterial(configuration: properties,

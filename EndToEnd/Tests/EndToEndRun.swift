@@ -217,24 +217,39 @@ final class EndToEndRun {
             }
             try Self.run("semel-swift", arguments: arguments, timeout: project.buildTimeout, step: "prepare")
         }
-        if EndToEndEnvironment.buildsModulesExplicitly {
-            try Self.turnOnExplicitModules(in: base.appendingPathComponent(project.buildFolder, isDirectory: true))
+        if let explicitModules = EndToEndEnvironment.explicitModules {
+            try Self.setExplicitModules(explicitModules, in: base.appendingPathComponent(project.buildFolder, isDirectory: true))
         }
     }
 
-    /// The lines that build a project's clang modules explicitly (#276) — its Objective-C's
-    /// and its Swift importer's — added to the `semel.config` the build folder has once it
-    /// is configured; a project with none — a C fixture's formula reads its settings from
-    /// elsewhere — is left as it is.
-    static func turnOnExplicitModules(in buildFolder: URL) throws {
+    /// The settings that say whether a project's clang modules are built explicitly (#276).
+    static let explicitModulesKeys = ["clang.preprocessor.explicitModules", "swift.compiler.explicitModules"]
+
+    /// Its Objective-C's and its Swift importer's `explicitModules`, set to `explicit` in the
+    /// `semel.config` the build folder has once it is configured, in place of what the file
+    /// said — each line taken out with the comment lines directly above it, which spoke of
+    /// it. A project with no such file — a C fixture's formula reads its settings from
+    /// elsewhere, and compiles nothing that loads a module — is left as it is.
+    static func setExplicitModules(_ explicit: Bool, in buildFolder: URL) throws {
         let config = buildFolder.appendingPathComponent("semel.config")
-        guard var text = try? String(contentsOf: config, encoding: .utf8) else {
+        guard let text = try? String(contentsOf: config, encoding: .utf8) else {
             return
         }
-        for line in ["clang.preprocessor.explicitModules=true", "swift.compiler.explicitModules=true"] where !text.contains(line) {
-            text += (text.hasSuffix("\n") ? "" : "\n") + line + "\n"
+        var lines: [String] = []
+        for line in text.components(separatedBy: "\n") {
+            guard explicitModulesKeys.contains(where: { line.hasPrefix($0 + "=") }) else {
+                lines.append(line)
+                continue
+            }
+            while let last = lines.last, last.hasPrefix("//") {
+                lines.removeLast()
+            }
         }
-        try Data(text.utf8).write(to: config)
+        if lines.last == "" {
+            lines.removeLast()
+        }
+        lines += explicitModulesKeys.map { "\($0)=\(explicit)" }
+        try Data((lines.joined(separator: "\n") + "\n").utf8).write(to: config)
     }
 
     static let machineFileName = "semel.machine.config"

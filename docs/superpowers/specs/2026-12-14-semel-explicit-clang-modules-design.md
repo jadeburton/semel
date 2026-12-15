@@ -284,9 +284,9 @@ asked) means today's command, unchanged.
 
 ### The setting
 
-`explicitModules` (`true`/`false`, absent for off), in `clang.preprocessor`, read with
-`modules` by `ClangLanguageFeatures`. Off by default until milestone 4. A project setting
-in `semel.config`, not a literal, so a project can turn it off once it is on by default.
+`explicitModules` (`true`/`false`), in `clang.preprocessor`, read with `modules` by
+`ClangLanguageFeatures`. Off by default until milestone 4, which makes absent mean on. A
+project setting in `semel.config`, not a literal, so a project can turn it off.
 
 ## Hermeticity and determinism
 
@@ -479,6 +479,32 @@ sees no other's types; the tree subset both `*ModuleFiles` take is
 **Milestone 4.** `semel-swift prepare` and `semel-clang` write `explicitModules=true`; the
 converters stop wiring module and framework trees to the compiler; the whole roster with
 the setting on.
+
+*As built.* The nodes default to explicit (the owner, on #284): a configuration that says
+nothing of `clang.preprocessor.explicitModules` or `swift.compiler.explicitModules` is
+explicit, and `false` is how a project turns it off, so a project whose `semel.config`
+was written before this milestone switches over with the rest. Every reader agrees:
+`ClangLanguageFeatures`, `SwiftCompilerConfiguration` and its key material
+(`SwiftCompilerConfiguration.isExplicit`), and both converters. `prepare` still writes the
+two lines into the `semel.config` it writes, under a comment calling them the default and
+saying how to turn it off, so a project sees the setting; Semel's own config and the
+`HelloApp` fixture's carry the same lines. `semel-clang` writes nothing (the owner agreed):
+it writes only the machine file, whose header keeps it for the machine's facts and sends
+the project's choices to `semel.config`, and its `clang` prelude compiles C and C++, which
+load no module.
+
+A converter can wire a compile's trees only if it knows the setting, and the setting stays
+a project's to turn off, which the implicit compile still needs the trees for. So
+`XcodeProjectConverter` asks, with the project file, for the root config's
+`clang.preprocessor` slice — the node the formula's preprocessors select from — on a
+dynamic port, `preprocessorConfiguration`; `SwiftFormulaConverter` asks for it on every
+pass from the manifests on, and waits for it only when a package has Objective-C. Unless
+the slice says `explicitModules=false`, each Objective-C `ClangCompiler` is emitted with
+`precompiledModules` alone, no `moduleTrees` and no `frameworkTrees`. A Tuist project
+compiles no C-family source; its converter states the default to the Apple layer and is
+otherwise unchanged, and Tuist's host build of ProjectDescription, under `host.swift`,
+compiles explicitly as every Swift compile now does. The roster runs with
+`SEMEL_E2E_EXPLICIT_MODULES=0` to build every project implicitly.
 
 ## Risks
 

@@ -55,6 +55,9 @@ final class SwiftCompilerTests: SemelSwiftTestCase {
             "toolDescriptor.platform=\(descriptor.platform)",
             "toolDescriptor.architecture=\(descriptor.architecture)",
             "moduleName=GRDB",
+            // The compile itself, as these tests check it: the explicit one's passes are
+            // SwiftExplicitModulesTests'.
+            "explicitModules=false",
         ] + extraConfiguration).joined(separator: "\n")
         var inputValues: [String: [String: NodeValue]] = [
             SwiftCompiler.configuration:  ["config": .value(try configuration.intern())],
@@ -754,6 +757,7 @@ final class SwiftCompilerTests: SemelSwiftTestCase {
             toolDescriptor.platform=\(descriptor.platform)
             toolDescriptor.architecture=\(descriptor.architecture)
             moduleName=Notifications
+            explicitModules=false
             """
         let input = ProcessInput(inputValues: [
             SwiftCompiler.configuration: ["config": .value(try configuration.intern())],

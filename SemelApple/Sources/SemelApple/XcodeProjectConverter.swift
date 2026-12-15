@@ -121,7 +121,10 @@ public struct XcodeProjectConverter: Node {
     /// is built with the traits Xcode resolves for the workspace whichever include reaches it.
     /// 40: a C-family compile is wired to its preprocessor's `precompiledModules`, the modules
     /// it built with `explicitModules` (#276).
-    public static let implementationVersion = 40
+    /// 41: the clang preprocessor's settings are asked for, and with `explicitModules` an
+    /// Objective-C compile is wired to no module or framework tree (#276).
+    /// 42: and so for settings that do not state `explicitModules`; `false` wires both.
+    public static let implementationVersion = 42
 
     // MARK: Ports
 
@@ -140,6 +143,11 @@ public struct XcodeProjectConverter: Node {
     /// `QueryKit`. One nobody pushed arrives without a value, and its product is said in
     /// the formula not to be built.
     static let subprojects = "subprojects"
+    /// The clang preprocessor's settings, the root's config as the targets' preprocessors
+    /// read it, one wire: its `explicitModules` says whether an Objective-C compile loads
+    /// the `.pcm` files its preprocessor built, and so is wired to no module or framework
+    /// tree (#276).
+    static let preprocessorConfiguration = "preprocessorConfiguration"
     static let formulaOutput = "formula"
     static let infoLog = "infoLog"
 
@@ -170,7 +178,8 @@ public struct XcodeProjectConverter: Node {
     /// absent file is still demanded, not dropped once known absent: the wire is what a
     /// later push of it wakes the converter through.
     public static let descriptor = NodeDescriptor(
-        inputPorts: [.dynamic(projectFile), .dynamic(xcconfigs), .dynamic(folders), .dynamic(subprojects)],
+        inputPorts: [.dynamic(projectFile), .dynamic(xcconfigs), .dynamic(folders), .dynamic(subprojects),
+                     .dynamic(preprocessorConfiguration)],
         outputPorts: [formulaOutput, infoLog],
         inputPortsToleratingAbsentValue: [xcconfigs, subprojects]
     )
@@ -257,6 +266,7 @@ public struct XcodeProjectConverter: Node {
             Self.xcconfigs: [:],
             Self.folders: [:],
             Self.subprojects: [:],
+            Self.preprocessorConfiguration: [Self.preprocessorNamespace: Self.preprocessorSettings(root: try buildRoot)],
         ]
 
         // ── the project file, a pass later than the node's creation ─────────
@@ -491,10 +501,18 @@ public struct XcodeProjectConverter: Node {
             listings[sourceFolder] = listing
         }
 
+        // ── whether Objective-C's modules are explicit (#276) ────────────────
+        // Demanded with the project file, so it is in long before this.
+        guard case .value(let preprocessorSettings)? = input.inputValues[Self.preprocessorConfiguration]?[Self.preprocessorNamespace] else {
+            return pending("waiting for the clang preprocessor's settings", specs: specs)
+        }
+        // On unless the project says `false`, as the preprocessors read it.
+        let explicitModules = [String: String](plainText: try preprocessorSettings.resolveAsString())["explicitModules"] != "false"
+
         // ── the formula ──────────────────────────────────────────────────────
         let build = XcodeFormulaEmitter.Build(root: try buildRoot, projectFolder: projectFolder,
                                               configuration: configurationName, sdk: sdk,
-                                              overrides: try buildSettingOverrides)
+                                              overrides: try buildSettingOverrides, explicitModules: explicitModules)
         var emitter = XcodeFormulaEmitter(project: project, build: build, localPackagePaths: packageSearch.packagePaths)
         emitter.includesTests = includesTests
         do {
@@ -542,7 +560,7 @@ public struct XcodeProjectConverter: Node {
             let emitter = XcodeFormulaEmitter(project: subproject,
                                               build: .init(root: build.root, projectFolder: folder,
                                                            configuration: build.configuration, sdk: build.sdk,
-                                                           overrides: build.overrides),
+                                                           overrides: build.overrides, explicitModules: build.explicitModules),
                                               localPackagePaths: [])
             frameworks.append(.init(product: product, emitter: emitter, target: target, settings: settings))
         }
@@ -650,6 +668,17 @@ public struct XcodeProjectConverter: Node {
     /// resources, each placed under its language folder.
     static func isCompiledWhole(_ folderName: String) -> Bool {
         folderName.hasSuffix(".xcassets") || folderName.hasSuffix(".icon") || AppleFileRules.isDataModel(folderName)
+    }
+
+    /// The one wire on `preprocessorConfiguration`, by the namespace it selects.
+    static let preprocessorNamespace = AppleTargetEmitter.clangPreprocessorNamespace
+
+    /// The clang preprocessor's slice of the root's two files: the node the formula's
+    /// preprocessors select from too, before their own literals.
+    static func preprocessorSettings(root: String) -> GraphSpecNode {
+        let settings = GraphSpecNode.configMerger(base:     ["machine": .staticFile(at: "\(root)/\(MachineFileWriter.fileName)")],
+                                                  override: ["project": .staticFile(at: "\(root)/semel.config")])
+        return .configFilter(prefix: preprocessorNamespace, input: ["config": settings])
     }
 
     private func pending(_ reason: String, specs: [String: [String: GraphSpecNode]]) -> ProcessOutput {

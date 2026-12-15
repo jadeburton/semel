@@ -583,11 +583,21 @@ final class SwiftExplicitModulesTests: SemelSwiftTestCase {
 
     // MARK: - The implicit command, as it was
 
-    /// Without `explicitModules`, the compile's command is what it was before #276's third
-    /// milestone, and it asks for no scan.
+    /// A configuration that says nothing of `explicitModules` is explicit: the compile asks
+    /// for its scan first and runs nothing, as it does when the setting says `true` (#276,
+    /// milestone 4).
+    func test_aConfigurationWithoutTheSettingIsExplicit() throws {
+        let output = try compiler().process(input: try compileInput(settings: ["optimisationLevel": "none"]))
+
+        XCTAssertTrue(executor.invocations.isEmpty, "\(executor.invocations.map(\.arguments))")
+        XCTAssertEqual(output.inputWireSpecs[SwiftCompiler.moduleScan]?[SwiftCompiler.moduleScanWire]?.typeName, "SwiftModuleScanner")
+    }
+
+    /// With `explicitModules=false`, the compile's command is what it was before #276's
+    /// third milestone, and it asks for no scan.
     func test_anImplicitCompileIsUnchanged() throws {
         executor.producedFiles["App.o"] = Array("object".utf8)
-        let output = try compiler().process(input: try compileInput(settings: ["optimisationLevel": "none"]))
+        let output = try compiler().process(input: try compileInput(settings: ["optimisationLevel": "none", "explicitModules": "false"]))
 
         let sdkPath = try XCTUnwrap(resolveSDKPath(sdk: "macosx"))
         XCTAssertEqual(executor.lastArguments, [

@@ -113,7 +113,8 @@ struct SwiftCompilerConfiguration {
     /// `explicitModules=true`: the clang modules the module's Swift imports are each built
     /// once, by a node of their own, in the Swift importer's context, and handed to the
     /// compile as `.pcm` files (#276, milestone 3). A project setting, as
-    /// `clang.preprocessor.explicitModules` is for its Objective-C; off unless stated.
+    /// `clang.preprocessor.explicitModules` is for its Objective-C; on unless a project's
+    /// config says `explicitModules=false` (`isExplicit(configuration:)`).
     let explicitModules: Bool
     /// The machine file's fingerprint of the SDK (B-47): a builder of a clang module is told
     /// it, so a changed SDK makes a new builder rather than waking an old one.
@@ -170,7 +171,7 @@ struct SwiftCompilerConfiguration {
         findsTestingModules = properties["findsTestingModules"] == "true"
         callGraph = properties[Self.callGraphKey] == "true"
         debugInformation = properties["debugInformation"] == "true"
-        switch properties["explicitModules"] ?? "false" {
+        switch properties[Self.explicitModulesKey] ?? "true" {
         case "true":  explicitModules = true
         case "false": explicitModules = false
         case let other:
@@ -182,6 +183,16 @@ struct SwiftCompilerConfiguration {
 
     /// The setting that asks for the call graph; the cache key reads it too.
     static let callGraphKey = "callGraph"
+
+    /// The setting that turns explicit clang modules off; the cache key reads it too.
+    static let explicitModulesKey = "explicitModules"
+
+    /// Whether a configuration's clang modules are explicit, as `explicitModules` is read:
+    /// unless it says `false`. A value neither `true` nor `false` fails in `init`, where
+    /// the configuration is read whole; the key, read before that, takes it as on.
+    static func isExplicit(configuration properties: [String: String]) -> Bool {
+        properties[explicitModulesKey] != "false"
+    }
 
     /// The source SwiftPM generates for a target with resources, as this build lays the
     /// bundle out: beside the executable in an iOS bundle, under `Contents/Resources` in
@@ -378,7 +389,9 @@ struct SwiftCompiler: Node {
     /// built by nodes of their own on the new dynamic ports `moduleScan` and
     /// `precompiledModules`, and the compile loads their `.pcm` files (#276, milestone 3).
     /// 24: an explicit compile keys on the toolchain's prebuilt modules.
-    public static let implementationVersion = 24
+    /// 25: a configuration that does not state `explicitModules` compiles with explicit
+    /// clang modules; `explicitModules=false` turns them off (#276, milestone 4).
+    public static let implementationVersion = 25
 
     /// The implicit module cache, a folder of the sandbox, as clang's is
     /// (`ClangLanguageFeatures.moduleCachePath`): the Clang modules and the SDK's modules a

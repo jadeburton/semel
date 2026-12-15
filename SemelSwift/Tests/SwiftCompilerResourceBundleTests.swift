@@ -31,6 +31,7 @@ final class SwiftCompilerResourceBundleTests: SemelSwiftTestCase {
             "toolDescriptor.platform=\(descriptor.platform)",
             "toolDescriptor.architecture=\(descriptor.architecture)",
             "moduleName=Kit",
+            "explicitModules=false",
         ] + extraConfiguration).joined(separator: "\n")
         let folder = try FolderManifest(baseFolderPath: "input:/pkg/Sources/Kit",
                                         entries: [FolderManifestEntry(name: "Kit.swift", isFolder: false, isPinned: true)])
